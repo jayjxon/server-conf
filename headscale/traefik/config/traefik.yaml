@@ -27,10 +27,7 @@ entryPoints:
             tls:
                 options: tls-opts@file
                 certResolver: le
-                domains:
-                    - main: "stuff.example.com"
-                      sans:
-                          - "*.stuff.example.com"
+                # domain set in environment variables
         forwardedHeaders:
             trustedIPs:
                 # Cloudflare (https://www.cloudflare.com/ips-v4)
