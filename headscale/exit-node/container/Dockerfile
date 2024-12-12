@@ -1,4 +1,4 @@
-FROM headscale/headscale:stable as headscale
+FROM headscale/headscale:stable AS headscale
 
 FROM tailscale/tailscale:latest
 
