@@ -10,7 +10,7 @@
 #
 # https://myheadscale.example.com:443
 #
-server_url: https://stuff.example.com
+server_url: https://headscale.stuff.example.com
 
 # Address to listen to / bind to on the server
 #
