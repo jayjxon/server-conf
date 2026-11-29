@@ -134,9 +134,9 @@ Two things that follow from this:
     rows exist. Without it a fresh volume serves the first-run setup page, which then needs an
     allowed IP or a manual `createsuperuser`.
 -   The header is only honoured when the peer is in `DISPATCHARR_TRUSTED_PROXIES`; that is why
-    the compose file pins `10.120.0.84/32`, traefik's fixed address, instead of the whole
-    `traefik` subnet. Traefik overwrites the header, so a client cannot assert an identity of
-    its own — the middleware, not the app, is the gate.
+    the compose file pins traefik's single fixed address (`/32`, its `ipv4_address` on the
+    `traefik` network) instead of the whole subnet. Traefik overwrites the header, so a client
+    cannot assert an identity of its own — the middleware, not the app, is the gate.
 -   Because everyone arrives as that one account, access is limited in authelia: its
     access-control rule for `dispatcharr.DOMAINNAME` carries `subject: group:admins`. A user
     outside the group gets a 403 from the portal and never reaches the app.
@@ -220,8 +220,9 @@ Oracle image ships, loaded by `netfilter-persistent` (`/etc/iptables/rules.v4`,
     `80`/`443` rule — docker's DNAT sends published ports through `FORWARD`/`DOCKER`, never
     through `INPUT`, so adding them only widens what a host process could bind.
 -   `rules.v6`: originally `-P INPUT ACCEPT` with no rules (the cloud image ships an empty
-    file), i.e. wide open if the instance ever got a global IPv6 address. It now mirrors v4:
-    loopback, established, icmpv6, `tailscale0`, `22/tcp`, reject the rest. Applied
+    file), i.e. wide open if the instance ever got a global IPv6 address. It now mirrors v4 —
+    loopback, established, icmpv6, `tailscale0`, `22/tcp`, reject the rest — **plus** an
+    `80`/`443` accept that v4 must not have; the reason is in the IPv6 section. Applied
     append-only in the live table so docker and tailscale chains are untouched.
 -   `rpcbind` is masked. Nothing here mounts nfs/cifs, and port `111` was the only listener
     that nothing needed.
@@ -229,7 +230,45 @@ Oracle image ships, loaded by `netfilter-persistent` (`/etc/iptables/rules.v4`,
     `systemctl restart netfilter-persistent`) applies them. Test with `--test` first; a restore
     flushes the table, which is why the live edits were appended instead.
 
+## IPv6
 
+The instance has a global IPv6 address and serves the stack over it; traefik needed no change
+(its entrypoints are `:80`/`:443`, so it already listens on `[::]`).
+
+-   **OCI side, not tracked here.** The VCN and subnet have an IPv6 CIDR, the VNIC an address,
+    the subnet route table `::/0` → internet gateway, and the security list ingress `tcp 80,443`
+    and ICMPv6 from `::/0`. The list as shipped had two **stateless** allow-all rules; they are
+    gone, so every row is stateful, and the egress list keeps an allow for `::/0`. A missing
+    egress rule is the failure worth recognising: the host's own outbound v6 times out even
+    though `ip -6 route get` picks the right source address, and an inbound connection dies at
+    the SYN-ACK, which looks like traefik is broken. Verified 2026-11-29 — `curl -6
+    https://ipv6.icanhazip.com` on the host returns the host's own address.
+-   ICMPv6 must stay open in both the host rules and the security list: packet-too-big and
+    unreachable are what path MTU discovery runs on, and the VNIC carries `mtu: 9000` against a
+    1500-byte internet.
+-   `/etc/netplan/60-ipv6.yaml` pins `/64` of the address OCI assigned to the VNIC (the
+    `ipv6Addresses` entry in the instance's VNIC details — not reproduced here) and a static
+    default route via the VCN router's link-local address, the one `ip -6 route show default`
+    prints as `via` right after the address is attached. The address is static on purpose:
+    SLAAC would derive its own interface id, and the VCN drops packets sourced from an address
+    it did not assign.
+-   `accept_ra` cannot be relied on here: with `net.ipv6.conf.all.forwarding=1` (the exit node)
+    systemd-networkd holds `net.ipv6.conf.enp0s6.accept_ra` at 0 (`all` is 1), so a
+    `net.ipv6.conf.enp0s6.accept_ra=2` sysctl drop-in (tried, then removed) is overridden. An
+    RA-derived default route can appear and then expire with its lifetime; the static route
+    (`metric 1024 onlink`) is the one guaranteed to stay, and without it the address has no way
+    out.
+-   **v6 peers lose attribution.** Docker publishes v4 ports with DNAT, so the packet never
+    enters `INPUT` and the peer address survives. There is no v6 DNAT (the container networks
+    are IPv4-only), so the kernel hands v6 connections to `docker-proxy`'s `[::]` listener and
+    traefik sees the docker bridge gateway — inside its trusted range. Every v6 client therefore
+    shares one rate-limit bucket and its `X-Forwarded-For` is trusted (authelia still ignores
+    it). Giving the daemon IPv6 container networks, so v6 is DNAT'd too, is what would fix it.
+-   Jellyfin: the `disable_ipv6` sysctls are gone now that the host has a v6 address. The
+    container itself is still IPv4-only, so an AAAA connect fails in milliseconds instead of
+    burning the HttpClient timeout the sysctls were working around.
+-   Cloudflare: `AAAA` records for the apex host and its wildcard, pointing at the VNIC address
+    and DNS-only like the existing `A` records.
 
 Bazarr cannot fill this catalogue: it recovers embedded tracks only and manages what
 Sonarr/Radarr index, and every free web provider except Subf2m wants an account or answers
