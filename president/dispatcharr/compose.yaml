@@ -23,8 +23,9 @@ services:
             DISPATCHARR_LOG_LEVEL: info
 
             # traefik terminates TLS and proxies from the traefik network, so trust only
-            # that subnet for X-Forwarded-* (reverse proxy auth needs this set explicitly)
-            DISPATCHARR_TRUSTED_PROXIES: 10.120.0.0/24
+            # its fixed address for X-Forwarded-* (reverse proxy auth needs this set
+            # explicitly). the whole subnet would let any container assert Remote-User
+            DISPATCHARR_TRUSTED_PROXIES: 10.120.0.84/32
         volumes:
             - ${APP_ROOT}/dispatcharr/data:/data
         expose:

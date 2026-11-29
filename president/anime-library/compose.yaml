@@ -15,7 +15,9 @@ services:
             # same path and tree jellyfin mounts at /data, so the library paths the
             # UI prints are exactly the ones to add in jellyfin
             ANIME_MEDIA_DIR: /data
-            ANIME_PUBLIC_URL: https://scraper.${DOMAINNAME}/anime
+            # carries PLAY_PATH; traefik strips it (anime-play-rtr) before this
+            # service sees the path, so .strm and manifest URLs stay the same
+            ANIME_PUBLIC_URL: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}/anime
             ANIME_DATA_DIR: /state
         volumes:
             - ${APP_ROOT}/jellyfin/media:/data
@@ -28,7 +30,13 @@ services:
             traefik.enable: true
             traefik.http.routers.anime-library-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/anime`)
             # authelia sees the prefixed path; traefik strips it before forwarding.
-            # only the explicit /play and /p namespaces bypass auth.
             traefik.http.routers.anime-library-rtr.middlewares: middlewares-authelia@file,anime-strip@docker
             traefik.http.middlewares.anime-strip.stripprefix.prefixes: /anime
             traefik.http.services.anime-library-svc.loadbalancer.server.port: 8787
+
+            # player route: public, but only under the unguessable PLAY_PATH
+            traefik.http.routers.anime-play-rtr.rule: Host(`scraper.${DOMAINNAME}`) && (PathPrefix(`/${PLAY_PATH:?set PLAY_PATH}/anime/play`) || PathPrefix(`/${PLAY_PATH:?set PLAY_PATH}/anime/p`))
+            traefik.http.routers.anime-play-rtr.priority: 100
+            traefik.http.routers.anime-play-rtr.middlewares: anime-public-strip@docker
+            traefik.http.routers.anime-play-rtr.service: anime-library-svc
+            traefik.http.middlewares.anime-public-strip.stripprefix.prefixes: /${PLAY_PATH:?set PLAY_PATH}/anime

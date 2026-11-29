@@ -294,8 +294,8 @@ the first-run setup page instead, which refuses connections from outside the loc
 
 The header value is `DISPATCHARR_SSO_USER` (default `admin`) and has to match that username;
 change the two together and recreate the container. The header is only believed when the
-request comes from `DISPATCHARR_TRUSTED_PROXIES` (`10.120.0.0/24`, traefik's subnet), and
-traefik overwrites it on the way in, so a client cannot set it for itself.
+request comes from `DISPATCHARR_TRUSTED_PROXIES` (`10.120.0.84/32`, traefik's fixed address),
+and traefik overwrites it on the way in, so a client cannot set it for itself.
 
 #### Showing VOD in jellyfin
 

@@ -1,0 +1,12 @@
+http:
+    middlewares:
+        # Password endpoints on the hosts that have no authelia in front (seerr,
+        # jellyfin). Traefik groups requests by client address by default, so
+        # this is per-IP: 10 attempts immediately, then 5/min, answered with
+        # 429 while the bucket refills. Nothing is written down and nothing is
+        # banned, so there is no ban list to tune or whitelist.
+        middlewares-login-guard:
+            rateLimit:
+                average: 5
+                period: 1m
+                burst: 10

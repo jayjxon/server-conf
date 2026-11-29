@@ -134,8 +134,9 @@ Two things that follow from this:
     rows exist. Without it a fresh volume serves the first-run setup page, which then needs an
     allowed IP or a manual `createsuperuser`.
 -   The header is only honoured when the peer is in `DISPATCHARR_TRUSTED_PROXIES`; that is why
-    the compose file sets `10.120.0.0/24`. Traefik overwrites the header, so a client cannot
-    assert an identity of its own — the middleware, not the app, is the gate.
+    the compose file pins `10.120.0.84/32`, traefik's fixed address, instead of the whole
+    `traefik` subnet. Traefik overwrites the header, so a client cannot assert an identity of
+    its own — the middleware, not the app, is the gate.
 -   Because everyone arrives as that one account, access is limited in authelia: its
     access-control rule for `dispatcharr.DOMAINNAME` carries `subject: group:admins`. A user
     outside the group gets a 403 from the portal and never reaches the app.
@@ -147,28 +148,38 @@ reachable except through a router. Everything the internet can reach without a s
 
 -   `auth.DOMAINNAME` — the portal itself, `bypass` by necessity, throttled by authelia's
     regulation (3 tries / 2 min, 5 min ban);
--   `jellyfin.DOMAINNAME` — **no** authelia middleware at all: jellyfin's own login is the gate,
-    and `/Users/Public` lists the accounts to anyone;
+-   `jellyfin.DOMAINNAME` — **no** authelia middleware at all: jellyfin's own login is the gate
+    (`/Users/Public` answers `[]`, so accounts are not enumerable), and the two authentication
+    endpoints are throttled per IP by `middlewares-login-guard`;
+-   `seerr.DOMAINNAME` — **no** authelia middleware: seerr's own local/Jellyfin login is the
+    gate, and its `/api/v1/auth/*` endpoints carry the same per-IP throttle;
 -   `pingvin.DOMAINNAME` — OIDC through authelia, deliberately, plus its public share links
     (share registration and unauthenticated shares are both off in its config);
 -   `dispatcharr.DOMAINNAME/proxy/vod/**` — `bypass`, because every `.strm` points a player at
     it and a player cannot complete a redirect. Traversal does not widen it: traefik
     normalises the path before authelia matches, so `/proxy/vod/../api/…` still redirects to
     the portal (verified 2026-11-20), and everything else on that host is `group:admins`;
+-   `scraper.DOMAINNAME/PLAY_PATH/{play,anime,pressplayz}/**` — the player routes, with **no**
+    authelia middleware, because a `.strm` consumer cannot complete a redirect. `PLAY_PATH` is
+    an unguessable segment carried by every `.strm` and manifest; without it the same paths
+    fall through to the admins-only scraper router and redirect to the portal. Changing it
+    rewrites the `.strm` files on the next container start;
 -   `/.well-known/*` on the apex (matrix + OpenID discovery, for federation that does not
     exist yet) and the error-page catch-all, which answers any unknown Host.
 
 Known gaps, currently deliberate rather than fixed:
 
--   `access_control.default_policy` is `one_factor`, so TOTP is enrolled but never *demanded*:
-    a password alone opens the homepage, the dashboard, dispatcharr and bazarr. `two_factor` is
-    the one-line change if that is not wanted.
--   CrowdSec is disabled (above), so nothing bans abusive IPs at the edge; jellyfin and the
-    portal face brute force with authelia's regulation only. Re-enabling needs a whitelist for
+-   `access_control.default_policy` is `one_factor`, and **no TOTP/WebAuthn is enrolled**
+    (`totp_configurations` is empty), so a password alone opens the homepage, the dashboard,
+    dispatcharr and bazarr. `two_factor` is the one-line policy change, but the second factor
+    has to be enrolled first.
+-   CrowdSec is disabled (above), so nothing bans abusive IPs at the edge. Authelia's
+    regulation covers the portal; jellyfin and seerr rely on `middlewares-login-guard`
+    (5/min per IP, `429`, no ban) for the same job. Re-enabling CrowdSec needs a whitelist for
     your own address and an exclusion for dispatcharr's artwork 404s.
--   Every container on the `traefik` network can reach `dispatcharr:9191`, and
-    `DISPATCHARR_TRUSTED_PROXIES` is that whole subnet — so homepage or pingvin, if compromised,
-    can assert `Remote-User: admin`. Segmentation (a dispatcharr-only network) is the fix.
+-   Every container on the `traefik` network can still reach `dispatcharr:9191`, but the
+    header is only honoured from traefik's `/32`, so a compromised sibling cannot assert
+    `Remote-User: admin`. A dispatcharr-only network would close the reachability itself.
 -   Images carry `latest`/`stable` tags (`jellyfin`, `caddy`, `dispatcharr`, `bazarr`,
     `error-pages`, `pingvin`, `gluetun`, `tailscale`), so any `pull` is an unreviewed upgrade.
 

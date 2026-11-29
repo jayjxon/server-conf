@@ -5,7 +5,9 @@ services:
         restart: unless-stopped
         networks:
             - traefik
-            - socket_proxy
+            # deliberately not on socket_proxy: the docker API returns every
+            # container's environment, and this is the most exposed app on the
+            # host. it has no docker widgets, so nothing loses functionality
 
         security_opt:
             - no-new-privileges:true

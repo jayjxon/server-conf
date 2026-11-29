@@ -39,6 +39,14 @@ services:
             traefik.http.routers.jellyfin-rtr.rule: Host(`jellyfin.${DOMAINNAME}`)
             traefik.http.services.jellyfin-svc.loadbalancer.server.port: 8096
 
+            # jellyfin has its own login and is deliberately reachable without a
+            # session, so throttle the password endpoints per client IP. normal
+            # playback does not touch these paths.
+            traefik.http.routers.jellyfin-login-rtr.rule: Host(`jellyfin.${DOMAINNAME}`) && (PathPrefix(`/Users/AuthenticateByName`) || PathPrefix(`/Users/AuthenticateWithQuickConnect`))
+            traefik.http.routers.jellyfin-login-rtr.priority: 100
+            traefik.http.routers.jellyfin-login-rtr.middlewares: middlewares-login-guard@file
+            traefik.http.routers.jellyfin-login-rtr.service: jellyfin-svc
+
             homepage.group: media
             homepage.name: Jellyfin
             homepage.icon: sh-jellyfin.svg

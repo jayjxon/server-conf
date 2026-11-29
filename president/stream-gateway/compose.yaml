@@ -21,3 +21,12 @@ services:
             traefik.http.routers.stream-gateway-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/play`)
             traefik.http.routers.stream-gateway-rtr.middlewares: middlewares-authelia@file
             traefik.http.services.stream-gateway-svc.loadbalancer.server.port: 8790
+
+            # the .strm route players use: public, but only under PLAY_PATH, so
+            # tmdb ids cannot be walked without the capability. traefik strips
+            # the segment and the gateway still sees /play/movie|tv/...
+            traefik.http.routers.stream-gateway-play-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/${PLAY_PATH:?set PLAY_PATH}/play`)
+            traefik.http.routers.stream-gateway-play-rtr.priority: 100
+            traefik.http.routers.stream-gateway-play-rtr.middlewares: gateway-public-strip@docker
+            traefik.http.routers.stream-gateway-play-rtr.service: stream-gateway-svc
+            traefik.http.middlewares.gateway-public-strip.stripprefix.prefixes: /${PLAY_PATH:?set PLAY_PATH}

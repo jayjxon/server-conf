@@ -14,10 +14,14 @@ services:
             # same path/tree jellyfin mounts at /data; the writer puts entries
             # under requests/ so the existing request library picks them up
             PRESS_MEDIA_DIR: /data
-            PRESS_PUBLIC_URL: https://scraper.${DOMAINNAME}/pressplayz
+            # both URLs carry PLAY_PATH: a player fetches manifests and segments
+            # without a session, and the unguessable segment is the capability
+            # that keeps the library from being enumerable. traefik strips the
+            # segment (pressplayz-play-rtr) before this service sees the path.
+            PRESS_PUBLIC_URL: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}/pressplayz
             # .strm files use the stable gateway route; the proxy remains
             # under PRESS_PUBLIC_URL for the manifest/segment segments.
-            PRESS_STRM_PUBLIC_URL: https://scraper.${DOMAINNAME}
+            PRESS_STRM_PUBLIC_URL: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}
             PRESS_DATA_DIR: /state
             PRESS_API_BASE: ${PRESS_API_BASE:-https://vidnest.pro}
             PRESS_SITE_URL: ${PRESS_SITE_URL:-https://pressplayz.top}
@@ -35,7 +39,15 @@ services:
             traefik.enable: true
             traefik.http.routers.pressplayz-library-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/pressplayz`)
             # authelia sees the prefixed path; traefik strips it before forwarding.
-            # only the explicit /play and /p namespaces bypass auth.
             traefik.http.routers.pressplayz-library-rtr.middlewares: middlewares-authelia@file,pressplayz-strip@docker
             traefik.http.middlewares.pressplayz-strip.stripprefix.prefixes: /pressplayz
             traefik.http.services.pressplayz-library-svc.loadbalancer.server.port: 8789
+
+            # player route: public, but only under the unguessable PLAY_PATH.
+            # no authelia here, so a player can fetch segments directly; the
+            # selection API stays behind middles-authelia above.
+            traefik.http.routers.pressplayz-play-rtr.rule: Host(`scraper.${DOMAINNAME}`) && (PathPrefix(`/${PLAY_PATH:?set PLAY_PATH}/pressplayz/play`) || PathPrefix(`/${PLAY_PATH:?set PLAY_PATH}/pressplayz/p`))
+            traefik.http.routers.pressplayz-play-rtr.priority: 100
+            traefik.http.routers.pressplayz-play-rtr.middlewares: pressplayz-public-strip@docker
+            traefik.http.routers.pressplayz-play-rtr.service: pressplayz-library-svc
+            traefik.http.middlewares.pressplayz-public-strip.stripprefix.prefixes: /${PLAY_PATH:?set PLAY_PATH}/pressplayz

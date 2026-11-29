@@ -1,4 +1,0 @@
-my-docker:
-    host: socket-proxy
-    port: 2375
-# mounted straight from the repo, restart the container to apply changes

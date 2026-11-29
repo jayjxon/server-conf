@@ -83,14 +83,9 @@ access_control:
 
         # all scraper proxies live under one host. authelia sees the prefixed
         # path; traefik strips /anime or /pressplayz before forwarding.
-        # only the player namespaces are public; the selector APIs stay admins-only.
-        # /play is the source-independent facade used by .strm files.
-        - domain: 'scraper.${DOMAINNAME}'
-          resources:
-              - '^/(anime|pressplayz)/(play|p)/.*'
-              - '^/play/.*'
-          policy: 'bypass'
-
+        # player URLs are NOT exempt here any more: they carry an unguessable
+        # PLAY_PATH and are routed by dedicated traefik routers that do not use
+        # this middleware, so the selector APIs stay admins-only either way.
         - domain: 'scraper.${DOMAINNAME}'
           policy: 'one_factor'
           subject:
