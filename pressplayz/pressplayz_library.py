@@ -130,9 +130,11 @@ BUNDLE_SRC_RE = re.compile(r"/assets/[A-Za-z0-9._-]+\.js")
 # the landing page does not load the app; its demo links are title pages that do
 TITLE_LINK_RE = re.compile(r'href="(/(?:movie|tv)/\d+[^"]*)"')
 DEFAULT_SOURCE_TTL = 6 * 3600
-# the 1080p variants of some upstreams cannot sustain realtime (measured ~0.5x
-# on the Blues Brothers source), so cap master selection at 720p by default
-DEFAULT_MAX_HEIGHT = 720
+# 0 offers every rendition the upstream lists, so the player can pick and
+# switch quality itself. Some 1080p variants cannot sustain realtime (measured
+# ~0.5x on the Blues Brothers source), depending on how much headroom the box
+# has to spare; set PRESS_MAX_HEIGHT to a number to trim the top of the ladder.
+DEFAULT_MAX_HEIGHT = 0
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
@@ -761,29 +763,33 @@ class Source:
                     # CNO sometimes only offers 1080p and 1604p; take the
                     # smaller of those instead of the 15 Mbps top variant
                     candidates = [min(candidates, key=lambda item: item[0] or 10**6)]
-            variant_url = max(candidates, key=lambda item: (item[0], item[1]))[2]
-            try:
-                playlist, variant_base = self._text(variant_url)
-            except PressError as exc:
-                last_error = exc
-                continue
-            if "#EXTINF" not in playlist:
-                last_error = NoSource(
-                    f"{source} variant has no segments: {variant_url}"
+            # probe from the top down: the player is offered every rendition, so
+            # one broken rung (a 4K tier that 404s, say) must not lose the title
+            for _height, _bandwidth, variant_url in sorted(
+                candidates, key=lambda item: (item[0], item[1]), reverse=True
+            ):
+                try:
+                    playlist, variant_base = self._text(variant_url)
+                except PressError as exc:
+                    last_error = exc
+                    continue
+                if "#EXTINF" not in playlist:
+                    last_error = NoSource(
+                        f"{source} variant has no segments: {variant_url}"
+                    )
+                    continue
+                if source == "cno":
+                    self._learn_referer(variant_base, self.cno_referer)
+                ok, reason = self._playable(
+                    playlist, variant_base, use_curl=(source == "cno"),
+                    referer=self.cno_referer if source == "cno" else "",
                 )
-                continue
-            if source == "cno":
-                self._learn_referer(variant_base, self.cno_referer)
-            ok, reason = self._playable(
-                playlist, variant_base, use_curl=(source == "cno"),
-                referer=self.cno_referer if source == "cno" else "",
-            )
-            if not ok:
-                last_error = NoSource(f"{source}: {reason}: {variant_url}")
-                continue
-            # hand the player the master, not the one rendition we just tested:
-            # that is what lets it pick or switch quality itself
-            return base
+                if not ok:
+                    last_error = NoSource(f"{source}: {reason}: {variant_url}")
+                    continue
+                # hand the player the master, not the one rendition we just
+                # tested: that is what lets it pick or switch quality itself
+                return base
         errors = "; ".join(getattr(self, "_last_errors", []) or [])
         raise NoSource(
             f"no HLS stream for {media_type} {tmdb_id}"

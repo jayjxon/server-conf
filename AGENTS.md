@@ -234,13 +234,25 @@ Known gaps, currently deliberate rather than fixed:
     referer and plain `200 video/mp2t` to CNO's own or to none, so a CNO manifest's segments
     are proxied with `https://beta.cno.to/` (`_host_referers`, learned per host). Segment URLs
     carry fake extensions (`.png`, `.mp4`, `.webp`) but are real transport streams or fMP4.
--   Quality switching is the player's: `/play/…` answers with the **master** playlist, every
-    surviving rendition rewritten to a `/p/<token>.m3u8` that serves that rendition's own
-    playlist (nested manifests are rewritten too, keeping the referer and `x=curl`
-    transport). `PRESS_MAX_HEIGHT` (default 720) caps the ladder — `_cap_master` drops higher
-    renditions and keeps only the smallest if none fit — so a 2160/1080/720 title offers one
-    rendition at the default and needs `PRESS_MAX_HEIGHT=1080` (or `0` for everything) to have
-    something to switch between. `/api/config` reports `max_height` and `adaptive`.
+-   Quality switching is the player's, and it works because the ladder actually reaches it:
+    `/play/…` answers with the **master** playlist, every rendition rewritten to a
+    `/p/<token>.m3u8` that serves that rendition's own playlist (nested manifests are rewritten
+    too, keeping the referer and `x=curl` transport). The `BANDWIDTH`/`RESOLUTION`/`CODECS`
+    attributes are passed through untouched, which is what an ABR player reads to decide when
+    to move down. Proxy tokens carry no expiry, so a switch minutes into playback still
+    resolves. `PRESS_MAX_HEIGHT` (default `0`, i.e. everything) trims the top of the ladder;
+    `_cap_master` keeps the smallest rendition if none fit under a cap. `/api/config` reports
+    `max_height` and `adaptive`.
+-   Jellyfin hands the URL straight to the client: `PlaybackInfo` for a `.strm` item reports
+    `Protocol: Http`, `Container: hls`, `SupportsDirectPlay: true`, no `TranscodingUrl`, and
+    `Path` = the gateway's `/play/…` master. So the client fetches the ladder itself and its
+    own ABR does the switching; nothing on the server picks a rendition unless the client asks
+    for a transcode (a per-client bitrate limit will, and then there is nothing to switch).
+    Verified 2026-11-29 with `POST /Items/<id>/PlaybackInfo` from the fulfiller container.
+-   The top rung is not always playable at realtime: the 1080p Blues Brothers source measured
+    ~0.5x. Offering it is fine (that is what makes an ABR player step down on its own) but it
+    means a client may stall once before it drops, and `PRESS_MAX_HEIGHT=720` is the way back
+    to the old behaviour if the box cannot carry the bitrate.
 
 ## Jellyfin API keys
 
