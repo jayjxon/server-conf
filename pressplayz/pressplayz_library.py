@@ -781,7 +781,9 @@ class Source:
             if not ok:
                 last_error = NoSource(f"{source}: {reason}: {variant_url}")
                 continue
-            return variant_base
+            # hand the player the master, not the one rendition we just tested:
+            # that is what lets it pick or switch quality itself
+            return base
         errors = "; ".join(getattr(self, "_last_errors", []) or [])
         raise NoSource(
             f"no HLS stream for {media_type} {tmdb_id}"
@@ -1167,6 +1169,46 @@ class App:
         )
         return self.rewrite_manifest(text, base, referer, transport)
 
+    def _cap_master(self, lines: list) -> list:
+        """Drop renditions above PRESS_MAX_HEIGHT, keeping the smallest if none fit.
+
+        The ladder is passed to the player whole (bar the cap) so it can switch
+        quality on its own; a single surviving rendition means no switching.
+        """
+        cap = self.source.max_height
+        entries = []
+        index = 0
+        while index < len(lines):
+            if not lines[index].startswith("#EXT-X-STREAM-INF:"):
+                index += 1
+                continue
+            start = index
+            resolution = _RESOLUTION_RE.search(lines[start])
+            height = int(resolution.group(2)) if resolution else 0
+            end = start
+            scan = start + 1
+            while scan < len(lines):
+                stripped = lines[scan].strip()
+                if stripped and not stripped.startswith("#"):
+                    end = scan
+                    break
+                if lines[scan].startswith("#EXT-X-STREAM-INF:"):
+                    break
+                scan += 1
+            entries.append((start, end, height))
+            index = end + 1
+        if not cap or not entries:
+            return lines
+        keep = [entry for entry in entries if not entry[2] or entry[2] <= cap]
+        if not keep:
+            keep = [min(entries, key=lambda entry: entry[2] or 10 ** 6)]
+        keep_starts = {entry[0] for entry in keep}
+        drop = set()
+        for start, end, _height in entries:
+            if start not in keep_starts:
+                drop.update(range(start, end + 1))
+        return [line for index, line in enumerate(lines) if index not in drop]
+
     def rewrite_manifest(self, text: str, base_url: str, referer: str,
                          transport: str = "") -> str:
         public = self.writer.public_url.rstrip("/")
@@ -1188,8 +1230,9 @@ class App:
             return f"{public}/p/{token}{suffix}"
 
         fmp4 = "#EXT-X-MAP" in text
+        master = "#EXT-X-STREAM-INF" in text
         output = []
-        for line in text.splitlines():
+        for line in (self._cap_master(text.splitlines()) if master else text.splitlines()):
             if not line:
                 output.append(line)
                 continue
@@ -1214,7 +1257,14 @@ class App:
                     )
                 )
             else:
-                output.append(proxy_url(line.strip(), ".m4s" if fmp4 else ".ts"))
+                if master:
+                    # a variant URI: /p/ answers with that rendition's own
+                    # playlist so the player can switch between them
+                    output.append(proxy_url(line.strip(), ".m3u8"))
+                else:
+                    output.append(
+                        proxy_url(line.strip(), ".m4s" if fmp4 else ".ts")
+                    )
         return "\n".join(output) + "\n"
 
 
@@ -1317,6 +1367,8 @@ class Handler(BaseHTTPRequestHandler):
                             "source_discovery_error": app.source.discovery_error,
                             "cno_gate": bool(app.source.gate_token),
                             "cno_gate_error": app.source.gate_error,
+                            "max_height": app.source.max_height or "unlimited",
+                            "adaptive": True,
                             "public_url": app.writer.public_url,
                             "media_root": str(app.writer.root),
                         },
@@ -1405,6 +1457,18 @@ class Handler(BaseHTTPRequestHandler):
                 )
             except PressError as exc:
                 return self._error(502, str(exc))
+            if not segment and not fmp4 and body.lstrip().startswith(b"#EXTM3U"):
+                # a rendition the player asked for by name; rewrite it too so
+                # its segments keep CNO's referer and transport
+                text = body.decode("utf-8", "replace")
+                rewritten = app.rewrite_manifest(text, url, referer, transport)
+                return self._send_bytes(
+                    200,
+                    rewritten.encode("utf-8"),
+                    "application/vnd.apple.mpegurl",
+                    head_only=head_only,
+                    cache="no-cache",
+                )
             content_type = "video/mp4" if (fmp4 or not segment) else "video/mp2t"
             return self._send_bytes(
                 200, body, content_type, head_only=head_only
@@ -1472,7 +1536,9 @@ class Handler(BaseHTTPRequestHandler):
                         pass
                 text = raw.decode("utf-8", "replace")
                 if text.lstrip().startswith("#EXTM3U"):
-                    rewritten = app.rewrite_manifest(text, final_url, referer)
+                    rewritten = app.rewrite_manifest(
+                        text, final_url, referer, transport
+                    )
                     body = rewritten.encode("utf-8")
                     return self._send_bytes(
                         status,
