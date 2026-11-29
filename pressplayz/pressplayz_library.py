@@ -28,7 +28,9 @@ Only the Python standard library is used.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import base64
+import collections
 import gzip
 import hashlib
 import hmac
@@ -130,6 +132,12 @@ BUNDLE_SRC_RE = re.compile(r"/assets/[A-Za-z0-9._-]+\.js")
 # the landing page does not load the app; its demo links are title pages that do
 TITLE_LINK_RE = re.compile(r'href="(/(?:movie|tv)/\d+[^"]*)"')
 DEFAULT_SOURCE_TTL = 6 * 3600
+# the upstreams hand segments over unevenly (measured 0.9-25 s for the same
+# file), which is longer than a player's buffer tolerates, so the next few
+# segments are fetched while the current one plays
+DEFAULT_PREFETCH_MB = 192
+DEFAULT_PREFETCH_AHEAD = 6
+DEFAULT_PREFETCH_WORKERS = 4
 # 0 offers every rendition the upstream lists, so the player can pick and
 # switch quality itself. Some 1080p variants cannot sustain realtime (measured
 # ~0.5x on the Blues Brothers source), depending on how much headroom the box
@@ -544,6 +552,26 @@ class Source:
                 self.gate_expiry = now + 1800
             return token
 
+    def segment_bytes(self, url: str, referer: str = "",
+                      transport: str = "") -> bytes:
+        """Fetch a whole media segment, with the headers its upstream demands."""
+        if transport == "curl":
+            return self._curl_bytes(url, referer or self.referer_for(url))
+        headers = {
+            "User-Agent": USER_AGENT,
+            "Accept": "*/*",
+            "Accept-Encoding": "identity",
+            "Referer": referer or self.referer,
+        }
+        if referer:
+            headers["Origin"] = _origin(referer).rstrip("/")
+        for name, value in (self.upstream_headers(url) or {}).items():
+            if name in DEFAULT_UPSTREAM_HEADERS and value:
+                headers[name] = value
+        request = Request(url, headers=headers, method="GET")
+        with urlopen(request, timeout=self.timeout) as response:
+            return response.read()
+
     def _curl_bytes(self, url: str, referer: str = "", byte_range: str = "") -> bytes:
         """Fetch with curl: CNO's CDN answers 403 to HTTP/1.1 (Python's only mode)."""
         if not self._allowed_url(url):
@@ -846,6 +874,124 @@ class Signer:
         return payload
 
 
+class Prefetch:
+    """Fetch upcoming segments before the client asks for them.
+
+    The upstreams hand segments over unevenly — the same file has taken 0.9 s
+    and 25 s — and a player stalls the moment a segment is late. Pulling the
+    next few while the current one plays keeps that latency out of the
+    playback path. Memory is bounded, and anything dropped simply falls back to
+    the on-demand fetch in the request handler.
+    """
+
+    def __init__(self, fetch, budget_mb: int = DEFAULT_PREFETCH_MB,
+                 ahead: int = DEFAULT_PREFETCH_AHEAD,
+                 workers: int = DEFAULT_PREFETCH_WORKERS):
+        self.fetch = fetch
+        self.budget = max(0, _int(budget_mb, DEFAULT_PREFETCH_MB)) * 1024 * 1024
+        self.ahead = max(0, _int(ahead, DEFAULT_PREFETCH_AHEAD))
+        self.lock = threading.Lock()
+        self.cache = collections.OrderedDict()
+        self.bytes = 0
+        self.sessions = {}
+        self.index = {}
+        self.inflight = set()
+        self.workers = max(1, _int(workers, DEFAULT_PREFETCH_WORKERS))
+        self.pool = (
+            ThreadPoolExecutor(max_workers=self.workers)
+            if self.budget and self.ahead
+            else None
+        )
+        self.fetched = 0
+        self.served = 0
+
+    @property
+    def enabled(self) -> bool:
+        return self.pool is not None
+
+    def register(self, playlist: str, urls: list, referer: str,
+                 transport: str = "") -> None:
+        """Remember a rendition's segment order so fetches can run ahead of it."""
+        if not self.pool or not urls:
+            return
+        with self.lock:
+            self.sessions[playlist] = (urls, referer, transport)
+            for position, url in enumerate(urls):
+                self.index[url] = (playlist, position)
+            if len(self.sessions) > 256:
+                oldest = next(iter(self.sessions))
+                urls_old, _referer, _transport = self.sessions.pop(oldest)
+                for url in urls_old:
+                    self.index.pop(url, None)
+        self._warm(playlist, 0)
+
+    def take(self, url: str):
+        """Return a prefetched segment, or None when it has not arrived."""
+        if not self.pool:
+            return None
+        with self.lock:
+            body = self.cache.get(url)
+            if body is None:
+                return None
+            self.cache.move_to_end(url)
+            self.served += 1
+        return body
+
+    def advance(self, url: str) -> None:
+        """Queue the window after the segment the client just asked for."""
+        if not self.pool:
+            return
+        with self.lock:
+            entry = self.index.get(url)
+        if entry:
+            self._warm(entry[0], entry[1] + 1)
+
+    def stats(self) -> dict:
+        with self.lock:
+            return {
+                "enabled": self.enabled,
+                "ahead": self.ahead,
+                "budget_mb": self.budget // (1024 * 1024),
+                "cached_mb": round(self.bytes / (1024 * 1024), 1),
+                "cached_segments": len(self.cache),
+                "fetched": self.fetched,
+                "served": self.served,
+            }
+
+    def _warm(self, playlist: str, first: int) -> None:
+        with self.lock:
+            entry = self.sessions.get(playlist)
+            if not entry:
+                return
+            urls, referer, transport = entry
+            targets = urls[first:first + self.ahead]
+            todo = [
+                url for url in targets
+                if url not in self.cache and url not in self.inflight
+            ]
+            self.inflight.update(todo)
+        for url in todo:
+            self.pool.submit(self._run, url, referer, transport)
+
+    def _run(self, url: str, referer: str, transport: str) -> None:
+        try:
+            body = self.fetch(url, referer, transport)
+        except Exception:  # a prefetch miss is never an error for the client
+            body = b""
+        with self.lock:
+            self.inflight.discard(url)
+            if not body:
+                return
+            if url in self.cache:
+                return
+            self.cache[url] = body
+            self.bytes += len(body)
+            self.fetched += 1
+            while self.bytes > self.budget and self.cache:
+                _old, dropped = self.cache.popitem(last=False)
+                self.bytes -= len(dropped)
+
+
 class LibraryWriter:
     """Writes PressPlayZ entries into the existing Jellyfin request tree."""
 
@@ -1082,6 +1228,14 @@ class App:
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.signer = Signer(self.data_dir / "proxy.secret")
+        self.prefetch = Prefetch(
+            self._prefetch_segment,
+            budget_mb=_int(os.environ.get("PRESS_PREFETCH_MB"), DEFAULT_PREFETCH_MB),
+            ahead=_int(os.environ.get("PRESS_PREFETCH_AHEAD"), DEFAULT_PREFETCH_AHEAD),
+            workers=_int(
+                os.environ.get("PRESS_PREFETCH_WORKERS"), DEFAULT_PREFETCH_WORKERS
+            ),
+        )
         self._resolve_lock = threading.Lock()
         self._resolve_cache = {}
         # resolved playlists are reused for a while; misses are cached too so a
@@ -1098,6 +1252,9 @@ class App:
             self.log(
                 f"rewrote {rewritten} .strm URLs to {self.writer.strm_url}"
             )
+
+    def _prefetch_segment(self, url: str, referer: str, transport: str) -> bytes:
+        return self.source.segment_bytes(url, referer, transport)
 
     def log(self, message: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -1237,6 +1394,7 @@ class App:
 
         fmp4 = "#EXT-X-MAP" in text
         master = "#EXT-X-STREAM-INF" in text
+        segments = []
         output = []
         for line in (self._cap_master(text.splitlines()) if master else text.splitlines()):
             if not line:
@@ -1268,9 +1426,14 @@ class App:
                     # playlist so the player can switch between them
                     output.append(proxy_url(line.strip(), ".m3u8"))
                 else:
+                    segments.append(urljoin(base_url, line.strip()))
                     output.append(
                         proxy_url(line.strip(), ".m4s" if fmp4 else ".ts")
                     )
+        if segments:
+            # start pulling the first segments now, so the player's opening
+            # requests are answered from memory instead of a slow upstream
+            self.prefetch.register(base_url, segments, referer, transport)
         return "\n".join(output) + "\n"
 
 
@@ -1375,6 +1538,7 @@ class Handler(BaseHTTPRequestHandler):
                             "cno_gate_error": app.source.gate_error,
                             "max_height": app.source.max_height or "unlimited",
                             "adaptive": True,
+                            "prefetch": app.prefetch.stats(),
                             "public_url": app.writer.public_url,
                             "media_root": str(app.writer.root),
                         },
@@ -1454,6 +1618,18 @@ class Handler(BaseHTTPRequestHandler):
         if not app.source._allowed_url(url):
             return self._error(403, "upstream host not allowed")
         head_only = self.command == "HEAD"
+        if segment or fmp4:
+            cached = app.prefetch.take(url) if not self.headers.get("Range") else None
+            if cached is not None:
+                app.prefetch.advance(url)
+                return self._send_bytes(
+                    200,
+                    cached,
+                    "video/mp2t" if segment else "video/mp4",
+                    head_only=head_only,
+                    cache="public, max-age=3600",
+                )
+            app.prefetch.advance(url)
         if transport == "curl":
             try:
                 body = app.source._curl_bytes(
