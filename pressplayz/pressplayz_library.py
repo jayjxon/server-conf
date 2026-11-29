@@ -60,6 +60,11 @@ DEFAULT_PLAYER_KEY = "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910
 # only the fallback for when the bundle cannot be read; Nova (the default) only
 # has movies, Comet covers most of Severance S1, Raven covers the rest.
 DEFAULT_SOURCES = "j5wq,q7mv,vidora"
+# VidNest hands out `https://<cdn>/proxy?url=<target>&data=<base64>` for some
+# upstreams. The `data` blob is `Origin=<origin>|Referer=<referer>` and those
+# upstreams answer 403 without them; the wrapper's own segment paths serve a
+# 1x1 placeholder image, so the target has to be fetched directly.
+DEFAULT_UPSTREAM_HEADERS = ("Origin", "Referer")
 # the player's source menu entries look like {key:`j5wq`,label:`Raven`,lang:...
 SOURCE_KEY_RE = re.compile(r"\{key:`([a-z0-9]{2,16})`,label:`[^`]*`,lang:")
 BUNDLE_SRC_RE = re.compile(r"/assets/[A-Za-z0-9._-]+\.js")
@@ -189,6 +194,9 @@ class Source:
         )
         self._sources_at = 0.0
         self._sources_lock = threading.Lock()
+        # per-host Origin/Referer learned from a proxy wrapper's `data` blob
+        self._upstream = {}
+        self._upstream_lock = threading.Lock()
         self.max_height = _int(max_height, DEFAULT_MAX_HEIGHT) or 0
         self.cno_base = (cno_base or "").rstrip("/")
         self.timeout = float(timeout)
@@ -216,7 +224,58 @@ class Source:
         }
         if self.player_key:
             headers["x-player-key"] = self.player_key
+        headers.update(self.upstream_headers(url))
         return headers
+
+    def upstream_headers(self, url: str) -> dict:
+        """Origin/Referer an upstream demands, learned from a `data` blob."""
+        if not url:
+            return {}
+        host = urlsplit(url).netloc.lower()
+        with self._upstream_lock:
+            return dict(self._upstream.get(host) or {})
+
+    @staticmethod
+    def _data_headers(blob: str) -> dict:
+        if not blob:
+            return {}
+        try:
+            raw = base64.urlsafe_b64decode(blob + "=" * (-len(blob) % 4))
+            text = raw.decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return {}
+        headers = {}
+        for entry in text.split("|"):
+            name, _, value = entry.partition("=")
+            name = name.strip()
+            canonical = next(
+                (
+                    known
+                    for known in DEFAULT_UPSTREAM_HEADERS
+                    if known.lower() == name.lower()
+                ),
+                "",
+            )
+            if canonical and value.strip():
+                headers[canonical] = value.strip()
+        return headers
+
+    def _unwrap(self, url: str) -> str:
+        """Return the URL behind a CDN proxy wrapper, remembering its headers."""
+        parts = urlsplit(url)
+        if not parts.query:
+            return url
+        query = parse_qs(parts.query)
+        target = (query.get("url") or [""])[0]
+        blob = (query.get("data") or [""])[0]
+        if not target or not blob or not self._allowed_url(target):
+            return url
+        headers = self._data_headers(blob)
+        if headers:
+            host = urlsplit(target).netloc.lower()
+            with self._upstream_lock:
+                self._upstream[host] = headers
+        return target
 
     def _allowed_url(self, url: str) -> bool:
         """Allow public HTTPS hosts; the proxy tokens are signed by this service."""
@@ -241,6 +300,7 @@ class Source:
         )
 
     def _fetch(self, url: str, accept: str = "application/json", limit: int = 0):
+        url = self._unwrap(url)
         if not self._allowed_url(url):
             raise PressError(f"blocked untrusted upstream URL: {url}")
         request = Request(url, headers=self._headers(accept, url))
@@ -263,11 +323,13 @@ class Source:
             raise PressError(f"expected JSON from {url}") from exc
         return payload
 
-    def _text(self, url: str) -> str:
+    def _text(self, url: str):
+        """Return (playlist text, the URL it was finally fetched from)."""
+        url = self._unwrap(url)
         _, _, body = self._fetch(
             url, "application/vnd.apple.mpegurl,*/*", limit=5_000_000
         )
-        return body.decode("utf-8", "replace")
+        return body.decode("utf-8", "replace"), url
 
     def _bundle_paths(self) -> list:
         """Find the player's JS bundle.
@@ -372,8 +434,8 @@ class Source:
             raise PressError(f"curl HTTP error for {url}: {detail}")
         return result.stdout
 
-    def _playable(self, playlist: str, base_url: str, use_curl: bool = False) -> bool:
-        """Check the first segment really is video before committing to a source."""
+    def _playable(self, playlist: str, base_url: str, use_curl: bool = False):
+        """Check the first segment really is video: returns (ok, reason)."""
         segment = next(
             (
                 line.strip()
@@ -383,7 +445,7 @@ class Source:
             None,
         )
         if not segment:
-            return False
+            return False, "the playlist lists no segments"
         if "#EXT-X-KEY" in playlist:
             # AES-128 ciphertext has no container signature; a readable key is
             # the strongest check available without decrypting the stream.
@@ -396,30 +458,33 @@ class Source:
                 "",
             )
             if "METHOD=NONE" in key_line:
-                return True
+                return True, ""
             match = URI_ATTR_RE.search(key_line)
             if not match:
-                return False
+                return False, "the playlist key line has no URI"
             key_url = urljoin(base_url, match.group(1) or match.group(2))
             try:
                 _, _, key = self._fetch(key_url, "*/*", limit=64)
             except PressError:
-                return False
-            return len(key) >= 16
+                return False, "the playlist key could not be read"
+            return (True, "") if len(key) >= 16 else (False, "the playlist key is too short")
         target = urljoin(base_url, segment)
-        if use_curl:
-            try:
+        try:
+            if use_curl:
                 head = self._curl_bytes(
                     target, self.referer_for(base_url), "0-65535"
                 )[:4096]
-            except PressError:
-                return False
-        else:
-            try:
+            else:
                 _, _, head = self._fetch(target, "*/*", limit=4096)
-            except PressError:
-                return False
-        return _looks_like_media(head)
+        except PressError as exc:
+            return False, f"the first segment could not be read ({exc})"
+        if _looks_like_media(head):
+            return True, ""
+        if head[:4] in (b"\x89PNG", b"GIF8") or head[:3] == b"\xff\xd8\xff":
+            # the upstream serves a huge padded placeholder image instead of
+            # video: the title is there, the media is withheld from this client
+            return False, "the upstream served a placeholder image, not video"
+        return False, "the first segment is not video"
 
     def _api_url(self, media_type: str, tmdb_id: int, season, episode, source: str):
         if media_type == "movie":
@@ -489,7 +554,7 @@ class Source:
         last_error = None
         for url, source in self._candidates(media_type, tmdb_id, season, episode):
             try:
-                text = self._text(url)
+                text, base = self._text(url)
             except PressError as exc:
                 last_error = exc
                 continue
@@ -501,12 +566,11 @@ class Source:
                 if "#EXTINF" not in text:
                     last_error = NoSource(f"{source} playlist has no segments: {url}")
                     continue
-                if not self._playable(text, url, use_curl=(source == "cno")):
-                    last_error = NoSource(
-                        f"{source} playlist serves no video segments: {url}"
-                    )
+                ok, reason = self._playable(text, base, use_curl=(source == "cno"))
+                if not ok:
+                    last_error = NoSource(f"{source}: {reason}: {url}")
                     continue
-                return url
+                return base
 
             lines = text.splitlines()
             candidates = []
@@ -529,7 +593,7 @@ class Source:
                     (
                         height,
                         int(bandwidth.group(1)) if bandwidth else 0,
-                        urljoin(url, variant),
+                        urljoin(base, variant),
                     )
                 )
             if not candidates:
@@ -545,7 +609,7 @@ class Source:
                     candidates = [min(candidates, key=lambda item: item[0] or 10**6)]
             variant_url = max(candidates, key=lambda item: (item[0], item[1]))[2]
             try:
-                playlist = self._text(variant_url)
+                playlist, variant_base = self._text(variant_url)
             except PressError as exc:
                 last_error = exc
                 continue
@@ -554,12 +618,13 @@ class Source:
                     f"{source} variant has no segments: {variant_url}"
                 )
                 continue
-            if not self._playable(playlist, variant_url, use_curl=(source == "cno")):
-                last_error = NoSource(
-                    f"{source} variant serves no video segments: {variant_url}"
-                )
+            ok, reason = self._playable(
+                playlist, variant_base, use_curl=(source == "cno")
+            )
+            if not ok:
+                last_error = NoSource(f"{source}: {reason}: {variant_url}")
                 continue
-            return variant_url
+            return variant_base
         errors = "; ".join(getattr(self, "_last_errors", []) or [])
         raise NoSource(
             f"no HLS stream for {media_type} {tmdb_id}"
@@ -934,16 +999,16 @@ class App:
 
     def manifest(self, media_type: str, tmdb_id: int, season=None, episode=None) -> str:
         variant, referer = self._resolve(media_type, tmdb_id, season, episode)
-        text = self.source._text(variant)
+        text, base = self.source._text(variant)
         if not text.lstrip().startswith("#EXTM3U"):
             raise PressError(f"not an HLS playlist: {variant}")
         transport = (
             "curl"
             if self.source.cno_base
-            and _origin(variant) == self.source.cno_base + "/"
+            and _origin(base) == self.source.cno_base + "/"
             else ""
         )
-        return self.rewrite_manifest(text, variant, referer, transport)
+        return self.rewrite_manifest(text, base, referer, transport)
 
     def rewrite_manifest(self, text: str, base_url: str, referer: str,
                          transport: str = "") -> str:
@@ -954,6 +1019,11 @@ class App:
             payload = {"u": absolute, "r": referer}
             if transport:
                 payload["x"] = transport
+            # a wrapped upstream demands its own Origin/Referer per request, so
+            # the proxy has to keep sending them from here
+            extra = self.source.upstream_headers(absolute)
+            if extra:
+                payload["h"] = extra
             token = self.signer.dumps(payload)
             return f"{public}/p/{token}{suffix}"
 
@@ -1151,13 +1221,15 @@ class Handler(BaseHTTPRequestHandler):
             payload = app.signer.loads(clean)
         except ValueError as exc:
             return self._error(400, str(exc))
+        extra = payload.get("h")
         return self._proxy_url(
             payload["u"], payload.get("r") or "", segment=segment, fmp4=fmp4,
             transport=payload.get("x") or "",
+            extra=extra if isinstance(extra, dict) else {},
         )
 
     def _proxy_url(self, url: str, referer: str, segment: bool = False,
-                   fmp4: bool = False, transport: str = ""):
+                   fmp4: bool = False, transport: str = "", extra=None):
         app = self.server.app
         if not app.source._allowed_url(url):
             return self._error(403, "upstream host not allowed")
@@ -1183,6 +1255,10 @@ class Handler(BaseHTTPRequestHandler):
         }
         if referer:
             headers["Origin"] = _origin(referer).rstrip("/")
+        for name in DEFAULT_UPSTREAM_HEADERS:
+            value = (extra or {}).get(name)
+            if value:
+                headers[name] = value
         if self.headers.get("Range"):
             headers["Range"] = self.headers["Range"]
         try:

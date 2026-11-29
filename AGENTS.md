@@ -206,11 +206,21 @@ Known gaps, currently deliberate rather than fixed:
     for pinning an order or working around a broken upstream; empty is the normal setting. A
     failed read keeps the previous list, and `/api/config` exposes `sources_discovered` and
     `source_discovery_error` so a stale list is visible.
--   Most "the gateway is broken" reports are upstream gaps, not this adapter: for a missing
-    episode the sources answer `404`, `502`, a DASH manifest (skipped — `.strm` playback here
-    is HLS-only) or a playlist whose segments are a 1×1 PNG placeholder. The placeholder check
-    in `_playable` is what turns those into a clean `404 no playable source`; movies are
-    generally fine while several TV titles are not.
+-   Some sources are handed out wrapped: `https://s1.flixcdn.cyou/proxy?url=<target>&data=<b64>`.
+    The blob decodes to `Origin=https://vidrock.to|Referer=https://vidrock.to/`, and the target
+    (`vercetti.org`) answers `403 Forbidden / Origin: (none)` without them. `_unwrap` fetches
+    the target directly and caches the headers per host, because the wrapper's own `/f/…`
+    segment paths only ever answer with a placeholder image. The `/p/` proxy token carries the
+    same headers (`h`) so Jellyfin's segment fetches keep them.
+-   That placeholder is a **1×1 PNG padded to megabytes**, not a missing episode. As of
+    2026-11-29 `vercetti.org/seg/…` returns it for every request shape tried (IPv4 and IPv6,
+    HTTP/1.1 and HTTP/2, with and without the player key, every referer/path variant) from
+    both this workstation and the VPS, while the playlists themselves are valid. So the media
+    is withheld from this client, and hits like Breaking Bad `1396/S01E01` or Voltron
+    `66558/S03E02` stay a clean `404` with
+    `the upstream served a placeholder image, not video`. Titles on `vidora` (paretocdn /
+    hscow) and CNO still play — movies and most TV — so the flag is on that one upstream, not
+    on the adapter.
 
 ## Jellyfin API keys
 
