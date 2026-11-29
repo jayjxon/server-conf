@@ -25,9 +25,15 @@ services:
             PRESS_DATA_DIR: /state
             PRESS_API_BASE: ${PRESS_API_BASE:-https://vidnest.pro}
             PRESS_SITE_URL: ${PRESS_SITE_URL:-https://pressplayz.top}
-            PRESS_SOURCES: ${PRESS_SOURCES:-j5wq,q7mv,vidora}
+            # empty means "read the current list from the player bundle"; set it
+            # only to pin a specific order or to work around a broken upstream
+            PRESS_SOURCES: ${PRESS_SOURCES:-}
             # CNO is tried first; empty disables it and leaves VidNest only
             PRESS_CNO_BASE: ${PRESS_CNO_BASE:-https://beta.cno.to}
+            # the upstream player key; the code falls back to its built-in default
+            # when this is unset or empty, and reads it once at start, so a new
+            # value needs `docker compose up -d pressplayz-library`.
+            PRESS_PLAYER_KEY: ${PRESS_PLAYER_KEY:-}
         volumes:
             - ${APP_ROOT}/jellyfin/media:/data
             - ${APP_ROOT}/pressplayz-library:/state

@@ -55,9 +55,17 @@ DEFAULT_SITE_URL = "https://pressplayz.top"
 DEFAULT_CNO_BASE = "https://beta.cno.to"
 # the key the VidNest web player sends; it is public in the site's JS bundle
 DEFAULT_PLAYER_KEY = "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910aa6b13"
-# Nova (the default) only has movies. Comet covers most of Severance S1, Raven
-# covers everything except S01E09, and Comet has that episode.
+# The upstream list is read from the player's own JS bundle on first use, so a
+# source that is added or retired upstream needs no code change. This list is
+# only the fallback for when the bundle cannot be read; Nova (the default) only
+# has movies, Comet covers most of Severance S1, Raven covers the rest.
 DEFAULT_SOURCES = "j5wq,q7mv,vidora"
+# the player's source menu entries look like {key:`j5wq`,label:`Raven`,lang:...
+SOURCE_KEY_RE = re.compile(r"\{key:`([a-z0-9]{2,16})`,label:`[^`]*`,lang:")
+BUNDLE_SRC_RE = re.compile(r"/assets/[A-Za-z0-9._-]+\.js")
+# the landing page does not load the app; its demo links are title pages that do
+TITLE_LINK_RE = re.compile(r'href="(/(?:movie|tv)/\d+[^"]*)"')
+DEFAULT_SOURCE_TTL = 6 * 3600
 # the 1080p variants of some upstreams cannot sustain realtime (measured ~0.5x
 # on the Blues Brothers source), so cap master selection at 720p by default
 DEFAULT_MAX_HEIGHT = 720
@@ -83,6 +91,10 @@ def safe_name(value, limit: int = 120) -> str:
     text = FILENAME_BAD_RE.sub(" ", str(value or ""))
     text = re.sub(r"\s+", " ", text).strip(" .")
     return text[:limit].rstrip(" .") or "Untitled"
+
+
+def _parse_list(value) -> list:
+    return [part.strip() for part in str(value or "").split(",") if part.strip()]
 
 
 def _int(value, default=None):
@@ -159,7 +171,7 @@ class Source:
         api_base: str = DEFAULT_API_BASE,
         site_url: str = DEFAULT_SITE_URL,
         player_key: str = DEFAULT_PLAYER_KEY,
-        sources: str = DEFAULT_SOURCES,
+        sources: str = "",
         max_height: int = DEFAULT_MAX_HEIGHT,
         cno_base: str = DEFAULT_CNO_BASE,
         timeout: float = 20.0,
@@ -167,7 +179,16 @@ class Source:
         self.api_base = api_base.rstrip("/")
         self.site_url = site_url.rstrip("/")
         self.player_key = player_key
-        self.sources = [part.strip() for part in sources.split(",") if part.strip()]
+        # an explicit PRESS_SOURCES is an override; empty means "ask the player"
+        self.configured_sources = _parse_list(sources)
+        self.sources = self.configured_sources or _parse_list(DEFAULT_SOURCES)
+        self.discovered_sources = []
+        self.discovery_error = ""
+        self.source_ttl = float(
+            os.environ.get("PRESS_SOURCE_TTL", DEFAULT_SOURCE_TTL)
+        )
+        self._sources_at = 0.0
+        self._sources_lock = threading.Lock()
         self.max_height = _int(max_height, DEFAULT_MAX_HEIGHT) or 0
         self.cno_base = (cno_base or "").rstrip("/")
         self.timeout = float(timeout)
@@ -247,6 +268,82 @@ class Source:
             url, "application/vnd.apple.mpegurl,*/*", limit=5_000_000
         )
         return body.decode("utf-8", "replace")
+
+    def _bundle_paths(self) -> list:
+        """Find the player's JS bundle.
+
+        The site's landing page is documentation and does not load the app, so
+        a bundle is linked from the title pages it links to instead.
+        """
+        page = self.api_base + "/"
+        _, _, body = self._fetch(page, "text/html,*/*", limit=2_000_000)
+        html = body.decode("utf-8", "replace")
+        bundles = BUNDLE_SRC_RE.findall(html)
+        if bundles:
+            return bundles
+        seen = []
+        for path in TITLE_LINK_RE.findall(html):
+            if path in seen or len(seen) >= 3:
+                continue
+            seen.append(path)
+            try:
+                _, _, title_page = self._fetch(
+                    urljoin(page, path), "text/html,*/*", limit=2_000_000
+                )
+            except PressError:
+                continue
+            bundles = BUNDLE_SRC_RE.findall(
+                title_page.decode("utf-8", "replace")
+            )
+            if bundles:
+                return bundles
+        return []
+
+    def _discover_sources(self) -> list:
+        """Read the player's upstream list out of its JS bundle."""
+        page = self.api_base + "/"
+        bundles = self._bundle_paths()
+        if not bundles:
+            raise PressError(f"no player bundle linked from {page}")
+        keys = []
+        for path in bundles:
+            try:
+                _, _, script = self._fetch(
+                    urljoin(page, path), "*/*", limit=8_000_000
+                )
+            except PressError:
+                continue
+            for key in SOURCE_KEY_RE.findall(script.decode("utf-8", "replace")):
+                if key not in keys:
+                    keys.append(key)
+        if not keys:
+            raise PressError(f"no sources listed in {page}")
+        return keys
+
+    def refresh_sources(self, force: bool = False) -> list:
+        """Re-read the upstream list, at most once per source_ttl.
+
+        Failing to read it is not fatal: the previous list (or the fallback)
+        stays in use and the next resolve tries again a TTL later.
+        """
+        now = time.time()
+        with self._sources_lock:
+            if not force and now - self._sources_at < self.source_ttl:
+                return list(self.sources)
+        try:
+            discovered = self._discover_sources()
+        except (PressError, OSError, ValueError) as exc:
+            with self._sources_lock:
+                self._sources_at = now
+                self.discovery_error = f"{type(exc).__name__}: {exc}"
+                return list(self.sources)
+        with self._sources_lock:
+            self._sources_at = now
+            self.discovery_error = ""
+            self.discovered_sources = discovered
+            if not self.configured_sources:
+                self.sources = discovered
+            return list(self.sources)
 
     def _curl_bytes(self, url: str, referer: str = "", byte_range: str = "") -> bytes:
         """Fetch with curl: CNO's CDN answers 403 to HTTP/1.1 (Python's only mode)."""
@@ -337,7 +434,7 @@ class Source:
         else:
             raise NoSource(f"unsupported media type {media_type!r}")
         url = self.api_base + path
-        if source and source != "vidora":
+        if source:
             url += "?" + urlencode({"source": source})
         return url
 
@@ -348,6 +445,7 @@ class Source:
         has gone stale or 404s can often be replaced by simply asking again.
         """
         errors = []
+        sources = self.refresh_sources()
         if self.cno_base:
             if media_type == "movie":
                 yield f"{self.cno_base}/screen/master/movie/{int(tmdb_id)}", "cno"
@@ -357,7 +455,7 @@ class Source:
                     f"/{int(season)}/{int(episode)}",
                     "cno",
                 )
-        for source in self.sources:
+        for source in sources:
             for _attempt in range(2):
                 url = self._api_url(media_type, tmdb_id, season, episode, source)
                 try:
@@ -984,6 +1082,9 @@ class Handler(BaseHTTPRequestHandler):
                             "api_base": app.source.api_base,
                             "site_url": app.source.site_url,
                             "sources": app.source.sources,
+                            "sources_configured": app.source.configured_sources,
+                            "sources_discovered": app.source.discovered_sources,
+                            "source_discovery_error": app.source.discovery_error,
                             "public_url": app.writer.public_url,
                             "media_root": str(app.writer.root),
                         },
@@ -1230,7 +1331,7 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--sources",
-        default=_env("PRESS_SOURCES", default=DEFAULT_SOURCES),
+        default=_env("PRESS_SOURCES", default=""),
     )
     parser.add_argument(
         "--cno-base",
@@ -1277,7 +1378,10 @@ def main(argv=None) -> int:
     server = AppServer((args.host, args.port), app)
     print(f"pressplayz library on http://{public_host}:{args.port}")
     print(f"  api:       {source.api_base}")
-    print(f"  sources:   cno, {', '.join(source.sources)}")
+    print(
+        f"  sources:   cno, {', '.join(source.sources)}"
+        + (" (configured)" if source.configured_sources else " (read from the player)")
+    )
     print(f"  cno base:  {source.cno_base or 'disabled'}")
     print(f"  max height: {source.max_height or 'unlimited'}")
     print(f"  media:     {writer.root}")

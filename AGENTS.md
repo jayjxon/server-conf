@@ -193,6 +193,25 @@ Known gaps, currently deliberate rather than fixed:
 -   Images carry `latest`/`stable` tags (`jellyfin`, `caddy`, `dispatcharr`, `bazarr`,
     `error-pages`, `pingvin`, `gluetun`, `tailscale`), so any `pull` is an unreviewed upgrade.
 
+## PressPlayZ library and the stream gateway
+
+-   `pressplayz/pressplayz_library.py` sends `x-player-key` to VidNest. That key is a single
+    fixed constant compiled into VidNest's own bundle
+    (`https://vidnest.pro/assets/index-<hash>.js`); there is no endpoint that issues keys, and
+    a generated one is rejected (`401`). `PRESS_PLAYER_KEY` only exists to override the
+    built-in value if upstream ever rotates it — it cannot be minted.
+-   The upstream source codes are **not** hardcoded: the adapter reads the player's source
+    menu out of that bundle (landing page → its demo title page → the bundle) on first use and
+    re-reads it every `PRESS_SOURCE_TTL` seconds (default 6h). `PRESS_SOURCES` is an override
+    for pinning an order or working around a broken upstream; empty is the normal setting. A
+    failed read keeps the previous list, and `/api/config` exposes `sources_discovered` and
+    `source_discovery_error` so a stale list is visible.
+-   Most "the gateway is broken" reports are upstream gaps, not this adapter: for a missing
+    episode the sources answer `404`, `502`, a DASH manifest (skipped — `.strm` playback here
+    is HLS-only) or a playlist whose segments are a 1×1 PNG placeholder. The placeholder check
+    in `_playable` is what turns those into a clean `404 no playable source`; movies are
+    generally fine while several TV titles are not.
+
 ## Jellyfin API keys
 
 - `X-Emby-Key` / `X-Emby-Token` do **not** authenticate against this Jellyfin
