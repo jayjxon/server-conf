@@ -253,6 +253,22 @@ Known gaps, currently deliberate rather than fixed:
     ~0.5x. Offering it is fine (that is what makes an ABR player step down on its own) but it
     means a client may stall once before it drops, and `PRESS_MAX_HEIGHT=720` is the way back
     to the old behaviour if the box cannot carry the bitrate.
+-   Segments are fetched **ahead** of the player. Rewriting a rendition's playlist registers
+    its segment order, and the adapter pulls the next `PRESS_PREFETCH_AHEAD` (6) with
+    `PRESS_PREFETCH_WORKERS` (4) threads into a per-process LRU capped at `PRESS_PREFETCH_MB`
+    (192). `/p/` answers a hit from memory — measured 1-50 ms against 7-25 s from the
+    upstream — and warms the window behind whatever the client asks for. A failed prefetch is
+    dropped, never surfaced: the request path still fetches on demand. `/api/config` reports
+    the `prefetch` counters.
+-   Measured on 2026-11-29, the upstream latencies are the real problem, not CPU: a remux
+    (`-c copy` of 60 s) costs ~0.3 s CPU, about half a percent of one core, while one
+    upstream delivered 60 s of video in 89 s and individual segments took 0.9-25 s. If a
+    client buffers, look at the CDN before the box.
+-   Jellyfin's remux path picks `0:0`, i.e. whatever variant is listed **first** in the master
+    (upstream order, so the 4K rung), and never revisits it — that client gets one fixed
+    quality with no ABR, which is why it cannot step down on a slow link. `PlaybackInfo`
+    reporting a single 4K stream plus `method: Transcode` (`-codec:v copy` in the log) is that
+    path; only sourcing a lower rung fixes it there.
 
 ## Jellyfin API keys
 
