@@ -37,7 +37,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -65,6 +67,63 @@ DEFAULT_SOURCES = "j5wq,q7mv,vidora"
 # upstreams answer 403 without them; the wrapper's own segment paths serve a
 # 1x1 placeholder image, so the target has to be fetched directly.
 DEFAULT_UPSTREAM_HEADERS = ("Origin", "Referer")
+# CNO's /screen/master only answers with a `g=` gate token, which its own
+# /screen-api/pass.js mints by running an obfuscated browser challenge. The
+# token is `base36(<expiry unix>).<12 chars>.<16 chars>`.
+CNO_GATE_RE = re.compile(r"^[0-9a-z]{6,8}\.[\w-]{12}\.[\w-]{16}$")
+CNO_GATE_SCRIPT = r"""
+const fs = require('fs'), vm = require('vm');
+const ua = process.argv[2] || '';
+const code = fs.readFileSync(process.argv[3], 'utf8');
+const callback = process.argv[4] || 'gate';
+function el(tag) {
+  return {
+    tagName: tag.toUpperCase(), nodeName: tag.toUpperCase(), nodeType: 1,
+    childNodes: [], children: [], style: {}, dataset: {}, attributes: [],
+    canPlayType: () => '', play: () => {}, pause: () => {}, load: () => {},
+    addEventListener: () => {}, removeEventListener: () => {},
+    appendChild: (c) => c, removeChild: (c) => c, getContext: () => null,
+    setAttribute: () => {}, getAttribute: () => null,
+    querySelector: () => null, querySelectorAll: () => [],
+    paused: true, duration: 0, readyState: 0, currentTime: 0, src: '',
+    clientWidth: 0, clientHeight: 0, width: 0, height: 0,
+    offsetWidth: 0, offsetHeight: 0, innerHTML: '', textContent: '',
+  };
+}
+const sandbox = {
+  document: {
+    nodeType: 9, nodeName: '#document', readyState: 'complete', cookie: '',
+    documentElement: { nodeName: 'HTML', nodeType: 1 },
+    body: el('body'), head: el('head'),
+    createElement: (t) => el(t), createTextNode: () => ({}),
+    addEventListener: () => {}, removeEventListener: () => {},
+    getElementsByTagName: () => [], querySelector: () => null,
+    querySelectorAll: () => [], referrer: 'https://beta.cno.to/',
+    hidden: false, visibilityState: 'visible',
+  },
+  navigator: {
+    userAgent: ua, language: 'en-US', languages: ['en-US'], platform: 'Win32',
+    hardwareConcurrency: 8, deviceMemory: 8, webdriver: false,
+    cookieEnabled: true, plugins: { length: 3 }, mimeTypes: { length: 2 },
+  },
+  screen: { width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, colorDepth: 24 },
+  location: { href: 'https://beta.cno.to/', hostname: 'beta.cno.to',
+              pathname: '/', protocol: 'https:', search: '' },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  setTimeout: (f) => { try { f(); } catch (e) {} return 0; },
+  setInterval: () => 0, clearTimeout: () => {}, clearInterval: () => {},
+  requestAnimationFrame: (f) => { try { f(0); } catch (e) {} return 0; },
+  console,
+};
+sandbox.window = sandbox; sandbox.self = sandbox; sandbox.globalThis = sandbox;
+sandbox.top = sandbox; sandbox.parent = sandbox;
+sandbox[callback] = (tok, why) => { sandbox.__tok = tok; sandbox.__why = why || ''; };
+vm.createContext(sandbox);
+try { vm.runInContext(code, sandbox, { timeout: 5000 }); }
+catch (e) { console.error('eval:', String((e && e.stack) || e).split('\n')[0]); }
+process.stdout.write(JSON.stringify({ token: sandbox.__tok || '', why: sandbox.__why || '' }));
+"""
 # the player's source menu entries look like {key:`j5wq`,label:`Raven`,lang:...
 SOURCE_KEY_RE = re.compile(r"\{key:`([a-z0-9]{2,16})`,label:`[^`]*`,lang:")
 BUNDLE_SRC_RE = re.compile(r"/assets/[A-Za-z0-9._-]+\.js")
@@ -197,17 +256,36 @@ class Source:
         # per-host Origin/Referer learned from a proxy wrapper's `data` blob
         self._upstream = {}
         self._upstream_lock = threading.Lock()
+        # hosts that want a particular Referer; CNO's CDN rejects VidNest's
+        self._host_referers = {}
+        self.gate_token = ""
+        self.gate_expiry = 0.0
+        self.gate_error = ""
+        self._gate_lock = threading.Lock()
         self.max_height = _int(max_height, DEFAULT_MAX_HEIGHT) or 0
         self.cno_base = (cno_base or "").rstrip("/")
+        self.cno_referer = (self.cno_base + "/") if self.cno_base else ""
         self.timeout = float(timeout)
         # the player only accepts requests carrying its own page as the referer
         self.referer = self.api_base + "/"
+
+    def _learn_referer(self, url: str, referer: str) -> None:
+        if not url or not referer:
+            return
+        host = urlsplit(url).netloc.lower()
+        if host:
+            with self._upstream_lock:
+                self._host_referers[host] = referer
 
     def referer_for(self, url: str) -> str:
         """Pick the page a request should look like it came from.
 
         VidNest wants its own origin; CNO's CDN rejects that referer with a 403.
         """
+        with self._upstream_lock:
+            learned = self._host_referers.get(urlsplit(url).netloc.lower())
+        if learned:
+            return learned
         if self.cno_base:
             cno = urlsplit(self.cno_base)
             target = urlsplit(url)
@@ -407,6 +485,63 @@ class Source:
                 self.sources = discovered
             return list(self.sources)
 
+    def _mint_gate_token(self) -> str:
+        """Run CNO's pass.js challenge; it calls back with the `g=` token."""
+        node = shutil.which("node")
+        if not node:
+            raise PressError("node is not installed, so CNO's gate cannot be minted")
+        callback = "cb" + secrets.token_hex(4)
+        query = urlencode({"c": callback, "_": format(int(time.time()), "x")})
+        _, _, body = self._fetch(
+            f"{self.cno_base}/screen-api/pass.js?{query}",
+            "text/javascript",
+            limit=200_000,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            challenge = Path(tmp) / "challenge.js"
+            challenge.write_bytes(body)
+            runner = Path(tmp) / "gate.js"
+            runner.write_text(CNO_GATE_SCRIPT, encoding="utf-8")
+            try:
+                result = subprocess.run(
+                    [node, str(runner), USER_AGENT, str(challenge), callback],
+                    capture_output=True,
+                    timeout=self.timeout + 10,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise PressError(f"gate challenge failed: {exc}") from exc
+        stdout = result.stdout.decode("utf-8", "replace").strip()
+        try:
+            payload = json.loads(stdout or "{}")
+        except ValueError as exc:
+            raise PressError(f"gate challenge printed {stdout[:80]!r}") from exc
+        token = str(payload.get("token") or "")
+        if not CNO_GATE_RE.match(token):
+            detail = payload.get("why") or result.stderr.decode("utf-8", "replace")[:80]
+            raise PressError(f"gate challenge returned no token ({detail})")
+        return token
+
+    def gate(self) -> str:
+        """The current CNO gate token, minted again once it is about to lapse."""
+        now = time.time()
+        with self._gate_lock:
+            if self.gate_token and self.gate_expiry - now > 120:
+                return self.gate_token
+            try:
+                token = self._mint_gate_token()
+            except PressError as exc:
+                self.gate_error = str(exc)
+                if self.gate_token and self.gate_expiry > now:
+                    return self.gate_token
+                raise
+            self.gate_error = ""
+            self.gate_token = token
+            try:
+                self.gate_expiry = float(int(token.split(".")[0], 36))
+            except (ValueError, IndexError):
+                self.gate_expiry = now + 1800
+            return token
+
     def _curl_bytes(self, url: str, referer: str = "", byte_range: str = "") -> bytes:
         """Fetch with curl: CNO's CDN answers 403 to HTTP/1.1 (Python's only mode)."""
         if not self._allowed_url(url):
@@ -434,7 +569,8 @@ class Source:
             raise PressError(f"curl HTTP error for {url}: {detail}")
         return result.stdout
 
-    def _playable(self, playlist: str, base_url: str, use_curl: bool = False):
+    def _playable(self, playlist: str, base_url: str, use_curl: bool = False,
+                  referer: str = ""):
         """Check the first segment really is video: returns (ok, reason)."""
         segment = next(
             (
@@ -469,10 +605,12 @@ class Source:
                 return False, "the playlist key could not be read"
             return (True, "") if len(key) >= 16 else (False, "the playlist key is too short")
         target = urljoin(base_url, segment)
+        if referer:
+            self._learn_referer(target, referer)
         try:
             if use_curl:
                 head = self._curl_bytes(
-                    target, self.referer_for(base_url), "0-65535"
+                    target, referer or self.referer_for(base_url), "0-65535"
                 )[:4096]
             else:
                 _, _, head = self._fetch(target, "*/*", limit=4096)
@@ -512,14 +650,25 @@ class Source:
         errors = []
         sources = self.refresh_sources()
         if self.cno_base:
-            if media_type == "movie":
-                yield f"{self.cno_base}/screen/master/movie/{int(tmdb_id)}", "cno"
-            elif media_type == "tv" and season is not None and episode is not None:
-                yield (
-                    f"{self.cno_base}/screen/master/tv/{int(tmdb_id)}"
-                    f"/{int(season)}/{int(episode)}",
-                    "cno",
-                )
+            # no gate token means CNO answers 403 "Open this from the site"
+            gate = ""
+            try:
+                gate = self.gate()
+            except PressError as exc:
+                errors.append(f"cno: {exc}")
+            if gate:
+                suffix = "?" + urlencode({"g": gate})
+                if media_type == "movie":
+                    yield (
+                        f"{self.cno_base}/screen/master/movie/{int(tmdb_id)}{suffix}",
+                        "cno",
+                    )
+                elif media_type == "tv" and season is not None and episode is not None:
+                    yield (
+                        f"{self.cno_base}/screen/master/tv/{int(tmdb_id)}"
+                        f"/{int(season)}/{int(episode)}{suffix}",
+                        "cno",
+                    )
         for source in sources:
             for _attempt in range(2):
                 url = self._api_url(media_type, tmdb_id, season, episode, source)
@@ -558,6 +707,8 @@ class Source:
             except PressError as exc:
                 last_error = exc
                 continue
+            if source == "cno":
+                self._learn_referer(base, self.cno_referer)
             if not text.lstrip().startswith("#EXTM3U"):
                 # direct MP4 or a DASH manifest from this upstream; try the next
                 last_error = NoSource(f"{source} is not an HLS playlist: {url}")
@@ -566,7 +717,10 @@ class Source:
                 if "#EXTINF" not in text:
                     last_error = NoSource(f"{source} playlist has no segments: {url}")
                     continue
-                ok, reason = self._playable(text, base, use_curl=(source == "cno"))
+                ok, reason = self._playable(
+                    text, base, use_curl=(source == "cno"),
+                    referer=self.cno_referer if source == "cno" else "",
+                )
                 if not ok:
                     last_error = NoSource(f"{source}: {reason}: {url}")
                     continue
@@ -618,8 +772,11 @@ class Source:
                     f"{source} variant has no segments: {variant_url}"
                 )
                 continue
+            if source == "cno":
+                self._learn_referer(variant_base, self.cno_referer)
             ok, reason = self._playable(
-                playlist, variant_base, use_curl=(source == "cno")
+                playlist, variant_base, use_curl=(source == "cno"),
+                referer=self.cno_referer if source == "cno" else "",
             )
             if not ok:
                 last_error = NoSource(f"{source}: {reason}: {variant_url}")
@@ -1016,7 +1173,10 @@ class App:
 
         def proxy_url(value: str, suffix: str = "") -> str:
             absolute = urljoin(base_url, value)
-            payload = {"u": absolute, "r": referer}
+            # a CNO manifest's segments sit on CNO's own CDN, which answers 403
+            # to anything carrying the VidNest referer
+            origin_referer = self.source.cno_referer if transport == "curl" else ""
+            payload = {"u": absolute, "r": origin_referer or referer}
             if transport:
                 payload["x"] = transport
             # a wrapped upstream demands its own Origin/Referer per request, so
@@ -1155,6 +1315,8 @@ class Handler(BaseHTTPRequestHandler):
                             "sources_configured": app.source.configured_sources,
                             "sources_discovered": app.source.discovered_sources,
                             "source_discovery_error": app.source.discovery_error,
+                            "cno_gate": bool(app.source.gate_token),
+                            "cno_gate_error": app.source.gate_error,
                             "public_url": app.writer.public_url,
                             "media_root": str(app.writer.root),
                         },

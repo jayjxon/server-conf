@@ -220,7 +220,20 @@ Known gaps, currently deliberate rather than fixed:
     `66558/S03E02` stay a clean `404` with
     `the upstream served a placeholder image, not video`. Titles on `vidora` (paretocdn /
     hscow) and CNO still play — movies and most TV — so the flag is on that one upstream, not
-    on the adapter.
+    on the adapter. Fixed 2026-11-29 for CNO's half (below); the split into `vercetti`/`cno` as
+    separate candidates is what made it visible.
+-   CNO (`PRESS_CNO_BASE`, `https://beta.cno.to`) is gated: `/screen/master/…` answers
+    `403 {"error":"Open this from the site"}` unless the query carries `g=<token>`, and the
+    token is minted client-side by `/screen-api/pass.js`. That script is regenerated per
+    request — different constants, different PRNG, different DOM facts each time — so it is
+    not worth porting: the adapter writes the challenge plus a DOM stub to a temp dir and runs
+    it under `node`'s `vm` module, which is why the image installs `nodejs`. The token is
+    `base36(<expiry unix>).<12 chars>.<16 chars>`, lives ~48 h, and is cached until it is 2
+    minutes from lapsing; `/api/config` reports `cno_gate` and `cno_gate_error`.
+-   CNO's CDN (`v.lumenbox.top`, `v.sparkwick.top`) answers **403** to a `vidnest.pro`
+    referer and plain `200 video/mp2t` to CNO's own or to none, so a CNO manifest's segments
+    are proxied with `https://beta.cno.to/` (`_host_referers`, learned per host). Segment URLs
+    carry fake extensions (`.png`, `.mp4`, `.webp`) but are real transport streams or fMP4.
 
 ## Jellyfin API keys
 
