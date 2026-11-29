@@ -72,6 +72,15 @@ access_control:
               - '^/(get|player_api|panel_api|xmltv)\.php'
               - '^/(live|movie|series|timeshift)/'
               - '^/streaming/timeshift\.php'
+              # VOD artwork: dispatcharr rewrites every poster to these proxy URLs, and a
+              # player cannot complete a redirect for an image. the image actions are
+              # AllowAny in the app, so only image bytes are exposed here; the list and
+              # detail endpoints stay behind the admins rule. image URLs carry
+              # `?kind=...&source=...`, and authelia matches resources against the whole
+              # request URI, so the query has to be part of the pattern; the trailing
+              # slash is optional because dispatcharr serves both shapes.
+              - '^/api/vod/(movies|series|episodes)/[0-9]+/image/?(\?.*)?$'
+              - '^/api/vod/vodlogos/[0-9]+/cache/?(\?.*)?$'
           policy: 'bypass'
 
         # dispatcharr is for the admin account only. anyone else who passes the first

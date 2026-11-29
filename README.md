@@ -237,9 +237,13 @@ file exists, pingvin's admin UI is read-only for those keys — change the value
     `jellyfin.`, `pingvin.`, `static` (`.well-known`) and the `auth.` portal itself are public;
     jellyfin enforces its own auth and pingvin signs in through authelia's OIDC provider.
 
-    The one exception inside dispatcharr is `/proxy/vod/`, which is `bypass`: media players
-    fetch those URLs themselves and cannot complete a login redirect. Everything else on that
-    host still needs `admins`.
+    Three things inside dispatcharr are `bypass`, because a player fetches them itself and
+    cannot complete a login redirect: `/proxy/vod/…`, the XC endpoints (`player_api.php` and
+    friends, `/live|movie|series|timeshift/…`), and the VOD artwork proxies
+    `/api/vod/{movies,series,episodes}/<id>/image` and `/api/vod/vodlogos/<id>/cache` —
+    dispatcharr rewrites every poster to those two image actions, and without the exemption
+    TiviMate received the portal's `302` instead of the JPEG. Everything else on that host
+    still needs `admins`.
 
 2.  The first login also enrols a TOTP device (the `totp` section is enabled), so have an
     authenticator app ready.

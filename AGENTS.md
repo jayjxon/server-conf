@@ -89,6 +89,10 @@ Two things that follow from this:
 -   OIDC client secrets are **pbkdf2 hashes**, not plaintext: the plaintext value goes to the
     client, the hash into `configuration.yml`. Both contain `$`, so the hash is single-quoted
     in `.env` like the argon2 digest.
+-   `access_control` `resources` regexes are matched against the whole request URI, query
+    string included. A path pattern for something like `/api/vod/movies/1/image/?kind=…`
+    needs `(\?.*)?$` (and often `/?` for the trailing slash) or the rule silently never
+    matches and the request falls through to the next rule.
 
 ## Pingvin Share
 
@@ -155,10 +159,16 @@ reachable except through a router. Everything the internet can reach without a s
     gate, and its `/api/v1/auth/*` endpoints carry the same per-IP throttle;
 -   `pingvin.DOMAINNAME` — OIDC through authelia, deliberately, plus its public share links
     (share registration and unauthenticated shares are both off in its config);
--   `dispatcharr.DOMAINNAME/proxy/vod/**` — `bypass`, because every `.strm` points a player at
-    it and a player cannot complete a redirect. Traversal does not widen it: traefik
-    normalises the path before authelia matches, so `/proxy/vod/../api/…` still redirects to
-    the portal (verified 2026-11-20), and everything else on that host is `group:admins`;
+-   `dispatcharr.DOMAINNAME/proxy/vod/**`, the XC endpoints (`get|player_api|panel_api|xmltv.php`,
+    `/live|movie|series|timeshift/`) and the VOD artwork proxies
+    (`/api/vod/{movies,series,episodes}/<id>/image`, `/api/vod/vodlogos/<id>/cache`) — `bypass`,
+    because a player fetches them itself and cannot complete a redirect. The artwork pair matters:
+    dispatcharr rewrites every poster to those image actions, so without them TiviMate got the
+    portal's `302` and showed no posters at all (fixed 2026-11-29). They are the only `/api/`
+    paths exempt, and both are `AllowAny` in the app, so only image bytes are public. Traversal
+    still does not widen the API: traefik normalises the path before authelia matches, so
+    `/proxy/vod/../api/vod/movies/` reaches the admin-gated detail endpoint, and everything else
+    on that host is `group:admins`;
 -   `scraper.DOMAINNAME/PLAY_PATH/{play,anime,pressplayz}/**` — the player routes, with **no**
     authelia middleware, because a `.strm` consumer cannot complete a redirect. `PLAY_PATH` is
     an unguessable segment carried by every `.strm` and manifest; without it the same paths
