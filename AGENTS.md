@@ -269,6 +269,21 @@ Known gaps, currently deliberate rather than fixed:
     quality with no ABR, which is why it cannot step down on a slow link. `PlaybackInfo`
     reporting a single 4K stream plus `method: Transcode` (`-codec:v copy` in the log) is that
     path; only sourcing a lower rung fixes it there.
+-   That starved client is now **detected**: `SlowLinkMonitor` reads Jellyfin's `/Sessions` and
+    watches `PlayState.PositionTicks` against wall clock (`PRESS_SLOW_RATIO`, default 0.85,
+    sustained `PRESS_SLOW_CONFIRM`-times at `PRESS_SLOW_INTERVAL`, default 3 and 2 s). Pauses,
+    seeks and jump-backs are rebased first, so only genuine starvation scores; measured on
+    scripted traces it caught 0.4x in 6 s and a 10 s stall in 6 s, with a healthy, paused and
+    seeked session all staying quiet. It scores only `Transcode`/`DirectStream` sessions — an
+    idle DirectPlay client that never paused is indistinguishable from starvation.
+-   **The poller is driven by this gateway's own traffic, not the clock**: `/play/` and `/p/`
+    requests poke `note_activity`, and the thread parks on an `Event` once `PRESS_SLOW_IDLE`
+    (20 s) passes with no request — no wakeups, no HTTP. Verified: with nothing playing,
+    `polls` stays 0 and the process spent 0.000 s of CPU over 10 s idle; one `/p/` request
+    starts polling and it stops again 20 s later. `/api/config` exposes `slow_links`
+    (`enabled`, `polling`, `polls`, `errors`, current session ratios, last events). It needs
+    `JELLYFIN_API_KEY` (already in `.env` for the fulfiller); no key means the monitor is off.
+    Detection only logs — nothing stops or restarts a transcode yet.
 
 ## Jellyfin API keys
 
