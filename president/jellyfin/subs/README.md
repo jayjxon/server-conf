@@ -1,7 +1,7 @@
 # Subtitle backfill for the VOD library
 
-Three one-off scripts that pulled free English subtitles for the IPTV VOD library on
-`stuff.example.com` (jellyfin, 222,483 `.strm` items: 18,583 movies, 6,324 series,
+Three one-off scripts that pulled free English subtitles for the IPTV VOD library on the
+production host (jellyfin, 222,483 `.strm` items: 18,583 movies, 6,324 series,
 203,898 episodes). They are kept here as the exact versions that ran on 2026-11-20, so a
 re-run behaves the same. The service itself lives in `../compose.yaml`.
 
