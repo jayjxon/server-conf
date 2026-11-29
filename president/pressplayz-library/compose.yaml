@@ -34,6 +34,15 @@ services:
             # when this is unset or empty, and reads it once at start, so a new
             # value needs `docker compose up -d pressplayz-library`.
             PRESS_PLAYER_KEY: ${PRESS_PLAYER_KEY:-}
+            # slow-link detection reads jellyfin's session list, but only while
+            # this gateway is serving a stream: with no playback the poller
+            # parks on an event and costs nothing. empty key leaves it off.
+            JELLYFIN_URL: ${JELLYFIN_URL:-http://jellyfin:8096}
+            JELLYFIN_API_KEY: ${JELLYFIN_API_KEY:-}
+            PRESS_SLOW_RATIO: ${PRESS_SLOW_RATIO:-}
+            PRESS_SLOW_CONFIRM: ${PRESS_SLOW_CONFIRM:-}
+            PRESS_SLOW_INTERVAL: ${PRESS_SLOW_INTERVAL:-}
+            PRESS_SLOW_IDLE: ${PRESS_SLOW_IDLE:-}
         volumes:
             - ${APP_ROOT}/jellyfin/media:/data
             - ${APP_ROOT}/pressplayz-library:/state
