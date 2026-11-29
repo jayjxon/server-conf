@@ -234,6 +234,13 @@ Known gaps, currently deliberate rather than fixed:
     referer and plain `200 video/mp2t` to CNO's own or to none, so a CNO manifest's segments
     are proxied with `https://beta.cno.to/` (`_host_referers`, learned per host). Segment URLs
     carry fake extensions (`.png`, `.mp4`, `.webp`) but are real transport streams or fMP4.
+-   Quality switching is the player's: `/play/…` answers with the **master** playlist, every
+    surviving rendition rewritten to a `/p/<token>.m3u8` that serves that rendition's own
+    playlist (nested manifests are rewritten too, keeping the referer and `x=curl`
+    transport). `PRESS_MAX_HEIGHT` (default 720) caps the ladder — `_cap_master` drops higher
+    renditions and keeps only the smallest if none fit — so a 2160/1080/720 title offers one
+    rendition at the default and needs `PRESS_MAX_HEIGHT=1080` (or `0` for everything) to have
+    something to switch between. `/api/config` reports `max_height` and `adaptive`.
 
 ## Jellyfin API keys
 
