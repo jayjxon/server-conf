@@ -12,11 +12,11 @@ http:
         ################################################################
         middlewares-secure-headers:
             headers:
-                accessControlAllowMethods:
-                    - GET
-                    - OPTIONS
-                    - PUT
-                accessControlMaxAge: 100
+                # No accessControl* keys on purpose: traefik answers every preflight
+                # itself, and without an accessControlAllowOriginList the answer has no
+                # Access-Control-Allow-Origin, so browsers refuse it (the Jellyfin cast
+                # receiver's JSON PlaybackInfo POST was blocked this way). The apps set
+                # their own CORS: jellyfin and remux both send `*`.
                 hostsProxyHeaders:
                     - "X-Forwarded-Host"
                 stsSeconds: 63072000
