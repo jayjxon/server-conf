@@ -295,22 +295,38 @@ that resolves a stream only when something is played. It holds no media: `${APP_
 its SQLite database, logs and bundled web client. The catalogue and the streams come from two
 places.
 
--   `catalog/` (service `pressplayz-catalog`) is a Stremio addon. Its manifest gives Remux a
-    movie and a series catalogue, and every item id is `tmdb:<id>`, so a play request already
-    carries the coordinate the gateway needs. `stream` answers with
-    `https://scraper.DOMAINNAME/PLAY_PATH/play/movie/<tmdb>` (or `/play/tv/<tmdb>/<s>/<e>`),
-    which is the stream gateway, not a file. Nothing is written on playback but the gateway's
-    usual resolve cache.
--   Catalogue pages are served from an in-memory snapshot of Seerr's discover endpoints, built
-    in the background (4,935 movies and 4,993 series on 2026-11-30). This is not cosmetic:
-    Remux's pager **stops at the first page that errors**, so one Seerr call slow enough to
-    fail truncated an import at 2,520 movies and 280 series. The snapshot also keeps page
-    boundaries stable for the length of a run.
--   Subtitles use the same addon. Remux keys its subtitle lookups on an **IMDb id**, which is
-    why `meta` carries `imdb_id` (Remux reads it before falling back to a TMDB lookup). The
-    addon's `subtitles` resource proxies `opensubtitles-v3.strem.io` for that id, so tracks are
-    found per title without a key and without writing anything. Verified: Remux's
-    `/items/{id}/remotesearch/subtitles/eng` returned 11 tracks for *The Wizard of Oz*.
+-   The library comes from Remux's **built-in TMDB addon**: `popular_*`, `top_rated_*` and
+    `trending_*` for movies and series, enabled with `maxItems` (5,000 movies, 2,000 series)
+    rather than its 100-item default. Items are `tmdb:<id>`. Its *catalogues* are the only ones
+    enabled, so there is exactly one importer.
+-   `catalog/` (service `pressplayz-catalog`) is no longer the catalogue. It is a Stremio addon
+    registered at **priority 20** with `stream`, `subtitles` and `meta` only, so it answers as
+    the gateway fallback: `https://scraper.DOMAINNAME/PLAY_PATH/play/movie/<tmdb>` (or
+    `/play/tv/<tmdb>/<s>/<e>`), a gateway URL rather than a file. Its own catalogues are
+    switched off explicitly.
+-   **PenguPlay** (`pengu.uk`) is the preferred stream source, registered at **priority 0**
+    from the personal addon URL in `PENGUPLAY_URL`. It is a Stremio addon with no public
+    instance: the URL carries a per-account `auth_token` you get by signing in, so it is a
+    secret and lives only in `.env`. Two things are required for it to work here:
+    -   Cloudflare answers **403** to manifest requests without a browser-like User-Agent, and
+        Remux's own client sends none — creating the addon failed with `502 Remote request
+        failed`. The addon container therefore proxies `/penguplay/*` with a normal UA, and
+        Remux is registered against `http://pressplayz-catalog:8791/penguplay/manifest.json`,
+        not against pengu.uk. The proxy is the only thing that talks to the vendor.
+    -   Its streams are `https://pengu.uk/play/<token>` redirects, not direct files. Without
+        `httpRedirectStream` on the addon Remux drops every one of them and reports zero
+        streams; `remux-init` sets it. Verified: 30 sources for *Dune: Part Two*, PenguPlay
+        first and the gateway at index 28.
+-   The addon's catalogue and metadata now exist only as a fallback, and are still served from
+    an in-memory snapshot of Seerr's discover endpoints built in the background. That was not
+    cosmetic while it was the importer: Remux's pager **stops at the first page that errors**,
+    so one slow Seerr call truncated an import at 2,520 movies and 280 series.
+-   Subtitles come from the addon's `subtitles` resource, which proxies
+    `opensubtitles-v3.strem.io` by **IMDb id** (Remux keys subtitle lookups on IMDb, so `meta`
+    carries `imdb_id`). English and Spanish only: the addon filters its own answers, and Remux
+    is given `SubtitleLanguages: ["en","es"]` through `/system/configuration`, which is an
+    **allow-list applied to every addon's tracks**, not a ranking hint. Verified through
+    `/items/{id}/remotesearch/subtitles/{eng,spa,fre}`: 3 eng, 6 spa, **0 fre**.
 -   `remux-init` (`president/remux/init.py`, one-shot, idempotent) completes the wizard,
     creates the admin, registers both addons, enables our catalogues and disables the bundled
     TMDB addon's **catalogues** (the addon stays for metadata and IMDb resolution — its import
@@ -334,8 +350,14 @@ Gotchas worth remembering before editing any of it:
     (or `POST /scheduledtasks/running/RefreshLibrary` with an admin token) and it fills in what
     is missing. Counts at the time of writing: 2,851 movies, 463 series, 278k episodes.
 -   Remux calls TMDB for every imported item, so a cold import is paced by TMDB's rate limit
-    and takes a while. That is the reason the TMDB addon's *catalogues* are off but the addon
-    itself is not.
+    and takes a while.
+-   `AddonFetchTimeoutSecs` defaults to **5 s**. During an import every metadata request costs
+    a Seerr round trip, and Remux cut our replies off mid-body (`premature end of input` at
+    column 5927). `remux-init` raises it to 30 s.
+-   A probed addon source still shows **no subtitle tracks** in `PlaybackInfo` even though
+    remote search returns them and the allow-list is applied. Subtitles are fetched per probe
+    candidate inside `StreamService`, so this is a Remux-side attachment issue, not the addon:
+    check it again before promising subtitles in the player.
 
 ## Jellyfin API keys
 
