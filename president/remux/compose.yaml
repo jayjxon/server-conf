@@ -67,6 +67,12 @@ services:
             CATALOG_MANIFEST_URL: http://pressplayz-catalog:8791/manifest.json
             CATALOG_MAX_MOVIES: ${REMUX_CATALOG_MAX_MOVIES:-5000}
             CATALOG_MAX_SERIES: ${REMUX_CATALOG_MAX_SERIES:-2000}
+            # the personal addon URL pengu.uk issues after sign-in; empty keeps
+            # the stack unchanged, streams then come from the gateway only
+            PENGUPLAY_URL: ${PENGUPLAY_URL:-}
+            PENGUPLAY_NAME: ${PENGUPLAY_NAME:-PenguPlay}
+            # allow-list for every addon's subtitles, not just ours
+            REMUX_SUBTITLE_LANGS: ${REMUX_SUBTITLE_LANGS:-en,es}
             # dispatcharr keeps its postgres and redis inside its own container;
             # its Xtream API is on 9191 and authenticates against the user's
             # custom_properties.xc_password, created by dispatcharr-init

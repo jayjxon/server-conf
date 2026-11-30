@@ -23,6 +23,9 @@ services:
             # the stable gateway route; a stream carries the unguessable segment
             # so a player can fetch manifests and segments without a session
             PLAY_BASE: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}
+            # remux drops anything outside its own allow-list as well; this is
+            # what the addon offers directly to any other client
+            SUBTITLE_LANGS: ${REMUX_SUBTITLE_LANGS:-en,es}
             # Seerr pages its discover endpoints 20 at a time; this caps how deep
             # the initial catalogue import walks (250 pages = 5,000 titles)
             CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}
