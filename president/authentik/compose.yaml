@@ -179,41 +179,40 @@ services:
                 if [ -n "$$AUTHENTIK_DISCORD_CLIENT_ID" ] && [ -n "$$AUTHENTIK_DISCORD_CLIENT_SECRET" ]; then
                     want=2
                 fi
+                # every apply touches the guardian permission tables, and the worker's
+                # periodic outpost update writes the same rows: run the two at once and
+                # postgres picks one as a deadlock victim and rolls that transaction
+                # back. so the state is read first and the file is only applied when it
+                # is wrong — an unchanged stack writes nothing at all, and a change is
+                # retried until it lands.
                 for attempt in $$(seq 1 30); do
+                    state=$$(ak shell -c "from authentik.brands.models import Brand; from authentik.stages.identification.models import IdentificationStage as S; from authentik.core.apps import Setup; import os; Setup.set(True); s = S.objects.get(name='default-authentication-identification'); b = Brand.objects.get(domain=os.environ['DOMAINNAME']); print('STAGE=' + ('ok' if not s.user_fields else 'overwritten') + ':' + str(s.sources.count()) + ':' + ('brand' if str(b.branding_logo).endswith('mark.svg') else 'stale'))" 2>&1 | sed -n 's/.*STAGE=//p')
+                    if [ "$$state" = "ok:$$want:brand" ]; then
+                        echo "authentik-init: blueprint already in place, setup flag set, $$want source(s)"
+                        exit 0
+                    fi
                     output=$$(ak apply_blueprint /blueprints-init/10-stack.yaml 2>&1)
                     rc=$$?
-                    # a concurrent writer (the worker applies the system blueprints on
-                    # its own schedule) can make the apply abort with a postgres
-                    # deadlock on the permission tables; the transaction is rolled
-                    # back, so retrying is the fix, not a workaround
-                    if [ $$rc -ne 0 ] || echo "$$output" | grep -qE 'deadlock detected|OperationalError'; then
-                        echo "authentik-init: apply failed, retrying ($$attempt)"
-                        sleep 5
-                        continue
-                    fi
                     if echo "$$output" | grep -q 'Blueprint invalid'; then
                         echo "authentik-init: system blueprints not ready, retrying ($$attempt)"
                         sleep 5
                         continue
                     fi
+                    if [ $$rc -ne 0 ] || echo "$$output" | grep -qE 'deadlock detected|OperationalError'; then
+                        echo "authentik-init: apply collided with the worker, retrying ($$attempt)"
+                        sleep 5
+                        continue
+                    fi
                     if [ "$$want" = 2 ]; then
                         output=$$(ak apply_blueprint /blueprints-init/20-discord.yaml 2>&1)
-                        if echo "$$output" | grep -qE 'Blueprint invalid|Traceback'; then
-                            echo "authentik-init: discord blueprint failed:"
-                            echo "$$output" | tail -5
-                            exit 1
+                        if echo "$$output" | grep -qE 'Blueprint invalid|Traceback|deadlock detected'; then
+                            echo "authentik-init: discord blueprint collided or is invalid, retrying ($$attempt)"
+                            sleep 5
+                            continue
                         fi
                     fi
-                    # the stage is not proof the whole file applied: a deadlock earlier
-                    # in the file aborts it as a whole while the stage still reads back
-                    # from a previous run, so the brand is checked too
-                    state=$$(ak shell -c "from authentik.brands.models import Brand; from authentik.stages.identification.models import IdentificationStage as S; from authentik.core.apps import Setup; import os; Setup.set(True); s = S.objects.get(name='default-authentication-identification'); b = Brand.objects.get(domain=os.environ['DOMAINNAME']); print('STAGE=' + ('ok' if not s.user_fields else 'overwritten') + ':' + str(s.sources.count()) + ':' + ('brand' if str(b.branding_logo).endswith('mark.svg') else 'stale'))" 2>&1 | sed -n 's/.*STAGE=//p')
-                    if [ "$$state" = "ok:$$want:brand" ]; then
-                        echo "authentik-init: blueprint applied, setup flag set, $$want source(s)"
-                        exit 0
-                    fi
-                    echo "authentik-init: identification stage overwritten or sources wrong ($$attempt, got $$state), re-applying"
-                    sleep 5
+                    echo "authentik-init: applied ($$attempt, was $$state)"
+                    sleep 2
                 done
                 echo 'authentik-init: the blueprint never settled' >&2
                 exit 1
