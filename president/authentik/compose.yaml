@@ -168,11 +168,14 @@ services:
             # the authentication flow owns the same identification stage and can overwrite
             # `user_fields` after our apply, which would put the username/email form back.
             - |
-                # the Discord blueprint needs a client, so it is skipped until .env
-                # has one; the stage has to end up listing exactly the sources that
-                # were applied, which is what `want` counts
+                # the Discord blueprint needs a client *and* the id of the account it
+                # signs in as, so it is skipped until .env has both; the stage has to
+                # end up listing exactly the sources that were applied, which is what
+                # `want` counts
                 want=1
-                [ -n "$$AUTHENTIK_DISCORD_CLIENT_ID" ] && want=2
+                if [ -n "$$AUTHENTIK_DISCORD_CLIENT_ID" ] && [ -n "$$AUTHENTIK_DISCORD_CLIENT_SECRET" ] && [ -n "$$AUTHENTIK_DISCORD_USER_ID" ]; then
+                    want=2
+                fi
                 for attempt in $$(seq 1 30); do
                     output=$$(ak apply_blueprint /blueprints/custom/10-stack.yaml 2>&1)
                     if echo "$$output" | grep -q 'Blueprint invalid'; then
