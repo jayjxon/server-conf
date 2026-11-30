@@ -117,14 +117,14 @@ entries:
           # there without a middleware, so the login page can load it with no
           # session). absolute URLs, so nothing is uploaded into authentik's media
           # store and the files stay in this repository.
-          # relative, because the caddy container also answers /branding/ on this
-          # host (see president/static), so the paths do not repeat DOMAINNAME. the
-          # cover is painted by the CSS below: 2026.8 keeps
-          # `branding_default_flow_background` in the database but no longer
-          # serialises it, so setting it alone shows nothing.
-          branding_logo: '/branding/logo.png'
-          branding_favicon: '/branding/favicon.png'
-          branding_default_flow_background: '/branding/background.png'
+          # absolute URLs: these three are FileFields behind a serializer that
+          # rejects root-relative paths ("Absolute paths are not allowed"), while a
+          # full URL passes through untouched. the cover is painted by the CSS below
+          # too, because 2026.8 keeps `branding_default_flow_background` in the
+          # database but no longer serialises it.
+          branding_logo: !Format ['https://%s/branding/logo.png', !Env DOMAINNAME]
+          branding_favicon: !Format ['https://%s/branding/favicon.png', !Env DOMAINNAME]
+          branding_default_flow_background: !Format ['https://%s/branding/background.png', !Env DOMAINNAME]
           branding_custom_css: |
               /* dark theme, with the artwork showing through ------------------------- */
               :root {
