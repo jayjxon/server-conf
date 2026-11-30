@@ -17,7 +17,7 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 
 ## Layout
 
--   `president/` — the public stack (traefik, authelia, homepage, jellyfin, dispatcharr,
+-   `president/` — the public stack (traefik, authelia, homepage, jellyfin, remux, dispatcharr,
     pingvin, static, crowdsec, exit node).
 -   `media/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
     aria2, cross-seed).
@@ -157,6 +157,9 @@ reachable except through a router. Everything the internet can reach without a s
     endpoints are throttled per IP by `middlewares-login-guard`;
 -   `seerr.DOMAINNAME` — **no** authelia middleware: seerr's own local/Jellyfin login is the
     gate, and its `/api/v1/auth/*` endpoints carry the same per-IP throttle;
+-   `remux.DOMAINNAME` — **no** authelia middleware: remux has its own accounts, so the login
+    endpoint is throttled per IP like jellyfin's; the Jellyfin-compatible API on that host is
+    the whole product, so anything that needed a session would need a client change;
 -   `pingvin.DOMAINNAME` — OIDC through authelia, deliberately, plus its public share links
     (share registration and unauthenticated shares are both off in its config);
 -   `dispatcharr.DOMAINNAME/proxy/vod/**`, the XC endpoints (`get|player_api|panel_api|xmltv.php`,
@@ -284,6 +287,55 @@ Known gaps, currently deliberate rather than fixed:
     (`enabled`, `polling`, `polls`, `errors`, current session ratios, last events). It needs
     `JELLYFIN_API_KEY` (already in `.env` for the fulfiller); no key means the monitor is off.
     Detection only logs — nothing stops or restarts a transcode yet.
+
+## Remux and the catalogue addon
+
+`president/remux` runs [Remux](https://github.com/lostb1t/remux), a Jellyfin-compatible server
+that resolves a stream only when something is played. It holds no media: `${APP_ROOT}/remux` is
+its SQLite database, logs and bundled web client. The catalogue and the streams come from two
+places.
+
+-   `catalog/` (service `pressplayz-catalog`) is a Stremio addon. Its manifest gives Remux a
+    movie and a series catalogue, and every item id is `tmdb:<id>`, so a play request already
+    carries the coordinate the gateway needs. `stream` answers with
+    `https://scraper.DOMAINNAME/PLAY_PATH/play/movie/<tmdb>` (or `/play/tv/<tmdb>/<s>/<e>`),
+    which is the stream gateway, not a file. Nothing is written on playback but the gateway's
+    usual resolve cache.
+-   Catalogue pages are served from an in-memory snapshot of Seerr's discover endpoints, built
+    in the background (4,935 movies and 4,993 series on 2026-11-30). This is not cosmetic:
+    Remux's pager **stops at the first page that errors**, so one Seerr call slow enough to
+    fail truncated an import at 2,520 movies and 280 series. The snapshot also keeps page
+    boundaries stable for the length of a run.
+-   Subtitles use the same addon. Remux keys its subtitle lookups on an **IMDb id**, which is
+    why `meta` carries `imdb_id` (Remux reads it before falling back to a TMDB lookup). The
+    addon's `subtitles` resource proxies `opensubtitles-v3.strem.io` for that id, so tracks are
+    found per title without a key and without writing anything. Verified: Remux's
+    `/items/{id}/remotesearch/subtitles/eng` returned 11 tracks for *The Wizard of Oz*.
+-   `remux-init` (`president/remux/init.py`, one-shot, idempotent) completes the wizard,
+    creates the admin, registers both addons, enables our catalogues and disables the bundled
+    TMDB addon's **catalogues** (the addon stays for metadata and IMDb resolution — its import
+    would duplicate ours and compete for TMDB's rate limit). It then runs the refresh tasks.
+-   Live TV comes from Dispatcharr's Xtream API. `dispatcharr-init` creates the `remux` user
+    with `user_level = 10` and `custom_properties.xc_password`; XC auth compares that property,
+    **not** the Django password, and the playlist routes refuse a non-admin. Measured:
+    6,259 channels and 89,640 EPG programmes imported.
+
+Gotchas worth remembering before editing any of it:
+
+-   The wizard DTOs (`StartupConfiguration`, `StartupUser`) are **PascalCase**, and serde
+    ignores unknown fields. A lowercase body reports success and completes the wizard with no
+    account, so every later login is `not found`. `remux-init` sends `Name`/`Password`.
+-   `/scheduledtasks` returns a bare JSON **list**, not Jellyfin's `{Items: …}` envelope; the
+    task run endpoint is `POST /scheduledtasks/running/{id}`.
+-   The addon container serves one thread per pooled connection. `pids_limit` is 400 for that
+    reason and idle connections time out after 60 s; at 100, connections were refused mid-import
+    (`error sending request`) and the catalogue ended at 538 items.
+-   An import is incremental and resumable: run **Refresh Library** again from the dashboard
+    (or `POST /scheduledtasks/running/RefreshLibrary` with an admin token) and it fills in what
+    is missing. Counts at the time of writing: 2,851 movies, 463 series, 278k episodes.
+-   Remux calls TMDB for every imported item, so a cold import is paced by TMDB's rate limit
+    and takes a while. That is the reason the TMDB addon's *catalogues* are off but the addon
+    itself is not.
 
 ## Jellyfin API keys
 
