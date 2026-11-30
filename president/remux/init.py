@@ -55,6 +55,9 @@ SUBTITLE_LANGS = [
     for lang in (os.environ.get("REMUX_SUBTITLE_LANGS") or "en,es").split(",")
     if lang.strip()
 ]
+# the default is 5s, which cuts our own metadata replies mid-body while the
+# catalogue imports and every meta request costs a Seerr round trip
+ADDON_TIMEOUT_SECS = int(os.environ.get("REMUX_ADDON_TIMEOUT_SECS") or 30)
 # the built-in TMDB addon ships fixed discover lists; a large max_items walks
 # the popularity pages instead of stopping at its 100-item default
 TMDB_CATALOG_ITEMS = {
@@ -332,28 +335,39 @@ def configure_tmdb(token: str) -> bool:
     return before != after
 
 
-def configure_subtitles(token: str) -> None:
-    """Restrict external subtitles to REMUX_SUBTITLE_LANGS.
+def configure_server(token: str) -> None:
+    """Set the two server settings this stack needs.
 
-    Remux treats `subtitle_languages` as an allow-list: a track whose language
-    is not in it is dropped, from every addon, before the client sees it. The
-    dashboard sets the same field, so this is not a hidden knob.
+    `subtitle_languages` is an allow-list: a track whose language is not in it
+    is dropped, from every addon, before the client sees it. The dashboard
+    writes the same field. `addon_fetch_timeout_secs` defaults to 5 s, which is
+    short enough that our own metadata replies were truncated mid-body during
+    an import; 30 s covers a Seerr round trip per item.
     """
     status, config = request("GET", "/system/configuration", token=token)
     if status != 200 or not isinstance(config, dict):
         log(f"cannot read system configuration: {status} {config}")
         return
-    current = field(config, "subtitleLanguages", "SubtitleLanguages") or []
-    normalized = [str(lang).strip().lower() for lang in current]
-    if normalized == [lang.lower() for lang in SUBTITLE_LANGS]:
-        log(f"subtitle languages already {SUBTITLE_LANGS}")
+    changed = False
+    current = [
+        str(lang).strip().lower()
+        for lang in field(config, "subtitleLanguages", "SubtitleLanguages") or []
+    ]
+    if current != [lang.lower() for lang in SUBTITLE_LANGS]:
+        config["SubtitleLanguages"] = SUBTITLE_LANGS
+        changed = True
+    timeout = int(field(config, "addonFetchTimeoutSecs", "AddonFetchTimeoutSecs") or 0)
+    if timeout < ADDON_TIMEOUT_SECS:
+        config["AddonFetchTimeoutSecs"] = ADDON_TIMEOUT_SECS
+        changed = True
+    if not changed:
+        log(f"server settings already {SUBTITLE_LANGS}, {timeout}s addon timeout")
         return
-    config["SubtitleLanguages"] = SUBTITLE_LANGS
     status, body = request("POST", "/system/configuration", config, token=token)
     if status not in (200, 204):
-        log(f"could not set subtitle languages: {status} {body}")
+        log(f"could not update server settings: {status} {body}")
         return
-    log(f"subtitle languages -> {SUBTITLE_LANGS}")
+    log(f"server settings -> subtitles {SUBTITLE_LANGS}, addon timeout {ADDON_TIMEOUT_SECS}s")
 
 
 def load_catalogs(token: str, addon_id: str) -> list:
@@ -434,7 +448,7 @@ def main() -> int:
     created = configure_pressplayz(token) or created
     created = configure_penguplay(token) or created
     created = configure_tmdb(token) or created
-    configure_subtitles(token)
+    configure_server(token)
 
     items = addons(token)
     if XC_PASSWORD and by_name(items, "Dispatcharr Live TV") is None:
