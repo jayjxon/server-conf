@@ -44,6 +44,12 @@ PENGUPLAY_PRIORITY = int(os.environ.get("PENGUPLAY_PRIORITY") or 0)
 GATEWAY_PRIORITY = int(os.environ.get("REMUX_GATEWAY_PRIORITY") or 20)
 PENGUPLAY_URL = (os.environ.get("PENGUPLAY_URL") or "").strip()
 PENGUPLAY_NAME = os.environ.get("PENGUPLAY_NAME") or "PenguPlay"
+# remux's client is refused by Cloudflare, so it talks to the addon container
+# and the addon talks to pengu.uk with a normal User-Agent
+PENGUPLAY_MANIFEST = (
+    os.environ.get("PENGUPLAY_MANIFEST_URL")
+    or "http://pressplayz-catalog:8791/penguplay/manifest.json"
+)
 SUBTITLE_LANGS = [
     lang.strip()
     for lang in (os.environ.get("REMUX_SUBTITLE_LANGS") or "en,es").split(",")
@@ -279,7 +285,7 @@ def configure_penguplay(token: str) -> bool:
             token,
             "stremio",
             PENGUPLAY_NAME,
-            {"manifest_url": PENGUPLAY_URL},
+            {"manifest_url": PENGUPLAY_MANIFEST},
             resources=wanted,
             priority=PENGUPLAY_PRIORITY,
         )
@@ -287,9 +293,14 @@ def configure_penguplay(token: str) -> bool:
     addon_id = field(addon, "id", "Id")
     current = [str(resource).lower() for resource in field(addon, "resources") or []]
     priority = int(field(addon, "priority") or 0)
-    if current != wanted or priority != PENGUPLAY_PRIORITY:
+    registered = str(field(field(addon, "config") or {}, "manifest_url") or "")
+    if current != wanted or priority != PENGUPLAY_PRIORITY or registered != PENGUPLAY_MANIFEST:
         status, body = update_addon(
-            token, addon_id, resources=wanted, priority=PENGUPLAY_PRIORITY
+            token,
+            addon_id,
+            config={"manifest_url": PENGUPLAY_MANIFEST},
+            resources=wanted,
+            priority=PENGUPLAY_PRIORITY,
         )
         log(f"{PENGUPLAY_NAME} is preferred at {PENGUPLAY_PRIORITY}: {status} {body or ''}")
     return False
