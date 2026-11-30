@@ -77,6 +77,11 @@ services:
             AUTHENTIK_GITHUB_CLIENT_ID: ${AUTHENTIK_GITHUB_CLIENT_ID:?create a GitHub OAuth app, see README}
             AUTHENTIK_GITHUB_CLIENT_SECRET: ${AUTHENTIK_GITHUB_CLIENT_SECRET:?}
             AUTHENTIK_ADMIN_EMAIL: ${AUTHENTIK_ADMIN_EMAIL:-}
+            # the Discord source is opt-in: without a client id the blueprint that
+            # defines it is not applied and the login page shows GitHub only
+            AUTHENTIK_DISCORD_CLIENT_ID: ${AUTHENTIK_DISCORD_CLIENT_ID:-}
+            AUTHENTIK_DISCORD_CLIENT_SECRET: ${AUTHENTIK_DISCORD_CLIENT_SECRET:-}
+            AUTHENTIK_DISCORD_USER_ID: ${AUTHENTIK_DISCORD_USER_ID:-}
             PINGVIN_OIDC_CLIENT_SECRET: ${PINGVIN_OIDC_CLIENT_SECRET:?generate one, see example.env}
             HEADSCALE_OIDC_CLIENT_SECRET: ${HEADSCALE_OIDC_CLIENT_SECRET:?generate one, see example.env}
         volumes:
@@ -163,6 +168,11 @@ services:
             # the authentication flow owns the same identification stage and can overwrite
             # `user_fields` after our apply, which would put the username/email form back.
             - |
+                # the Discord blueprint needs a client, so it is skipped until .env
+                # has one; the stage has to end up listing exactly the sources that
+                # were applied, which is what `want` counts
+                want=1
+                [ -n "$$AUTHENTIK_DISCORD_CLIENT_ID" ] && want=2
                 for attempt in $$(seq 1 30); do
                     output=$$(ak apply_blueprint /blueprints/custom/10-stack.yaml 2>&1)
                     if echo "$$output" | grep -q 'Blueprint invalid'; then
@@ -170,12 +180,20 @@ services:
                         sleep 5
                         continue
                     fi
-                    state=$$(ak shell -c "from authentik.stages.identification.models import IdentificationStage as S; from authentik.core.apps import Setup; Setup.set(True); print('STAGE=' + ('ok' if not S.objects.get(name='default-authentication-identification').user_fields else 'overwritten'))" 2>&1 | sed -n 's/.*STAGE=//p')
-                    if [ "$$state" = ok ]; then
-                        echo 'authentik-init: blueprint applied, setup flag set'
+                    if [ "$$want" = 2 ]; then
+                        output=$$(ak apply_blueprint /blueprints/custom/20-discord.yaml 2>&1)
+                        if echo "$$output" | grep -qE 'Blueprint invalid|Traceback'; then
+                            echo "authentik-init: discord blueprint failed:"
+                            echo "$$output" | tail -5
+                            exit 1
+                        fi
+                    fi
+                    state=$$(ak shell -c "from authentik.stages.identification.models import IdentificationStage as S; from authentik.core.apps import Setup; Setup.set(True); s = S.objects.get(name='default-authentication-identification'); print('STAGE=' + ('ok' if not s.user_fields else 'overwritten') + ':' + str(s.sources.count()))" 2>&1 | sed -n 's/.*STAGE=//p')
+                    if [ "$$state" = "ok:$$want" ]; then
+                        echo "authentik-init: blueprint applied, setup flag set, $$want source(s)"
                         exit 0
                     fi
-                    echo "authentik-init: identification stage overwritten ($$attempt), re-applying"
+                    echo "authentik-init: identification stage overwritten or sources wrong ($$attempt, got $$state), re-applying"
                     sleep 5
                 done
                 echo 'authentik-init: the blueprint never settled' >&2

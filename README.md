@@ -87,7 +87,10 @@ cd ../media && cp example.env .env
 | `AUTHENTIK_POSTGRESQL_PASSWORD` | yes | password of authentik's own postgres (step 3) |
 | `AUTHENTIK_GITHUB_CLIENT_ID` | yes | the GitHub OAuth app's client id (step 3) |
 | `AUTHENTIK_GITHUB_CLIENT_SECRET` | yes | the GitHub OAuth app's client secret (step 3) |
-| `AUTHENTIK_ADMIN_EMAIL` | no | email on the single account, defaults to a GitHub noreply address |
+| `AUTHENTIK_ADMIN_EMAIL` | no | email on the admin account, defaults to a GitHub noreply address |
+| `AUTHENTIK_DISCORD_CLIENT_ID` | no | Discord OAuth2 client id, enables the Discord button (step 3) |
+| `AUTHENTIK_DISCORD_CLIENT_SECRET` | no | the same application's client secret |
+| `AUTHENTIK_DISCORD_USER_ID` | with Discord | numeric id of the Discord account that signs in as `jay` |
 | `PINGVIN_OIDC_CLIENT_SECRET` | yes | client secret handed to pingvin, generated in step 3 |
 | `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 9) |
 | `CROWDSEC_BOUNCER_LAPI_KEY` | yes | bouncer key, see step 6 |
@@ -102,7 +105,8 @@ echo "AUTHENTIK_SECRET_KEY=$(openssl rand -hex 50)" >> .env
 echo "AUTHENTIK_POSTGRESQL_PASSWORD=$(openssl rand -hex 32)" >> .env
 ```
 
-The GitHub OAuth app's two values and `AUTHENTIK_ADMIN_EMAIL` are filled in step 3.
+The GitHub OAuth app's two values and `AUTHENTIK_ADMIN_EMAIL` are filled in step 3, and so are the
+the Discord ones if you want that button.
 
 #### media/.env
 
@@ -167,13 +171,14 @@ Notes:
 
 ### 3. Configure authentik
 
-Authentik is the identity provider, and its whole configuration is one file in the repo,
-`president/authentik/blueprints/10-stack.yaml`, mounted read-only at `/blueprints/custom` and
-applied on start. Nothing here is configured by clicking: the blueprint states the group, the
-single user, the GitHub source, the login stage, the brand, the pingvin OIDC client, one
-forward-auth provider per gated host, and the assignment to the embedded outpost.
+Authentik is the identity provider, and its whole configuration is in the repo,
+`president/authentik/blueprints/`, mounted read-only at `/blueprints/custom` and applied on
+start. Nothing here is configured by clicking: `10-stack.yaml` states the group, the two users,
+the GitHub source, the login stage, the brand, the pingvin OIDC client, one forward-auth provider
+per gated host and the assignment to the embedded outpost. `20-discord.yaml` adds the second
+source, and `authentik-init` applies it only once `AUTHENTIK_DISCORD_CLIENT_ID` is set.
 
-The login is **GitHub only**:
+The login is **GitHub only**, plus Discord once it is configured:
 
 -   the identification stage has no user fields and no password stage, so the page renders the
     GitHub button and nothing else — there is no username/password form to attack;
@@ -181,8 +186,12 @@ The login is **GitHub only**:
     maps onto the user the blueprint creates, and any other GitHub account is refused rather
     than provisioned;
 -   that user is in `authentik Admins` and is a superuser, so it is the admin of authentik and
-    of everything behind forward auth. There is no second account and no recovery flow, so
-    losing access to the GitHub account means editing the blueprint by hand.
+    of everything behind forward auth. There is no recovery flow, so losing access to the GitHub
+    account means editing the blueprint by hand;
+-   the only other account is `jay`, a plain user in no group, which exists so a Discord identity
+    has somewhere to land. It is linked by Discord **user id** (`user_matching_mode: identifier`)
+    rather than by name, because the Discord handle and the authentik username differ; the row
+    is in `20-discord.yaml`, so a different Discord account matches nothing and is refused.
 
 Create the OAuth app at <https://github.com/settings/developers> → *New OAuth App*:
 
@@ -193,7 +202,16 @@ Create the OAuth app at <https://github.com/settings/developers> → *New OAuth 
 | Authorization callback URL | `https://open.DOMAINNAME/source/oauth/callback/github/` |
 
 Then put its two values in `president/.env` as `AUTHENTIK_GITHUB_CLIENT_ID` and
-`AUTHENTIK_GITHUB_CLIENT_SECRET`. `AUTHENTIK_POSTGRESQL_PASSWORD` is baked into the database on
+`AUTHENTIK_GITHUB_CLIENT_SECRET`.
+
+For the optional Discord button, create an application at
+<https://discord.com/developers/applications> → *New Application* → *OAuth2*, add the redirect
+`https://open.DOMAINNAME/source/oauth/callback/discord/`, and set
+`AUTHENTIK_DISCORD_CLIENT_ID`, `AUTHENTIK_DISCORD_CLIENT_SECRET` and
+`AUTHENTIK_DISCORD_USER_ID` (the numeric id: Discord → Settings → Advanced → Developer Mode,
+then right-click the account → *Copy User ID*). With all three set, `authentik-init` applies
+`20-discord.yaml` and the login page shows both buttons; leave them empty and it shows GitHub
+alone. `AUTHENTIK_POSTGRESQL_PASSWORD` is baked into the database on
 first start: rotating it later fails with `password authentication failed for user "authentik"`
 until `${APP_ROOT}/authentik/postgres` is wiped.
 

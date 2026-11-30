@@ -5,11 +5,11 @@
 # on every restart.
 #
 # The shape of the login:
-#   - the only source is GitHub;
+#   - the sources are GitHub and, once its client is configured, Discord (20-discord.yaml);
 #   - the identification stage offers no user fields, so there is no username/password
-#     form at all, just the GitHub button;
-#   - the source has no enrollment flow and matches on username, so a GitHub account
-#     that is not the one created below is refused instead of being provisioned.
+#     form at all, just the source buttons;
+#   - neither source has an enrollment flow, so an account that is not linked to one of
+#     the users below is refused instead of being provisioned.
 #
 # https://docs.goauthentik.io/customize/blueprints/
 version: 1
@@ -49,6 +49,21 @@ entries:
               - !KeyOf admins
 
     # -------------------------------------------------------------------------
+    # the second account: no group, no superuser, nothing but a login. it exists to be
+    # linked to a Discord identity (20-discord.yaml); as a plain user it can open the
+    # forward-auth apps and nothing else.
+    # -------------------------------------------------------------------------
+    - model: authentik_core.user
+      identifiers:
+          username: jay
+      attrs:
+          username: 'jay'
+          name: 'jay'
+          type: 'internal'
+          is_active: true
+          path: 'users'
+
+    # -------------------------------------------------------------------------
     # GitHub. `username_link` matches the GitHub login against an existing
     # authentik username, and `enrollment_flow: null` means there is no sign-up
     # path: an unknown GitHub account fails the login instead of creating a user.
@@ -78,8 +93,8 @@ entries:
 
     # -------------------------------------------------------------------------
     # the login screen. removing the user fields from the default identification
-    # stage leaves it rendering only its sources, so the page is the GitHub button
-    # and nothing else. `password_stage: null` also drops the inline password field.
+    # stage leaves it rendering only its sources, so the page is a row of buttons and
+    # nothing else. `password_stage: null` also drops the inline password field.
     # -------------------------------------------------------------------------
     - model: authentik_stages_identification.identificationstage
       identifiers:
