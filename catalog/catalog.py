@@ -691,6 +691,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             content_type = response.headers.get("Content-Type") or ""
+            log(
+                f"penguplay proxy {path} -> {response.status} {content_type}"
+                f"{' range' if wanted_range else ''}"
+            )
             if "mpegurl" in content_type or path.endswith(".m3u8"):
                 text = response.read().decode("utf-8", "replace")
                 body = PENGUPLAY_ORIGIN_RE.sub(
