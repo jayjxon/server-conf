@@ -37,6 +37,14 @@ services:
             traefik.http.routers.static-branding-rtr.rule: Host(`${DOMAINNAME}`) && PathPrefix(`/branding/`)
             traefik.http.routers.static-branding-rtr.priority: 200
             traefik.http.routers.static-branding-rtr.service: static-svc
+
+            # the same files on the portal's own host, so the login page can point at
+            # /branding/... relatively instead of repeating DOMAINNAME inside the
+            # blueprint's CSS. priority 2000 beats the portal's own router (default
+            # priority), which covers the whole of that host.
+            traefik.http.routers.static-open-branding-rtr.rule: Host(`open.${DOMAINNAME}`) && PathPrefix(`/branding/`)
+            traefik.http.routers.static-open-branding-rtr.priority: 2000
+            traefik.http.routers.static-open-branding-rtr.service: static-svc
     error-pages:
         image: ghcr.io/tarampampam/error-pages:latest # using the latest tag is highly discouraged
         user: ${PUID}:${PGID}

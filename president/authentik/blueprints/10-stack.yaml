@@ -117,9 +117,14 @@ entries:
           # there without a middleware, so the login page can load it with no
           # session). absolute URLs, so nothing is uploaded into authentik's media
           # store and the files stay in this repository.
-          branding_logo: !Format ['https://%s/branding/logo.png', !Env DOMAINNAME]
-          branding_favicon: !Format ['https://%s/branding/favicon.png', !Env DOMAINNAME]
-          branding_default_flow_background: !Format ['https://%s/branding/background.png', !Env DOMAINNAME]
+          # relative, because the caddy container also answers /branding/ on this
+          # host (see president/static), so the paths do not repeat DOMAINNAME. the
+          # cover is painted by the CSS below: 2026.8 keeps
+          # `branding_default_flow_background` in the database but no longer
+          # serialises it, so setting it alone shows nothing.
+          branding_logo: '/branding/logo.png'
+          branding_favicon: '/branding/favicon.png'
+          branding_default_flow_background: '/branding/background.png'
           branding_custom_css: |
               /* dark theme, with the artwork showing through ------------------------- */
               :root {
@@ -131,9 +136,13 @@ entries:
                   background-color: #08080b;
               }
 
-              /* dim the artwork so the card, its title and the button stay legible */
+              /* the brand's cover, then a dark scrim over it so the card, its title
+                 and the buttons stay legible */
               .ak-flow-executor {
-                  background-color: rgba(6, 6, 9, 0.55);
+                  background-image: linear-gradient(rgba(6, 6, 9, 0.62), rgba(6, 6, 9, 0.62)), url('/branding/background.png');
+                  background-size: cover;
+                  background-position: center;
+                  background-color: #08080b;
               }
 
               /* the login card: translucent, rounded, hairline border, soft shadow */
