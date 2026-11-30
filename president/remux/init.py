@@ -8,7 +8,7 @@ a compose file. This script speaks the same API the dashboard does:
   * enable the built-in TMDB addon's catalogues, which is where the library
     comes from;
   * register PenguPlay (when PENGUPLAY_URL is set) as the preferred stream
-    source, and PressPlayZ behind it as the gateway fallback;
+    source, and the gateway behind it as the fallback;
   * restrict subtitles to the languages in REMUX_SUBTITLE_LANGS;
   * register Dispatcharr's Xtream endpoint as the Live TV source;
   * run the library and IPTV refresh tasks.
@@ -34,7 +34,7 @@ ADMIN_PASSWORD = os.environ.get("REMUX_ADMIN_PASSWORD") or ""
 SERVER_NAME = os.environ.get("REMUX_SERVER_NAME") or "Remux"
 CATALOG_MANIFEST = (
     os.environ.get("CATALOG_MANIFEST_URL")
-    or "http://pressplayz-catalog:8791/manifest.json"
+    or "http://catalog:8791/manifest.json"
 )
 CATALOG_MAX_MOVIES = int(os.environ.get("CATALOG_MAX_MOVIES") or 5000)
 CATALOG_MAX_SERIES = int(os.environ.get("CATALOG_MAX_SERIES") or 2000)
@@ -48,7 +48,7 @@ PENGUPLAY_NAME = os.environ.get("PENGUPLAY_NAME") or "PenguPlay"
 # and the addon talks to pengu.uk with a normal User-Agent
 PENGUPLAY_MANIFEST = (
     os.environ.get("PENGUPLAY_MANIFEST_URL")
-    or "http://pressplayz-catalog:8791/penguplay/manifest.json"
+    or "http://catalog:8791/penguplay/manifest.json"
 )
 SUBTITLE_LANGS = [
     lang.strip()
@@ -244,7 +244,7 @@ def disable_catalogs(token: str, addon_id: str) -> None:
     log(f"catalogues disabled on the addon: {status} {body or ''}")
 
 
-def configure_pressplayz(token: str) -> bool:
+def configure_gateway(token: str) -> bool:
     """Keep our addon for the two things the external candidates do not give.
 
     TMDB has the catalogues and the metadata, PenguPlay has the streams, so
@@ -252,12 +252,12 @@ def configure_pressplayz(token: str) -> bool:
     catalogues are switched off so they cannot import a second time.
     """
     wanted = ["stream", "subtitles", "meta"]
-    addon = by_name(addons(token), "PressPlayZ")
+    addon = by_name(addons(token), "Gateway")
     if addon is None:
         addon = create_addon(
             token,
             "stremio",
-            "PressPlayZ",
+            "Gateway",
             {"manifest_url": CATALOG_MANIFEST},
             resources=wanted,
             priority=GATEWAY_PRIORITY,
@@ -271,7 +271,7 @@ def configure_pressplayz(token: str) -> bool:
         status, body = update_addon(
             token, addon_id, resources=wanted, priority=GATEWAY_PRIORITY
         )
-        log(f"PressPlayZ is the fallback at {GATEWAY_PRIORITY}: {status} {body or ''}")
+        log(f"Gateway is the fallback at {GATEWAY_PRIORITY}: {status} {body or ''}")
     disable_catalogs(token, addon_id)
     return False
 
@@ -293,7 +293,7 @@ def configure_penguplay(token: str) -> bool:
             priority=PENGUPLAY_PRIORITY,
         )
         # the stream URLs point at the in-stack proxy, so remux must relay them
-        # itself: redirecting a client to pressplayz-catalog would not resolve
+        # itself: redirecting a client to catalog would not resolve
         update_addon(token, field(addon, "id", "Id"), httpRedirectStream=False)
         return True
     addon_id = field(addon, "id", "Id")
@@ -397,7 +397,7 @@ def enable_catalogs(token: str, addon_id: str, limits: dict) -> int:
         catalog_id = str(field(catalog, "catalogId", "catalog_id") or "")
         local = catalog_id.rsplit(":", 1)[-1]
         # an explicit limit enables a catalogue and caps its import; without one
-        # the catalogue stays off, which is what PressPlayZ wants now that TMDB
+        # the catalogue stays off, which is what the gateway wants now that TMDB
         # is the source
         enabled = local in limits
         payload.append(
@@ -455,7 +455,7 @@ def main() -> int:
     token = login()
 
     created = False
-    created = configure_pressplayz(token) or created
+    created = configure_gateway(token) or created
     created = configure_penguplay(token) or created
     created = configure_tmdb(token) or created
     configure_server(token)

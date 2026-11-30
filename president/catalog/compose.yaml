@@ -4,11 +4,11 @@ services:
     # is remux, and keeping it off the internet means the catalogue cannot be
     # enumerated without a session. The stream URLs it hands out are the public
     # gateway, capability segment included.
-    pressplayz-catalog:
+    catalog:
         build:
             context: ../../catalog
             dockerfile: Dockerfile
-        container_name: pressplayz-catalog
+        container_name: catalog
         restart: unless-stopped
         security_opt:
             - no-new-privileges:true
@@ -31,8 +31,8 @@ services:
             PENGUPLAY_URL: ${PENGUPLAY_URL:-}
             # what remux and its ffprobe fetch instead of pengu.uk; the bytes
             # come back through this process with a browser User-Agent
-            PENGUPLAY_PROXY_BASE: http://pressplayz-catalog:8791/penguplay
-            PENGUPLAY_MEDIA_BASE: http://pressplayz-catalog:8791/penguplay-media
+            PENGUPLAY_PROXY_BASE: http://catalog:8791/penguplay
+            PENGUPLAY_MEDIA_BASE: http://catalog:8791/penguplay-media
             # Seerr pages its discover endpoints 20 at a time; this caps how deep
             # the initial catalogue import walks (250 pages = 5,000 titles)
             CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}

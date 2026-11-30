@@ -17,7 +17,7 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 
 ## Layout
 
--   `president/` — the public stack (traefik, authelia, homepage, jellyfin, remux, dispatcharr,
+-   `president/` — the public stack (traefik, authelia, homepage, remux, dispatcharr,
     pingvin, static, crowdsec, exit node).
 -   `media/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
     aria2, cross-seed).
@@ -152,13 +152,10 @@ reachable except through a router. Everything the internet can reach without a s
 
 -   `auth.DOMAINNAME` — the portal itself, `bypass` by necessity, throttled by authelia's
     regulation (3 tries / 2 min, 5 min ban);
--   `jellyfin.DOMAINNAME` — **no** authelia middleware at all: jellyfin's own login is the gate
-    (`/Users/Public` answers `[]`, so accounts are not enumerable), and the two authentication
-    endpoints are throttled per IP by `middlewares-login-guard`;
--   `seerr.DOMAINNAME` — **no** authelia middleware: seerr's own local/Jellyfin login is the
+-   `seerr.DOMAINNAME` — **no** authelia middleware: seerr's own local login is the
     gate, and its `/api/v1/auth/*` endpoints carry the same per-IP throttle;
--   `remux.DOMAINNAME` — **no** authelia middleware: remux has its own accounts, so the login
-    endpoint is throttled per IP like jellyfin's; the Jellyfin-compatible API on that host is
+-   `watch.DOMAINNAME` — **no** authelia middleware: remux has its own accounts, so the login
+    endpoint is throttled per IP; the Jellyfin-compatible API on that host is
     the whole product, so anything that needed a session would need a client change;
 -   `pingvin.DOMAINNAME` — OIDC through authelia, deliberately, plus its public share links
     (share registration and unauthenticated shares are both off in its config);
@@ -172,7 +169,7 @@ reachable except through a router. Everything the internet can reach without a s
     still does not widen the API: traefik normalises the path before authelia matches, so
     `/proxy/vod/../api/vod/movies/` reaches the admin-gated detail endpoint, and everything else
     on that host is `group:admins`;
--   `scraper.DOMAINNAME/PLAY_PATH/{play,anime,pressplayz}/**` — the player routes, with **no**
+-   `scraper.DOMAINNAME/PLAY_PATH/{play,anime,library}/**` — the player routes, with **no**
     authelia middleware, because a `.strm` consumer cannot complete a redirect. `PLAY_PATH` is
     an unguessable segment carried by every `.strm` and manifest; without it the same paths
     fall through to the admins-only scraper router and redirect to the portal. Changing it
@@ -187,18 +184,18 @@ Known gaps, currently deliberate rather than fixed:
     dispatcharr and bazarr. `two_factor` is the one-line policy change, but the second factor
     has to be enrolled first.
 -   CrowdSec is disabled (above), so nothing bans abusive IPs at the edge. Authelia's
-    regulation covers the portal; jellyfin and seerr rely on `middlewares-login-guard`
+    regulation covers the portal; remux and seerr rely on `middlewares-login-guard`
     (5/min per IP, `429`, no ban) for the same job. Re-enabling CrowdSec needs a whitelist for
     your own address and an exclusion for dispatcharr's artwork 404s.
 -   Every container on the `traefik` network can still reach `dispatcharr:9191`, but the
     header is only honoured from traefik's `/32`, so a compromised sibling cannot assert
     `Remote-User: admin`. A dispatcharr-only network would close the reachability itself.
--   Images carry `latest`/`stable` tags (`jellyfin`, `caddy`, `dispatcharr`, `bazarr`,
+-   Images carry `latest`/`stable` tags (`caddy`, `dispatcharr`, `bazarr`,
     `error-pages`, `pingvin`, `gluetun`, `tailscale`), so any `pull` is an unreviewed upgrade.
 
-## PressPlayZ library and the stream gateway
+## Library and the stream gateway
 
--   `pressplayz/pressplayz_library.py` sends `x-player-key` to VidNest. That key is a single
+-   `library/library.py` sends `x-player-key` to VidNest. That key is a single
     fixed constant compiled into VidNest's own bundle
     (`https://vidnest.pro/assets/index-<hash>.js`); there is no endpoint that issues keys, and
     a generated one is rejected (`401`). `PRESS_PLAYER_KEY` only exists to override the
@@ -214,7 +211,7 @@ Known gaps, currently deliberate rather than fixed:
     (`vercetti.org`) answers `403 Forbidden / Origin: (none)` without them. `_unwrap` fetches
     the target directly and caches the headers per host, because the wrapper's own `/f/…`
     segment paths only ever answer with a placeholder image. The `/p/` proxy token carries the
-    same headers (`h`) so Jellyfin's segment fetches keep them.
+    same headers (`h`) so the player's segment fetches keep them.
 -   That placeholder is a **1×1 PNG padded to megabytes**, not a missing episode. As of
     2026-11-29 `vercetti.org/seg/…` returns it for every request shape tried (IPv4 and IPv6,
     HTTP/1.1 and HTTP/2, with and without the player key, every referer/path variant) from
@@ -246,12 +243,6 @@ Known gaps, currently deliberate rather than fixed:
     resolves. `PRESS_MAX_HEIGHT` (default `0`, i.e. everything) trims the top of the ladder;
     `_cap_master` keeps the smallest rendition if none fit under a cap. `/api/config` reports
     `max_height` and `adaptive`.
--   Jellyfin hands the URL straight to the client: `PlaybackInfo` for a `.strm` item reports
-    `Protocol: Http`, `Container: hls`, `SupportsDirectPlay: true`, no `TranscodingUrl`, and
-    `Path` = the gateway's `/play/…` master. So the client fetches the ladder itself and its
-    own ABR does the switching; nothing on the server picks a rendition unless the client asks
-    for a transcode (a per-client bitrate limit will, and then there is nothing to switch).
-    Verified 2026-11-29 with `POST /Items/<id>/PlaybackInfo` from the fulfiller container.
 -   The top rung is not always playable at realtime: the 1080p Blues Brothers source measured
     ~0.5x. Offering it is fine (that is what makes an ABR player step down on its own) but it
     means a client may stall once before it drops, and `PRESS_MAX_HEIGHT=720` is the way back
@@ -267,27 +258,6 @@ Known gaps, currently deliberate rather than fixed:
     (`-c copy` of 60 s) costs ~0.3 s CPU, about half a percent of one core, while one
     upstream delivered 60 s of video in 89 s and individual segments took 0.9-25 s. If a
     client buffers, look at the CDN before the box.
--   Jellyfin's remux path picks `0:0`, i.e. whatever variant is listed **first** in the master
-    (upstream order, so the 4K rung), and never revisits it — that client gets one fixed
-    quality with no ABR, which is why it cannot step down on a slow link. `PlaybackInfo`
-    reporting a single 4K stream plus `method: Transcode` (`-codec:v copy` in the log) is that
-    path; only sourcing a lower rung fixes it there.
--   That starved client is now **detected**: `SlowLinkMonitor` reads Jellyfin's `/Sessions` and
-    watches `PlayState.PositionTicks` against wall clock (`PRESS_SLOW_RATIO`, default 0.85,
-    sustained `PRESS_SLOW_CONFIRM`-times at `PRESS_SLOW_INTERVAL`, default 3 and 2 s). Pauses,
-    seeks and jump-backs are rebased first, so only genuine starvation scores; measured on
-    scripted traces it caught 0.4x in 6 s and a 10 s stall in 6 s, with a healthy, paused and
-    seeked session all staying quiet. It scores only `Transcode`/`DirectStream` sessions — an
-    idle DirectPlay client that never paused is indistinguishable from starvation.
--   **The poller is driven by this gateway's own traffic, not the clock**: `/play/` and `/p/`
-    requests poke `note_activity`, and the thread parks on an `Event` once `PRESS_SLOW_IDLE`
-    (20 s) passes with no request — no wakeups, no HTTP. Verified: with nothing playing,
-    `polls` stays 0 and the process spent 0.000 s of CPU over 10 s idle; one `/p/` request
-    starts polling and it stops again 20 s later. `/api/config` exposes `slow_links`
-    (`enabled`, `polling`, `polls`, `errors`, current session ratios, last events). It needs
-    `JELLYFIN_API_KEY` (already in `.env` for the fulfiller); no key means the monitor is off.
-    Detection only logs — nothing stops or restarts a transcode yet.
-
 ## Remux and the catalogue addon
 
 `president/remux` runs [Remux](https://github.com/lostb1t/remux), a Jellyfin-compatible server
@@ -299,7 +269,7 @@ places.
     `trending_*` for movies and series, enabled with `maxItems` (5,000 movies, 2,000 series)
     rather than its 100-item default. Items are `tmdb:<id>`. Its *catalogues* are the only ones
     enabled, so there is exactly one importer.
--   `catalog/` (service `pressplayz-catalog`) is no longer the catalogue. It is a Stremio addon
+-   `catalog/` (service `catalog`) is no longer the catalogue. It is a Stremio addon
     registered at **priority 20** with `stream`, `subtitles` and `meta` only, so it answers as
     the gateway fallback: `https://scraper.DOMAINNAME/PLAY_PATH/play/movie/<tmdb>` (or
     `/play/tv/<tmdb>/<s>/<e>`), a gateway URL rather than a file. Its own catalogues are
@@ -311,21 +281,21 @@ places.
     -   Cloudflare answers **403** to manifest requests without a browser-like User-Agent, and
         Remux's own client sends none — creating the addon failed with `502 Remote request
         failed`. The addon container therefore proxies `/penguplay/*` with a normal UA, and
-        Remux is registered against `http://pressplayz-catalog:8791/penguplay/manifest.json`,
+        Remux is registered against `http://catalog:8791/penguplay/manifest.json`,
         not against pengu.uk.
     -   Playback has to go through the same proxy. Remux probes every stream with
         `jellyfin-ffmpeg` before offering it, and ffprobe's own fetch of a PenguPlay playlist
         comes back `502 Bad Gateway` — the whole title then fails with `500 stream probe
         failed — no usable streams found`, which Streamyfin shows as its error screen from
         2014-era Fury onward. So `stream` responses rewrite every `pengu.uk` URL to
-        `http://pressplayz-catalog:8791/penguplay-media/<path>`, the proxy fetches it with the
+        `http://catalog:8791/penguplay-media/<path>`, the proxy fetches it with the
         browser UA, and HLS playlists are rewritten on the way out so their URIs point back at
         the proxy. Verified in the container: `ffprobe` on a rewritten URL returns
         `format_name=hls` where the bare pengu.uk URL returned 502.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
         URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
         the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
-    -   `httpRedirectStream` stays **off**. A stream URL on `pressplayz-catalog` is an internal
+    -   `httpRedirectStream` stays **off**. A stream URL on `catalog` is an internal
         host: a client redirected there cannot resolve it, so Remux relays the bytes itself
         (`serve_stream`). Verified: 16 sources for Fury, `playbackinfo` and
         `/videos/{id}/stream?static=true` answer 200, `master.m3u8` 200, a 1 KiB `Range`
@@ -376,30 +346,6 @@ Gotchas worth remembering before editing any of it:
     remote search returns them and the allow-list is applied. Subtitles are fetched per probe
     candidate inside `StreamService`, so this is a Remux-side attachment issue, not the addon:
     check it again before promising subtitles in the player.
-
-## Jellyfin API keys
-
-- `X-Emby-Key` / `X-Emby-Token` do **not** authenticate against this Jellyfin
-  (they return `401`). Use the `Authorization` header instead:
-
-  ```bash
-  curl -H 'Authorization: MediaBrowser Token="<key>"' \
-      http://jellyfin:8096/System/Info
-  ```
-
-  The key lives in the `ApiKeys` table; `/Auth/Keys` lists it. This was verified
-  on 2026-11-22, and it is why the fulfiller sends `Authorization`, not
-  `X-Emby-Token`.
-
-## Posters for the VOD library
-
-`president/jellyfin/images/fetch_posters.py` queues a poster refresh for the 3,039 movies and
-24 series that have none (most already carry a TMDB id). It currently achieves nothing for a
-configuration reason, not a script one: both libraries have `EnableInternetProviders` `false`
-with empty `ImageFetchers`, and the TMDB plugin holds an empty `<TmdbApiKey />`. Those live in
-`${APP_ROOT}/jellyfin/config`, i.e. host state. Read
-`president/jellyfin/images/README.md` before enabling them — the same switch also refetches
-metadata, which would overwrite the titles dispatcharr imported for every `.strm` item.
 
 ## Host firewall
 
@@ -458,40 +404,8 @@ The instance has a global IPv6 address and serves the stack over it; traefik nee
     traefik sees the docker bridge gateway — inside its trusted range. Every v6 client therefore
     shares one rate-limit bucket and its `X-Forwarded-For` is trusted (authelia still ignores
     it). Giving the daemon IPv6 container networks, so v6 is DNAT'd too, is what would fix it.
--   Jellyfin: the `disable_ipv6` sysctls are gone now that the host has a v6 address. The
-    container itself is still IPv4-only, so an AAAA connect fails in milliseconds instead of
-    burning the HttpClient timeout the sysctls were working around.
 -   Cloudflare: `AAAA` records for the apex host and its wildcard, pointing at the VNIC address
     and DNS-only like the existing `A` records.
-
-Bazarr cannot fill this catalogue: it recovers embedded tracks only and manages what
-Sonarr/Radarr index, and every free web provider except Subf2m wants an account or answers
-403/404. `president/jellyfin/subs/` therefore holds a one-off backfill that drives Subf2m
-through jellyfin's own downloader. Nothing there is wired into compose — it is three scripts
-plus a README with the run order, the API-key setup, the stop/resume commands and the measured
-rates. Read that README before re-running anything.
-
--   Subf2m (and every subbuzz provider) searches by **IMDb id**, and the library is TMDB-only,
-    so `resolve_imdb.py` has to run first. It fills `BaseItemProviders(ProviderId='Imdb')`,
-    which is where jellyfin keeps provider ids and where an item refresh will not wipe them;
-    episodes inherit the series' id. The ids come from IMDb's keyless suggestion endpoint, not
-    Wikidata — Wikidata maps titles to the wrong film.
--   `fetch_subs.py` needs a key in the `ApiKeys` table **plus `docker restart jellyfin`**, the
-    table is read at startup. Admin endpoints (`/Plugins`, `/ScheduledTasks`) stay 401 even
-    with a good key, so it only uses `Items/{id}` and `Items/{id}/RemoteSearch/Subtitles`.
--   Judge progress by files or by the media-source list, never by the DB: `MediaStreamInfos`
-    rows for external subtitles are transient. A `204` from the download means the file was
-    written, not that the client will offer it — that is `GET /Users/{uid}/Items/{id}`
-    reporting `English - SUBRIP - External`.
--   Host state it depends on: subbuzz's `EnableSubf2m` and `MinScore=20` (Subf2m scores low),
-    one `RequirePerfectSubtitleMatch=false` in `root/default/Shows/options.xml` (a duplicated
-    element silently drops settings), and `SaveSubtitlesWithMedia=false` because the VOD tree
-    is read-only.
--   Limits worth knowing before promising coverage: Subf2m has no per-season page for every
-    show — Attack on Titan S1 gets zero candidates while S02/S03 work — about a fifth of titles
-    never resolve an IMDb id, and addic7ed crashes subbuzz 1.5.1 internally. Throughput is
-    ~17 items/min at 3 workers, i.e. ~9 days for all 222k items; more workers makes Subf2m
-    return nothing for concurrent searches of one series.
 
 ## Exit node
 

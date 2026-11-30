@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stable playback gateway for Jellyfin `.strm` files.
+"""Stable playback gateway for `.strm` files.
 
 The public URL is content-keyed:
 
@@ -30,13 +30,13 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8790
-USER_AGENT = "pressplayz-gateway/1.0"
+USER_AGENT = "gateway/1.0"
 MEDIA_PATH_RE = re.compile(r"^/play/(?:movie/\d+|tv/\d+/\d+/\d+)/?$")
 SOURCES = (
     (
-        "pressplayz",
+        "library",
         os.environ.get(
-            "PRESS_PLAYZ_LIBRARY_URL", "http://pressplayz-library:8789"
+            "LIBRARY_URL", "http://library:8789"
         ),
     ),
 )

@@ -1,0 +1,59 @@
+services:
+    library:
+        build:
+            context: ../../library
+            dockerfile: Dockerfile
+        container_name: library
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        pids_limit: 200
+        user: ${PUID}:${PGID}
+        environment:
+            TZ: ${TZ:-Etc/UTC}
+            # the request tree, shared with the fulfiller and bazarr; the writer
+            # puts entries under requests/ so players pick them up
+            PRESS_MEDIA_DIR: /data
+            # both URLs carry PLAY_PATH: a player fetches manifests and segments
+            # without a session, and the unguessable segment is the capability
+            # that keeps the library from being enumerable. traefik strips the
+            # segment (library-play-rtr) before this service sees the path.
+            PRESS_PUBLIC_URL: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}/library
+            # .strm files use the stable gateway route; the proxy remains
+            # under PRESS_PUBLIC_URL for the manifest/segment segments.
+            PRESS_STRM_PUBLIC_URL: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}
+            PRESS_DATA_DIR: /state
+            PRESS_API_BASE: ${PRESS_API_BASE:-https://vidnest.pro}
+            PRESS_SITE_URL: ${PRESS_SITE_URL:-https://pressplayz.top}
+            # empty means "read the current list from the player bundle"; set it
+            # only to pin a specific order or to work around a broken upstream
+            PRESS_SOURCES: ${PRESS_SOURCES:-}
+            # CNO is tried first; empty disables it and leaves VidNest only
+            PRESS_CNO_BASE: ${PRESS_CNO_BASE:-https://beta.cno.to}
+            # the upstream player key; the code falls back to its built-in default
+            # when this is unset or empty, and reads it once at start, so a new
+            # value needs `docker compose up -d library`.
+            PRESS_PLAYER_KEY: ${PRESS_PLAYER_KEY:-}
+        volumes:
+            - ${APP_ROOT}/media:/data
+            - ${APP_ROOT}/library:/state
+        expose:
+            - 8789
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+            traefik.http.routers.library-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/library`)
+            # authelia sees the prefixed path; traefik strips it before forwarding.
+            traefik.http.routers.library-rtr.middlewares: middlewares-authelia@file,library-strip@docker
+            traefik.http.middlewares.library-strip.stripprefix.prefixes: /library
+            traefik.http.services.library-svc.loadbalancer.server.port: 8789
+
+            # player route: public, but only under the unguessable PLAY_PATH.
+            # no authelia here, so a player can fetch segments directly; the
+            # selection API stays behind middles-authelia above.
+            traefik.http.routers.library-play-rtr.rule: Host(`scraper.${DOMAINNAME}`) && (PathPrefix(`/${PLAY_PATH:?set PLAY_PATH, see example.env}/library/play`) || PathPrefix(`/${PLAY_PATH:?set PLAY_PATH, see example.env}/library/p`))
+            traefik.http.routers.library-play-rtr.priority: 100
+            traefik.http.routers.library-play-rtr.middlewares: library-public-strip@docker
+            traefik.http.routers.library-play-rtr.service: library-svc
+            traefik.http.middlewares.library-public-strip.stripprefix.prefixes: /${PLAY_PATH:?set PLAY_PATH, see example.env}/library

@@ -11,8 +11,8 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-COPY pressplayz_library.py ./
+COPY library.py ./
 
 EXPOSE 8789
 
-CMD ["python3", "pressplayz_library.py"]
+CMD ["python3", "library.py"]

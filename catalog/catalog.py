@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stremio addon over the Seerr catalogue, played by the PressPlayZ gateway.
+"""Stremio addon over the Seerr catalogue, played by the stream gateway.
 
 Remux (a Jellyfin-compatible server) imports catalogues from Stremio addons and
 resolves a stream only when something is played. This addon is that source: it
@@ -36,7 +36,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8791
-USER_AGENT = "pressplayz-catalog/1.0"
+USER_AGENT = "catalog/1.0"
 SUBTITLE_ADDON = "https://opensubtitles-v3.strem.io"
 TMDB_IMAGE = "https://image.tmdb.org/t/p"
 # PenguPlay sits behind Cloudflare, which answers 403 to requests without a
@@ -51,7 +51,7 @@ PROXY_UA = (
 # the client a redirect, so the media paths below are served by this process
 PENGUPLAY_PROXY_BASE = (
     os.environ.get("PENGUPLAY_PROXY_BASE")
-    or "http://pressplayz-catalog:8791/penguplay"
+    or "http://catalog:8791/penguplay"
 ).rstrip("/")
 # media and playlist URIs are origin-relative (pengu.uk/play/...), unlike the
 # addon endpoints, which sit under the personal auth path
@@ -399,12 +399,12 @@ class Addon:
             {"name": "search", "isRequired": False},
         ]
         return {
-            "id": "org.pressplayz.remux",
+            "id": "org.catalog.gateway",
             "version": "1.0.0",
-            "name": "PressPlayZ",
+            "name": "Gateway",
             "description": (
                 "The Seerr TMDB catalogue, played on demand through the "
-                "PressPlayZ HLS gateway."
+                "Gateway HLS streams."
             ),
             "types": ["movie", "series"],
             "resources": [
@@ -428,14 +428,14 @@ class Addon:
             "catalogs": [
                 {
                     "type": "movie",
-                    "id": "pressplayz-movies",
-                    "name": "PressPlayZ Movies",
+                    "id": "gateway-movies",
+                    "name": "Gateway Movies",
                     "extra": extra,
                 },
                 {
                     "type": "series",
-                    "id": "pressplayz-series",
-                    "name": "PressPlayZ Series",
+                    "id": "gateway-series",
+                    "name": "Gateway Series",
                     "extra": extra,
                 },
             ],
@@ -451,7 +451,7 @@ class Addon:
                 page = int(skip) // 20 + 1
             except ValueError:
                 page = 1
-        if catalog_id not in ("pressplayz-movies", "pressplayz-series"):
+        if catalog_id not in ("gateway-movies", "gateway-series"):
             return {"metas": []}
         search = extra.get("search")
         if search:
@@ -536,7 +536,7 @@ class Addon:
         return {
             "streams": [
                 {
-                    "name": "PressPlayZ",
+                    "name": "Gateway",
                     "title": "Adaptive HLS\nH.264 + AAC",
                     "url": url,
                 }
@@ -610,7 +610,7 @@ class Addon:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "PressPlayZCatalog/1.0"
+    server_version = "Catalog/1.0"
     # one thread per connection, and remux keeps connections pooled while it
     # imports: without a timeout an idle keep-alive connection holds its thread
     # (and its pid) until the client goes away, which is what exhausted the
@@ -852,7 +852,7 @@ def main() -> int:
     )
     addon.start_snapshots()
     server = AddonServer(("0.0.0.0", port), addon)
-    print(f"pressplayz catalog addon on :{port}", flush=True)
+    print(f"catalog addon on :{port}", flush=True)
     print(f"  seerr: {base}", flush=True)
     print(f"  play base: {play_base or '(unset)'}", flush=True)
     try:
