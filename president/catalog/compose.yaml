@@ -1,9 +1,8 @@
 services:
-    # Stremio addon that Remux imports its catalogue from. It is deliberately not
-    # routed through traefik: remux reaches it by container name, the only client
-    # is remux, and keeping it off the internet means the catalogue cannot be
-    # enumerated without a session. The stream URLs it hands out are the public
-    # gateway, capability segment included.
+    # Stremio addon that Remux imports its catalogue from. remux reaches it by
+    # container name, so the catalogue cannot be enumerated from the internet;
+    # the only public route is the media proxy below, which a player fetches
+    # itself because remux copies its URL verbatim into the HLS master.
     catalog:
         build:
             context: ../../catalog
@@ -32,11 +31,28 @@ services:
             # what remux and its ffprobe fetch instead of pengu.uk; the bytes
             # come back through this process with a browser User-Agent
             PENGUPLAY_PROXY_BASE: http://catalog:8791/penguplay
-            PENGUPLAY_MEDIA_BASE: http://catalog:8791/penguplay-media
+            # media has to be a URL the *client* can reach as well. remux copies
+            # the stream URL straight into the playlist it answers for
+            # /Videos/{id}/stream.hls?Static=true (the direct-play path iOS
+            # takes), so an internal container name there is unplayable; traefik
+            # strips PLAY_PATH before this service sees /penguplay-media
+            PENGUPLAY_MEDIA_BASE: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}/penguplay-media
             # Seerr pages its discover endpoints 20 at a time; this caps how deep
             # the initial catalogue import walks (250 pages = 5,000 titles)
             CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}
         expose:
             - 8791
+        labels:
+            traefik.enable: true
+            # direct-play route: public under the unguessable PLAY_PATH, like the
+            # library player routes. each manifest carries a psig signature, so
+            # the path alone does not address anything, and no catalogue data is
+            # served here — only the bytes of a stream remux already handed out.
+            traefik.http.routers.catalog-media-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/${PLAY_PATH:?set PLAY_PATH, see example.env}/penguplay-media`)
+            traefik.http.routers.catalog-media-rtr.priority: 100
+            traefik.http.routers.catalog-media-rtr.middlewares: catalog-media-strip@docker
+            traefik.http.routers.catalog-media-rtr.service: catalog-svc
+            traefik.http.middlewares.catalog-media-strip.stripprefix.prefixes: /${PLAY_PATH:?set PLAY_PATH, see example.env}
+            traefik.http.services.catalog-svc.loadbalancer.server.port: 8791
         networks:
             - traefik
