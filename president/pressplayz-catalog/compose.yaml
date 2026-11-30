@@ -32,6 +32,7 @@ services:
             # what remux and its ffprobe fetch instead of pengu.uk; the bytes
             # come back through this process with a browser User-Agent
             PENGUPLAY_PROXY_BASE: http://pressplayz-catalog:8791/penguplay
+            PENGUPLAY_MEDIA_BASE: http://pressplayz-catalog:8791/penguplay-media
             # Seerr pages its discover endpoints 20 at a time; this caps how deep
             # the initial catalogue import walks (250 pages = 5,000 titles)
             CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}
