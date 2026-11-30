@@ -77,6 +77,20 @@ entries:
           policy_engine_mode: 'any'
 
     # -------------------------------------------------------------------------
+    # the login flow itself. its `background` is what the page paints
+    # (`flow_info.background`); the brand's own background field is not consulted
+    # by 2026.8, so the artwork is set here. the heading on the card is the flow
+    # title, so the stock "Welcome to authentik!" is replaced by a zero-width space:
+    # the field is not allowed to be empty, and this renders as nothing.
+    # -------------------------------------------------------------------------
+    - model: authentik_flows.flow
+      identifiers:
+          slug: default-authentication-flow
+      attrs:
+          title: "\u200b"
+          background: 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/383870/589f62a8f5867c5d4966bb857e736928b7d208b2/page_bg_raw.jpg?t=1755789801'
+
+    # -------------------------------------------------------------------------
     # the login screen. removing the user fields from the default identification
     # stage leaves it rendering only its sources, so the page is a row of buttons and
     # nothing else. `password_stage: null` also drops the inline password field.
@@ -159,11 +173,12 @@ entries:
                   color: #e9e9f2;
               }
 
-              /* the mark is a transparent vector, so no tile behind it — just a
-                 height that does not dominate the card */
-              .pf-c-login__header img {
-                  height: 64px;
-                  width: auto;
+              /* the mark is a transparent vector, so no tile behind it. the login
+                 shell caps it at 75% of the card, which is huge for a logo with a
+                 wordmark, so cap the width instead. */
+              .pf-c-login__main-header.pf-c-brand .branding-logo {
+                  max-width: 128px;
+                  height: auto;
               }
 
               /* the brand's accent (#FF6906) for links and hover states */
