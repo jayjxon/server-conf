@@ -146,7 +146,12 @@ services:
         volumes:
             - ${APP_ROOT}/authentik/media:/media
             - ${APP_ROOT}/authentik/certs:/certs
-            - ./blueprints:/blueprints/custom:ro
+            # **not** under /blueprints: every `ak` call boots the app, whose discovery
+            # pass applies whatever is in /blueprints — so a file mounted there is
+            # applied twice at once, and the two transactions deadlock in postgres on
+            # the guardian permission tables, aborting the explicit apply. from here
+            # only the explicit `ak apply_blueprint` touches it.
+            - ./blueprints:/blueprints-init:ro
         # it talks to postgres (and redis through the same settings), nothing else
         networks:
             - authentik
@@ -175,7 +180,7 @@ services:
                     want=2
                 fi
                 for attempt in $$(seq 1 30); do
-                    output=$$(ak apply_blueprint /blueprints/custom/10-stack.yaml 2>&1)
+                    output=$$(ak apply_blueprint /blueprints-init/10-stack.yaml 2>&1)
                     rc=$$?
                     # a concurrent writer (the worker applies the system blueprints on
                     # its own schedule) can make the apply abort with a postgres
@@ -192,7 +197,7 @@ services:
                         continue
                     fi
                     if [ "$$want" = 2 ]; then
-                        output=$$(ak apply_blueprint /blueprints/custom/20-discord.yaml 2>&1)
+                        output=$$(ak apply_blueprint /blueprints-init/20-discord.yaml 2>&1)
                         if echo "$$output" | grep -qE 'Blueprint invalid|Traceback'; then
                             echo "authentik-init: discord blueprint failed:"
                             echo "$$output" | tail -5
