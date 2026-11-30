@@ -32,7 +32,20 @@ entries:
           name: 'Discord'
           slug: 'discord'
           enabled: true
-          provider_type: 'discord'
+          # *not* `discord`: that type hardcodes `prompt=none` in its redirect, so a
+          # first login comes back `consent_required` and the button cannot work until
+          # the app was authorised by hand. the generic oidc type sends the same
+          # endpoints without that parameter, so Discord shows its normal consent
+          # screen. its dummy scopes are replaced below, and `id` is used as the
+          # identifier, which is the Discord user id.
+          provider_type: 'openidconnect'
+          authorization_url: 'https://discord.com/oauth2/authorize'
+          access_token_url: 'https://discord.com/api/oauth2/token'
+          profile_url: 'https://discord.com/api/users/@me'
+          additional_scopes: '*openid email identify'
+          # the oidc client only sends client_id/client_secret in the token request
+          # when this is post_body; the default drops them and the exchange fails
+          authorization_code_auth_method: 'post_body'
           consumer_key: !Env AUTHENTIK_DISCORD_CLIENT_ID
           consumer_secret: !Env AUTHENTIK_DISCORD_CLIENT_SECRET
           user_matching_mode: 'identifier'
