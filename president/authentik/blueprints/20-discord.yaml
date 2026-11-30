@@ -48,7 +48,7 @@ entries:
     # Discord user id (Developer Mode -> right-click the account -> Copy User ID),
     # not the handle.
     # -------------------------------------------------------------------------
-    - model: authentik_sources_oauth.usersourceconnection
+    - model: authentik_sources_oauth.useroauthsourceconnection
       identifiers:
           user: !Find [authentik_core.user, [username, jay]]
           source: !Find [authentik_core.source, [slug, discord]]
