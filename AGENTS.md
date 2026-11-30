@@ -438,7 +438,10 @@ docker compose up -d --remove-orphans
 ```
 
 `--remove-orphans` matters when a service is deleted from a compose file: otherwise its
-container keeps running and still holds its ports.
+container keeps running and still holds its ports. `--build` matters when a service's own
+source changed: `up -d` reuses the image, so the container keeps running the old code and any
+default baked into it (a renamed `LIBRARY_URL` default left the gateway talking to a host that
+no longer existed), while `config -q` and the recreate both look successful.
 
 ## Verifying
 
