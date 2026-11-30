@@ -26,6 +26,9 @@ services:
             # remux drops anything outside its own allow-list as well; this is
             # what the addon offers directly to any other client
             SUBTITLE_LANGS: ${REMUX_SUBTITLE_LANGS:-en,es}
+            # the addon proxies this personal URL for remux, because Cloudflare
+            # answers remux's own client with 403
+            PENGUPLAY_URL: ${PENGUPLAY_URL:-}
             # Seerr pages its discover endpoints 20 at a time; this caps how deep
             # the initial catalogue import walks (250 pages = 5,000 titles)
             CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}
