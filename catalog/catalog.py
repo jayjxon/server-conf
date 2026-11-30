@@ -52,6 +52,12 @@ PENGUPLAY_PROXY_BASE = (
     os.environ.get("PENGUPLAY_PROXY_BASE")
     or "http://pressplayz-catalog:8791/penguplay"
 ).rstrip("/")
+# media and playlist URIs are origin-relative (pengu.uk/play/...), unlike the
+# addon endpoints, which sit under the personal auth path
+PENGUPLAY_MEDIA_BASE = (
+    os.environ.get("PENGUPLAY_MEDIA_BASE")
+    or PENGUPLAY_PROXY_BASE.replace("/penguplay", "/penguplay-media")
+).rstrip("/")
 PENGUPLAY_ORIGIN_RE = re.compile(r"https?://pengu\.uk/([^\s\"']+)")
 
 # Only these languages are offered at all. Three-letter codes are what the
@@ -321,10 +327,17 @@ def videos(detail) -> list:
 
 
 class Addon:
-    def __init__(self, seerr: Seerr, play_base: str, penguplay_base: str = ""):
+    def __init__(
+        self,
+        seerr: Seerr,
+        play_base: str,
+        penguplay_base: str = "",
+        penguplay_origin: str = "",
+    ):
         self.seerr = seerr
         self.play_base = play_base.rstrip("/")
         self.penguplay_base = penguplay_base.rstrip("/")
+        self.penguplay_origin = penguplay_origin.rstrip("/")
         self.max_pages = int(os.environ.get("CATALOG_MAX_PAGES", DEFAULT_MAX_PAGES))
         self.subtitle_cache = Cache(1800)
         self.snapshots = {
@@ -639,7 +652,7 @@ class Handler(BaseHTTPRequestHandler):
         if chunked:
             self.wfile.write(b"0\r\n\r\n")
 
-    def _proxy(self, path: str, raw_query: str, head_only: bool) -> None:
+    def _proxy(self, path: str, raw_query: str, head_only: bool, media: bool = False) -> None:
         """Pass /penguplay/* through to the personal addon URL.
 
         Cloudflare refuses Remux's own client and gives ffmpeg's playlist fetch
@@ -647,7 +660,8 @@ class Handler(BaseHTTPRequestHandler):
         URIs are rewritten back to this proxy; otherwise ffprobe would follow them
         to pengu.uk directly and fail again.
         """
-        base = self.server.addon.penguplay_base
+        addon = self.server.addon
+        base = addon.penguplay_origin if media else addon.penguplay_base
         if not base:
             self._send(404, {"error": "penguplay not configured"}, head_only)
             return
@@ -680,7 +694,7 @@ class Handler(BaseHTTPRequestHandler):
             if "mpegurl" in content_type or path.endswith(".m3u8"):
                 text = response.read().decode("utf-8", "replace")
                 body = PENGUPLAY_ORIGIN_RE.sub(
-                    lambda match: f"{PENGUPLAY_PROXY_BASE}/{match.group(1)}", text
+                    lambda match: f"{PENGUPLAY_MEDIA_BASE}/{match.group(1)}", text
                 ).encode("utf-8")
                 self._send_raw(
                     response.status, "application/vnd.apple.mpegurl", body, head_only
@@ -691,7 +705,7 @@ class Handler(BaseHTTPRequestHandler):
                 for stream in payload.get("streams") or []:
                     if stream.get("url"):
                         stream["url"] = PENGUPLAY_ORIGIN_RE.sub(
-                            lambda match: f"{PENGUPLAY_PROXY_BASE}/{match.group(1)}",
+                            lambda match: f"{PENGUPLAY_MEDIA_BASE}/{match.group(1)}",
                             stream["url"],
                         )
                 self._send_raw(
@@ -720,6 +734,14 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlsplit(self.path)
         if parsed.path == "/penguplay" or parsed.path.startswith("/penguplay/"):
             self._proxy(parsed.path[len("/penguplay"):], parsed.query, head_only)
+            return
+        if parsed.path.startswith("/penguplay-media/"):
+            self._proxy(
+                parsed.path[len("/penguplay-media"):],
+                parsed.query,
+                head_only,
+                media=True,
+            )
             return
         query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
         started = time.time()
@@ -765,7 +787,16 @@ def main() -> int:
     penguplay = (os.environ.get("PENGUPLAY_URL") or "").strip().rstrip("/")
     if penguplay.endswith("/manifest.json"):
         penguplay = penguplay[: -len("/manifest.json")]
-    addon = Addon(Seerr(base, key), play_base, penguplay_base=penguplay)
+    penguplay_origin = ""
+    if penguplay:
+        parts = urlsplit(penguplay)
+        penguplay_origin = f"{parts.scheme}://{parts.netloc}"
+    addon = Addon(
+        Seerr(base, key),
+        play_base,
+        penguplay_base=penguplay,
+        penguplay_origin=penguplay_origin,
+    )
     addon.start_snapshots()
     server = AddonServer(("0.0.0.0", port), addon)
     print(f"pressplayz catalog addon on :{port}", flush=True)
