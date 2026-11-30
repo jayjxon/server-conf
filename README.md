@@ -12,7 +12,6 @@ On the VPS, I have the following services running:
 -   [x] Traefik
 -   [x] Authelia
 -   [x] Homepage
--   [x] Jellyfin
 -   [x] Dispatcharr
 -   [x] Bazarr
 -   [x] Pingvin Share
@@ -32,7 +31,7 @@ On the local machine, I have the following services running:
 
 ## Repository layout
 
--   `president/` — the public VPS stack (traefik, authelia, homepage, jellyfin, dispatcharr, bazarr, pingvin, static, crowdsec)
+-   `president/` — the public VPS stack (traefik, authelia, homepage, remux, dispatcharr, bazarr, pingvin, static, crowdsec)
 -   `media/` — the home server stack (traefik + tailscale nodes, *arrs, qbittorrent/gluetun, aria2, cross-seed)
 -   `common/` — socket proxy and traefik definitions shared by both stacks
 -   everything outside `president/` and `media/` at the top level is docs or devenv plumbing
@@ -56,12 +55,12 @@ Everything in this section has to be done once, in order, before the first
     `NET_ADMIN` as well.
 -   A Cloudflare API token with `Zone -> DNS -> Edit` and `Zone -> Zone -> Read` on the zone.
 -   DNS records (A/AAAA to the VPS): `DOMAINNAME` (apex), `auth.DOMAINNAME`,
-    `traefik.DOMAINNAME`, `jellyfin.DOMAINNAME`, `bazarr.DOMAINNAME`, `pingvin.DOMAINNAME`,
+    `traefik.DOMAINNAME`, `watch.DOMAINNAME`, `bazarr.DOMAINNAME`, `pingvin.DOMAINNAME`,
     `dispatcharr.DOMAINNAME`.
     For media: `DOMAINNAME` (`media.domain.tld`) and `INTERNAL_DOMAINNAME`
     (`media.internal.domain.tld`) must resolve to the external / internal tailnet addresses.
--   The VPS needs no GPU: jellyfin runs there without hardware transcoding and reads its
-    library from `${APP_ROOT}/jellyfin/media`.
+-   The VPS needs no GPU: remux only probes and relays streams, and the request tree lives
+    in `${APP_ROOT}/media`.
 
 ### 1. Create the env files
 
@@ -139,7 +138,7 @@ president:
 
 ```bash
 cd president && . ./.env
-mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authelia/config,crowdsec/{config,data,logs},homepage/logs,jellyfin/{config,cache,media},dispatcharr/{data,vods},bazarr/config,pingvin/{data,images,uploads/uploads},tailscale/{data,cache}}
+mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authelia/config,crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},bazarr/config,pingvin/{data,images,uploads/uploads},tailscale/{data,cache}}
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
@@ -234,8 +233,8 @@ file exists, pingvin's admin UI is read-only for those keys — change the value
     rules require the `admins` group, so any other authelia user is refused with 403. That
     group is the `groups:` list on the user in `president/authelia/compose.yaml`.
 
-    `jellyfin.`, `pingvin.`, `static` (`.well-known`) and the `auth.` portal itself are public;
-    jellyfin enforces its own auth and pingvin signs in through authelia's OIDC provider.
+    `watch.`, `pingvin.`, `static` (`.well-known`) and the `auth.` portal itself are public;
+    remux enforces its own auth and pingvin signs in through authelia's OIDC provider.
 
     Three things inside dispatcharr are `bypass`, because a player fetches them itself and
     cannot complete a login redirect: `/proxy/vod/…`, the XC endpoints (`player_api.php` and
@@ -301,55 +300,10 @@ change the two together and recreate the container. The header is only believed 
 request comes from `DISPATCHARR_TRUSTED_PROXIES` (traefik's single fixed address, pinned in the
 compose file), and traefik overwrites it on the way in, so a client cannot set it for itself.
 
-#### Showing VOD in jellyfin
-
-Jellyfin's Live TV tuner (HDHR/M3U) only carries dispatcharr's channels — it cannot read the XC
-API, so VOD reaches jellyfin as a **STRM library**. The `VOD to Media Library` plugin
-(`vod2mlib`, shipped in dispatcharr's plugin catalogue) writes one small `.strm` file per
-movie/episode and jellyfin scans that folder as ordinary Movies and Shows libraries.
-
-Both containers mount the same host directory: `${APP_ROOT}/dispatcharr/vods` is `/VODS` in
-dispatcharr (read-write, the plugin writes there) and `/data/vods` in jellyfin (read-only, so a
-scan can never touch the plugin's output). Those mounts are already in the compose files, so
-recreate the two containers once and make the folder readable:
-
-```bash
-cd president
-docker compose up -d dispatcharr jellyfin
-chmod -R a+r "$APP_ROOT/dispatcharr/vods"
-```
-
-Then:
-
-1.  Dispatcharr → Plugins → Find Plugins → **VOD to Media Library** → Install → Enable.
-2.  Settings: Movies root `/VODS/Movies`, Series root `/VODS/Series`, and **Dispatcharr URL
-    `https://dispatcharr.DOMAINNAME`**. That URL is baked into every `.strm` and the player
-    fetches it itself — direct play is a redirect to it, so it has to resolve for the client,
-    not just for jellyfin. `http://dispatcharr:9191` only resolves inside the docker network,
-    which is why players outside it (the Roku app, a phone) played nothing while the server
-    could probe the same file fine. The plugin refuses `localhost` for the same reason.
-3.  `[LIBRARY] Catalogue snapshot`, then `[GENERATE] Movies` with the batch size at 10 for a
-    first look. Files already generated are skipped on later runs.
-4.  Jellyfin → Dashboard → Libraries → add **Movies** at `/data/vods/Movies` and **Shows** at
-    `/data/vods/Series`. Untick the metadata downloaders and image fetchers on both *before*
-    the first scan: the plugin's NFOs already carry the metadata and a large catalogue
-    otherwise pulls tens of GB of artwork.
-
-Two limits worth knowing before turning it loose on the whole catalogue:
-
--   series import but do not play: `/proxy/vod/episode/...` reaches the provider's series node,
-    which answers `400` for every `.mkv`, while movies stream normally. That is upstream of
-    the gateway, not a docker or authelia problem.
--   dispatcharr regenerates VOD UUIDs on every M3U refresh, which orphans the URLs inside
-    already-generated `.strm` files. Keep the plugin's `?stream_id=` pinning on, run
-    `[GENERATE] Full rescan` after a provider refresh, and give the auto-rescan cron a nightly
-    slot.
-
 #### Subtitles for the VOD library (bazarr)
 
-`bazarr` mounts the same VOD tree as jellyfin — read-write, and at the same `/data/vods` path —
-because the subtitle it extracts has to land as a sidecar `.srt` beside the `.strm`, which is the
-only place jellyfin looks for an external subtitle on a `.strm` item.
+`bazarr` mounts the same request tree — read-write — because the subtitle it extracts has to
+land as a sidecar `.srt` beside the `.strm`.
 
 The plugin creates that tree as root, and `chmod -R a+r` above only makes it readable. Hand it to
 `PUID` once so bazarr can write into it (dispatcharr runs as root, so it keeps writing there).
@@ -383,11 +337,6 @@ Two limits, before expecting a library:
 
 Only text tracks can be recovered: `subrip`, `ass`, `webvtt` and `mov_text`. PGS and VobSub are
 bitmaps and stay unreadable without OCR.
-
-For the items with no embedded track, `president/jellyfin/subs/` holds a one-off backfill that
-drives **Subf2m** (free, no account, no quota) through jellyfin's own subtitle downloader, and
-resolves the IMDb ids it requires first — see the README in that folder for the run order, the
-measured rates and the known gaps.
 
 ### 6. Register the CrowdSec bouncer
 
@@ -458,7 +407,6 @@ The *arrs and qbittorrent only publish inside the tailnet: `sonarr.`, `radarr.`,
 ```bash
 curl -sI https://traefik.DOMAINNAME | head -1     # 302 to auth.DOMAINNAME
 curl -sI https://DOMAINNAME | head -1             # 302 to auth.DOMAINNAME
-curl -sI https://jellyfin.DOMAINNAME | head -1    # 200/302 straight from jellyfin
 curl -sI https://pingvin.DOMAINNAME | head -1     # 200 straight from pingvin
 curl -s  https://auth.DOMAINNAME/api/health       # {"status":"OK"}
 curl -sI https://dispatcharr.DOMAINNAME | head -1 # 302 to auth.DOMAINNAME
@@ -474,12 +422,12 @@ does not match `DOMAINNAME`.
 Nothing in `president/` talks to the media host at runtime: no `depends_on` points at a
 remote service, traefik only reads the local docker socket proxy, and every bind mount lives
 under `APP_ROOT` on the VPS. Powering the media machine off costs you the *arrs, not the VPS
-— jellyfin, dispatcharr, pingvin, homepage, authelia and the dashboard keep serving.
+— remux, dispatcharr, pingvin, homepage, authelia and the dashboard keep serving.
 
 Two rules keep it that way when adding services:
 
 -   keep bind mounts on the VPS's own disk; never mount an NFS/SMB share from the media host
-    into a president container (`${APP_ROOT}/jellyfin/media` must stay local), because a dead
+    into a president container (`${APP_ROOT}/media` must stay local), because a dead
     mount blocks container start;
 -   never add `depends_on` to a container on the other machine, and never route a public
     hostname through the media stack's traefik — put the new container on the `traefik`
@@ -494,7 +442,7 @@ Two rules keep it that way when adding services:
 | `AUTHELIA_ADMIN_PASSWORD_HASH` in `.env` | becomes `/config/users_database.yml` through a compose config, see step 3 | `docker compose up -d --force-recreate authelia` |
 | `president/crowdsec/config/` | mounted as-is (acquis + whitelist) | `docker compose restart crowdsec` |
 | `${APP_ROOT}/dispatcharr/data` | plain bind mount at `/data` | `docker compose restart dispatcharr` |
-| `${APP_ROOT}/dispatcharr/vods` | VOD `.strm` tree, `/VODS` in dispatcharr, `/data/vods:ro` in jellyfin, `/data/vods` (writable) in bazarr | `docker compose up -d dispatcharr jellyfin bazarr` |
+| `${APP_ROOT}/dispatcharr/vods` | VOD `.strm` tree, `/VODS` in dispatcharr, `/data/vods` (writable) in bazarr | `docker compose up -d dispatcharr bazarr` |
 | `${APP_ROOT}/bazarr/config` | plain bind mount at `/config`, holds `config.yaml` and bazarr's database | `docker compose restart bazarr` |
 | `president/static/web/` | bind-mounted read-only, `{{env "DOMAINNAME"}}` expanded by caddy's `templates` directive | `docker compose restart static` |
 | `president/pingvin/compose.yaml` (configs) | rendered to `/opt/app/config.yaml`, oidc included | `docker compose up -d --force-recreate pingvin-share` |

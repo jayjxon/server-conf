@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-anime_library.py - the API-only anime library service for Jellyfin.
+anime_library.py - the API-only anime library service.
 
 It reads a /data/* catalogue through catalog.py, caches the JSON on disk, and
-writes Jellyfin-ready `.strm` files into a media mount.  The URLs inside those
+writes `.strm` files into a media mount.  The URLs inside those
 files point back at this server, which resolves the player page and proxies the
 HLS manifest and segments with the Referer/User-Agent the CDN expects.
 
     python3 anime_library.py \
         --catalog-base http://127.0.0.1:8780 \
-        --media-dir /srv/jellyfin/media \
+        --media-dir /srv/media \
         --public-url https://anime.example.com \
         --data-dir /srv/anime-library
 
@@ -20,11 +20,10 @@ Layout written under the media directory:
     anime/dub/...   (same shape)
 
 Subtitles are written as sidecars next to each `.strm`
-(`<name>.<language>.vtt`), so Jellyfin picks them up without remuxing.
+(`<name>.<language>.vtt`), so a player picks them up without remuxing.
 
-Sub and dub are separate trees because Jellyfin cannot treat two independent
-HLS sources as two versions of one episode.  Add each tree as its own Jellyfin
-library.
+Sub and dub are separate trees because a library cannot treat two independent
+HLS sources as two versions of one episode.  Add each tree as its own library.
 
 Only the Python standard library is used.  catalog.py must sit next to this
 file, or be importable on PYTHONPATH.
@@ -91,7 +90,7 @@ _LANGUAGE_CODES = {
 
 
 def subtitle_code(track: dict) -> str:
-    """ISO 639 code Jellyfin understands, derived from the track label."""
+    """ISO 639 code players understand, derived from the track label."""
     raw = str(track.get("language") or track.get("label") or "").strip().lower()
     if raw in _LANGUAGE_CODES:
         return _LANGUAGE_CODES[raw]
@@ -660,7 +659,7 @@ class App:
         return detail
 
     def _subtitles_for(self, episode, lang: str) -> list:
-        """Download caption tracks so Jellyfin can use them as sidecars."""
+        """Download caption tracks so players can use them as sidecars."""
         try:
             server = episode.server(lang=lang)
             tracks = server.subtitles()
@@ -1083,7 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Range"):
             headers["Range"] = self.headers["Range"]
 
-        # Always use GET upstream: many CDNs answer 501 to HEAD, but Jellyfin
+        # Always use GET upstream: many CDNs answer 501 to HEAD, but a player
         # still needs the real Content-Length for a HEAD probe.
         try:
             response = urlopen(Request(url, headers=headers, method="GET"),
@@ -1180,17 +1179,16 @@ def _env(*names, default=None):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Curate an anime catalogue into a Jellyfin media mount.")
+        description="Curate an anime catalogue into a media mount.")
     parser.add_argument("--catalog-base",
                         default=_env("ANIME_CATALOG_BASE", "CATALOG_BASE"),
                         help="catalogue API origin (env ANIME_CATALOG_BASE)")
     parser.add_argument("--media-dir",
-                        default=_env("ANIME_MEDIA_DIR", "JELLYFIN_MEDIA_DIR",
-                                     default="./anime-library-media"),
-                        help="Jellyfin media mount root (env ANIME_MEDIA_DIR)")
+                        default=_env("ANIME_MEDIA_DIR", default="./anime-library-media"),
+                        help="media mount root (env ANIME_MEDIA_DIR)")
     parser.add_argument("--public-url",
                         default=_env("ANIME_PUBLIC_URL"),
-                        help="URL Jellyfin/players use for this server "
+                        help="URL players use for this server "
                              "(env ANIME_PUBLIC_URL)")
     parser.add_argument("--data-dir",
                         default=_env("ANIME_DATA_DIR",
@@ -1231,7 +1229,7 @@ def main(argv=None) -> int:
     print(f"  media:     {app.library.media_root}")
     print(f"  public:    {app.public_url}")
     if "127.0.0.1" in app.public_url or "localhost" in app.public_url:
-        print("  warning: Jellyfin cannot reach a loopback public_url; set "
+        print("  warning: players cannot reach a loopback public_url; set "
               "ANIME_PUBLIC_URL to a reachable host.", file=sys.stderr)
     try:
         server.serve_forever()

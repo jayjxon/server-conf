@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""PressPlayZ library adapter for Jellyfin.
+"""Library writer and stream gateway for the request catalogue.
 
-PressPlayZ (https://pressplayz.top/) is a catalogue front-end: its watch pages
+The catalogue front-end (https://pressplayz.top/) lists titles: its watch pages
 carry the TMDB id and embed a VidNest player. The playable HLS streams therefore
 come from VidNest's public stream API, which this service queries directly by
-TMDB id. It writes Jellyfin-ready `.strm` files pointing at the stable gateway
+TMDB id. It writes `.strm` files pointing at the stable gateway
 (`/play/...`) and proxies the resolved manifest's segments with the upstream
 headers.
 
 CNO (beta.cno.to) is asked first, because it usually resolves directly from a
 TMDB id without going through the VidNest API. VidNest remains the fallback:
 its upstreams (Nova/Comet/Zenith/Raven) are walked in order, taking the first
-HLS answer. Direct MP4 and DASH answers are skipped: Jellyfin's `.strm`
+HLS answer. Direct MP4 and DASH answers are skipped: the `.strm`
 playback here is HLS-only.
 
 Wire contract:
@@ -138,16 +138,6 @@ DEFAULT_SOURCE_TTL = 6 * 3600
 DEFAULT_PREFETCH_MB = 192
 DEFAULT_PREFETCH_AHEAD = 6
 DEFAULT_PREFETCH_WORKERS = 4
-# a session whose position advances slower than this fraction of wall clock is
-# not being fed fast enough. only Transcode/DirectStream sessions are scored:
-# a DirectPlay client that stops rendering without pausing looks identical to
-# starvation, and it has its own ABR to fall back on
-DEFAULT_SLOW_RATIO = 0.85
-DEFAULT_SLOW_CONFIRM = 3
-DEFAULT_SLOW_INTERVAL = 2.0
-DEFAULT_SLOW_IDLE = 20.0
-SLOW_METHODS = ("Transcode", "DirectStream")
-SLOW_EVENTS_KEPT = 20
 # 0 offers every rendition the upstream lists, so the player can pick and
 # switch quality itself. Some 1080p variants cannot sustain realtime (measured
 # ~0.5x on the Blues Brothers source), depending on how much headroom the box
@@ -164,7 +154,7 @@ _BANDWIDTH_RE = re.compile(r"\bBANDWIDTH=(\d+)\b", re.I)
 
 
 class PressError(RuntimeError):
-    """PressPlayZ/VidNest answered, but not with something this adapter can use."""
+    """VidNest answered, but not with something this adapter can use."""
 
 
 class NoSource(PressError):
@@ -255,7 +245,7 @@ def _looks_like_media(head: bytes) -> bool:
 
 
 class Source:
-    """The VidNest stream lookup used by PressPlayZ's watch pages."""
+    """The VidNest stream lookup used by the catalogue's watch pages."""
 
     def __init__(
         self,
@@ -1009,186 +999,8 @@ class Prefetch:
                 self.bytes -= len(dropped)
 
 
-class SlowLinkMonitor:
-    """Notice a player that cannot keep up, without costing anything when idle.
-
-    A remux client is fed one fixed rendition, so when its link sags it stalls
-    instead of switching down; Jellyfin's own session list is the only place
-    that shows it (`PositionTicks` advancing slower than wall clock). Polling
-    for that unconditionally would be a wasted request every couple of seconds
-    forever, so the poller is driven by the gateway's own traffic instead: every
-    `/play/` and `/p/` request pokes `note_activity`, and when no such request
-    has arrived for `idle` seconds the thread parks on an Event — no wakeups, no
-    HTTP, no measurable CPU.
-    """
-
-    def __init__(self, probe=None, interval: float = DEFAULT_SLOW_INTERVAL,
-                 ratio: float = DEFAULT_SLOW_RATIO,
-                 confirm: int = DEFAULT_SLOW_CONFIRM,
-                 idle: float = DEFAULT_SLOW_IDLE, log=None):
-        self.probe = probe
-        self.interval = max(0.5, float(interval))
-        self.ratio = float(ratio)
-        self.confirm = max(1, int(confirm))
-        self.idle = max(self.interval, float(idle))
-        self.log = log or (lambda _message: None)
-        self.wake = threading.Event()
-        self.lock = threading.Lock()
-        self.thread = None
-        self.last_activity = 0.0
-        self.sessions = {}
-        self.events = []
-        self.polls = 0
-        self.errors = 0
-
-    @property
-    def enabled(self) -> bool:
-        return self.probe is not None
-
-    def note_activity(self) -> None:
-        """Called on every playback request; starts the poller only if needed."""
-        if not self.enabled:
-            return
-        self.last_activity = time.time()
-        if self.thread is None or not self.thread.is_alive():
-            with self.lock:
-                if self.thread is None or not self.thread.is_alive():
-                    self.thread = threading.Thread(
-                        target=self._loop, name="slow-link", daemon=True
-                    )
-                    self.thread.start()
-        self.wake.set()
-
-    def _loop(self) -> None:
-        while True:
-            # idle: block here, so an unwatched library costs no wakeups at all
-            self.wake.wait()
-            self.wake.clear()
-            while time.time() - self.last_activity <= self.idle:
-                self.poll()
-                time.sleep(self.interval)
-
-    def poll(self, now: float = None):
-        now = time.time() if now is None else now
-        try:
-            payload = self.probe() or []
-            self.polls += 1
-        except Exception as exc:
-            self.errors += 1
-            self.log(f"slow-link probe failed: {type(exc).__name__}: {exc}")
-            return []
-        produced = []
-        for entry in payload:
-            item = entry.get("NowPlayingItem") or {}
-            state = entry.get("PlayState") or {}
-            if not item or state.get("PlayMethod") not in SLOW_METHODS:
-                continue
-            position = state.get("PositionTicks")
-            if position is None:
-                continue
-            position = position / 10_000_000.0
-            key = entry.get("Id") or entry.get("DeviceId") or "?"
-            with self.lock:
-                session = self.sessions.get(key) or Session(key, item.get("Name"))
-                self.sessions[key] = session
-                session.item = item.get("Name") or session.item
-                if state.get("IsPaused") or not session.last_time:
-                    self._rebase(session, now, position)
-                    continue
-                elapsed = now - session.last_time
-                moved = position - session.last_pos
-                if elapsed <= 0 or moved < 0 or moved > elapsed * 1.5:
-                    # a seek or a catch-up jump is not a throughput sample
-                    self._rebase(session, now, position)
-                    continue
-                sample = moved / elapsed
-                session.ema = (
-                    sample if session.samples < 2
-                    else 0.6 * session.ema + 0.4 * sample
-                )
-                session.samples += 1
-                session.last_time = now
-                session.last_pos = position
-                if session.ema < self.ratio:
-                    session.slow_streak += 1
-                    session.ok_streak = 0
-                else:
-                    session.ok_streak += 1
-                    session.slow_streak = 0
-                event = None
-                if not session.flagged and session.slow_streak >= self.confirm:
-                    session.flagged = True
-                    event = "slow"
-                elif session.flagged and session.ok_streak >= 2:
-                    session.flagged = False
-                    event = "recovered"
-                if event:
-                    record = {
-                        "event": event,
-                        "at": round(now, 1),
-                        "item": session.item,
-                        "session": key,
-                        "ratio": round(session.ema, 3),
-                        "position": round(position, 1),
-                        "method": state.get("PlayMethod"),
-                    }
-                    self.events.append(record)
-                    del self.events[:-SLOW_EVENTS_KEPT]
-                    produced.append(record)
-                    self.log(
-                        f"slow link {event}: {session.item} "
-                        f"({record['method']}, ratio {record['ratio']}, "
-                        f"position {int(position)}s)"
-                    )
-        return produced
-
-    def state(self) -> dict:
-        now = time.time()
-        with self.lock:
-            return {
-                "enabled": self.enabled,
-                "polling": bool(
-                    self.enabled and self.last_activity
-                    and now - self.last_activity <= self.idle
-                ),
-                "polls": self.polls,
-                "errors": self.errors,
-                "sessions": [
-                    {
-                        "item": session.item,
-                        "ratio": round(session.ema, 3),
-                        "slow": session.flagged,
-                        "samples": session.samples,
-                    }
-                    for session in self.sessions.values()
-                ],
-                "events": list(self.events[-5:]),
-            }
-
-    @staticmethod
-    def _rebase(session, now: float, position: float) -> None:
-        session.last_time = now
-        session.last_pos = position
-        session.slow_streak = 0
-
-
-class Session:
-    """Per-session rolling view of position against wall clock."""
-
-    def __init__(self, key: str, item: str = ""):
-        self.key = key
-        self.item = item
-        self.last_time = 0.0
-        self.last_pos = 0.0
-        self.ema = 1.0
-        self.slow_streak = 0
-        self.ok_streak = 0
-        self.flagged = False
-        self.samples = 0
-
-
 class LibraryWriter:
-    """Writes PressPlayZ entries into the existing Jellyfin request tree."""
+    """Writes catalogue entries into the existing request tree."""
 
     def __init__(self, media_root: Path, public_url: str, state_path: Path,
                  strm_url: str | None = None):
@@ -1400,7 +1212,7 @@ class LibraryWriter:
                 raise
             selection = {
                 "id": f"{key}:{int(time.time())}",
-                "kind": "pressplayz",
+                "kind": "library",
                 "media_type": media_type,
                 "tmdb_id": tmdb_id,
                 "title": title,
@@ -1431,18 +1243,6 @@ class App:
                 os.environ.get("PRESS_PREFETCH_WORKERS"), DEFAULT_PREFETCH_WORKERS
             ),
         )
-        self.monitor = SlowLinkMonitor(
-            self._sessions_probe(),
-            interval=_float(
-                os.environ.get("PRESS_SLOW_INTERVAL"), DEFAULT_SLOW_INTERVAL
-            ),
-            ratio=_float(os.environ.get("PRESS_SLOW_RATIO"), DEFAULT_SLOW_RATIO),
-            confirm=_int(
-                os.environ.get("PRESS_SLOW_CONFIRM"), DEFAULT_SLOW_CONFIRM
-            ),
-            idle=_float(os.environ.get("PRESS_SLOW_IDLE"), DEFAULT_SLOW_IDLE),
-            log=self.log,
-        )
         self._resolve_lock = threading.Lock()
         self._resolve_cache = {}
         # resolved playlists are reused for a while; misses are cached too so a
@@ -1463,35 +1263,6 @@ class App:
     def _prefetch_segment(self, url: str, referer: str, transport: str) -> bytes:
         return self.source.segment_bytes(url, referer, transport)
 
-    def _sessions_probe(self):
-        """Jellyfin's session list, or None when it is not reachable.
-
-        Without a URL and key there is nothing to poll, so slow-link detection
-        stays off rather than retrying and logging forever.
-        """
-        url = (
-            os.environ.get("PRESS_JELLYFIN_URL")
-            or os.environ.get("JELLYFIN_URL")
-            or ""
-        ).rstrip("/")
-        key = (
-            os.environ.get("PRESS_JELLYFIN_API_KEY")
-            or os.environ.get("JELLYFIN_API_KEY")
-            or ""
-        )
-        if not url or not key:
-            return None
-
-        def probe():
-            request = Request(
-                url + "/Sessions",
-                headers={"Authorization": f'MediaBrowser Token="{key}"'},
-                method="GET",
-            )
-            with urlopen(request, timeout=10) as response:
-                return json.loads(response.read() or b"[]")
-
-        return probe
 
     def log(self, message: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -1693,7 +1464,7 @@ class AppServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-    server_version = "PressPlayZLibrary/1.0"
+    server_version = "Library/1.0"
 
     def log_message(self, fmt, *args):
         if getattr(self.server.app, "verbose", False):
@@ -1758,10 +1529,6 @@ class Handler(BaseHTTPRequestHandler):
         try:
             parsed = urlsplit(self.path)
             path = unquote(parsed.path)
-            # the only thing that switches slow-link polling on: traffic for a
-            # stream. no streams means the monitor never wakes up at all
-            if path.startswith(("/play/", "/p/")):
-                app.monitor.note_activity()
             if self.command in ("GET", "HEAD"):
                 if path == "/api/health":
                     return self._json(200, {"ok": True})
@@ -1780,7 +1547,6 @@ class Handler(BaseHTTPRequestHandler):
                             "max_height": app.source.max_height or "unlimited",
                             "adaptive": True,
                             "prefetch": app.prefetch.stats(),
-                            "slow_links": app.monitor.state(),
                             "public_url": app.writer.public_url,
                             "media_root": str(app.writer.root),
                         },
@@ -2027,11 +1793,11 @@ def _env(*names, default=None):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Resolve PressPlayZ/VidNest HLS into a Jellyfin request library."
+        description="Resolve VidNest HLS into the request library."
     )
     parser.add_argument(
         "--media-dir",
-        default=_env("PRESS_MEDIA_DIR", "JELLYFIN_MEDIA_DIR", default="./press-media"),
+        default=_env("PRESS_MEDIA_DIR", default="./press-media"),
     )
     parser.add_argument(
         "--public-url",
@@ -2104,7 +1870,7 @@ def main(argv=None) -> int:
     app = App(source, writer, data_dir)
     app.verbose = args.verbose
     server = AppServer((args.host, args.port), app)
-    print(f"pressplayz library on http://{public_host}:{args.port}")
+    print(f"library on http://{public_host}:{args.port}")
     print(f"  api:       {source.api_base}")
     print(
         f"  sources:   cno, {', '.join(source.sources)}"
@@ -2116,7 +1882,7 @@ def main(argv=None) -> int:
     print(f"  public:    {public_url}")
     if "127.0.0.1" in public_url or "localhost" in public_url:
         print(
-            "  warning: Jellyfin cannot reach a loopback public_url; set "
+            "  warning: players cannot reach a loopback public_url; set "
             "PRESS_PUBLIC_URL to a reachable host.",
             file=sys.stderr,
         )

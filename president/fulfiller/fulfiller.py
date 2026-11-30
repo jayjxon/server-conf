@@ -4,7 +4,7 @@
 The service polls the stock Seerr API for pending and approved requests.  It
 looks the title up in the anime catalogue by title/type first, then falls back
 to Dispatcharr's VOD database by TMDB id, and writes the corresponding
-``.strm``/``.nfo`` files into a small Jellyfin library.  Nothing from the full
+``.strm``/``.nfo`` files into a small request library.  Nothing from the full
 Dispatcharr VOD tree is needed.
 
 Run inside the Dispatcharr image with ``network_mode: service:dispatcharr`` so
@@ -28,8 +28,6 @@ from xml.sax.saxutils import escape
 
 SEERR_URL = os.environ.get("SEERR_URL", "http://seerr:5055")
 SEERR_API_KEY = os.environ.get("SEERR_API_KEY", "")
-JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://jellyfin:8096")
-JELLYFIN_API_KEY = os.environ.get("JELLYFIN_API_KEY", "")
 DISPATCHARR_PUBLIC_URL = os.environ.get(
     "DISPATCHARR_PUBLIC_URL", "https://dispatcharr.local"
 ).rstrip("/")
@@ -37,8 +35,8 @@ ANIME_LIBRARY_URL = os.environ.get(
     "ANIME_LIBRARY_URL", "http://anime-library:8787"
 ).rstrip("/")
 ANIME_LANG = os.environ.get("ANIME_LANG", "dub").strip().lower()
-PRESS_PLAYZ_LIBRARY_URL = os.environ.get(
-    "PRESS_PLAYZ_LIBRARY_URL", ""
+LIBRARY_URL = os.environ.get(
+    "LIBRARY_URL", ""
 ).rstrip("/")
 LIBRARY_DIR = Path(os.environ.get("LIBRARY_DIR", "/library"))
 STATE_DIR = Path(os.environ.get("STATE_DIR", "/state"))
@@ -50,27 +48,11 @@ RECONCILE_SECONDS = max(300, int(os.environ.get("RECONCILE_SECONDS", "21600")))
 RETRY_SECONDS = max(0, int(os.environ.get("RETRY_SECONDS", "300")))
 RETRY_ATTEMPTS = max(0, int(os.environ.get("RETRY_ATTEMPTS", "2")))
 HTTP_TIMEOUT = float(os.environ.get("HTTP_TIMEOUT", "30"))
-SUBTITLE_LANGUAGE = os.environ.get("SUBTITLE_LANGUAGE", "eng").strip() or "eng"
-# one subtitle search costs several seconds; small batches keep Seerr polling alive
-SUBTITLE_BATCH = max(1, int(os.environ.get("SUBTITLE_BATCH", "6")))
-SUBTITLE_MAX_ATTEMPTS = max(
-    1, int(os.environ.get("SUBTITLE_MAX_ATTEMPTS", "12"))
-)
-# OpenSubtitles accounts have a download quota; an accepted download that
-# writes no track should pause the title, not consume its retry budget.
-SUBTITLE_RETRY_SECONDS = max(
-    300, int(os.environ.get("SUBTITLE_RETRY_SECONDS", "21600"))
-)
-# bump to make existing "done" entries prove their subtitle tracks again
-SUBTITLE_STATE_VERSION = 5
-
 _BAD_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _YEAR_IN_TITLE = re.compile(
     r"(?:\(\s*|\[\s*)(?:19|20)\d{2}(?:\s*\)|\s*\])"
 )
 _TRAILING_YEAR = re.compile(r"\b(?:19|20)\d{2}\b\s*$")
-
-_refresh_warning = False
 
 
 def log(message: str) -> None:
@@ -377,8 +359,8 @@ class Anime:
         return True
 
 
-class PressPlayZ:
-    """Client for the local PressPlayZ HLS selector/proxy."""
+class LibraryClient:
+    """Client for the local HLS selector/proxy."""
 
     def __init__(self, base: str):
         self.base = base.rstrip("/")
@@ -402,13 +384,13 @@ class PressPlayZ:
                 timeout=300,
             )
         except (urllib.error.URLError, OSError) as exc:
-            log(f"pressplayz select failed: {exc}")
+            log(f"library select failed: {exc}")
             return None
         if code == 404:
             return None
         if code != 200 or not isinstance(data, dict):
             detail = data.get("error") if isinstance(data, dict) else ""
-            log(f"pressplayz select returned HTTP {code}: {detail}")
+            log(f"library select returned HTTP {code}: {detail}")
             return None
         selection = data.get("selection")
         return selection if isinstance(selection, dict) else None
@@ -419,10 +401,9 @@ class Fulfiller:
         self.seerr = Seerr(SEERR_URL, SEERR_API_KEY)
         self.vod = VodCatalog()
         self.anime = Anime(ANIME_LIBRARY_URL, ANIME_LANG)
-        self.pressplayz = PressPlayZ(PRESS_PLAYZ_LIBRARY_URL)
+        self.library = LibraryClient(LIBRARY_URL)
         self.state = self._load_state()
         self.state.setdefault("retries", {})
-        self._jellyfin_uid = None
 
     @staticmethod
     def _load_state() -> dict:
@@ -674,21 +655,21 @@ class Fulfiller:
             "files": [],
         }
 
-    def _pressplayz(self, details: dict):
-        selection = self.pressplayz.select(details)
+    def _library(self, details: dict):
+        selection = self.library.select(details)
         if not selection:
             return None
         files = []
         for name in selection.get("files") or []:
             text = str(name)
-            # pressplayz-library writes /data/requests; the fulfiller mounts that
+            # the library service writes /data/requests; the fulfiller mounts that
             # same tree at /library. Keep state paths in the fulfiller namespace.
             marker = "/data/requests/"
             if text.startswith(marker):
                 text = str(LIBRARY_DIR / text[len(marker):])
             files.append(text)
         return {
-            "kind": "pressplayz",
+            "kind": "library",
             "media_type": details["media_type"],
             "tmdb_id": details.get("tmdb_id"),
             "title": details.get("title") or selection.get("title"),
@@ -707,41 +688,6 @@ class Fulfiller:
         available = {_int(episode.season_number, 1) for episode, _ in hit[1]}
         return bool(available - materialized)
 
-    @staticmethod
-    def _jellyfin_headers() -> dict:
-        return {"Authorization": f'MediaBrowser Token="{JELLYFIN_API_KEY}"'}
-
-    def _jellyfin_get(self, path: str):
-        code, data = http_json(
-            "GET",
-            JELLYFIN_URL.rstrip("/") + path,
-            headers=self._jellyfin_headers(),
-            timeout=20,
-        )
-        if code != 200 or not isinstance(data, dict):
-            log(f"jellyfin {path.split('?', 1)[0]} returned HTTP {code}")
-            return None
-        return data
-
-    def _jellyfin_user_id(self):
-        if self._jellyfin_uid:
-            return self._jellyfin_uid
-        if not JELLYFIN_API_KEY:
-            return None
-        code, data = http_json(
-            "GET",
-            JELLYFIN_URL.rstrip("/") + "/Users",
-            headers=self._jellyfin_headers(),
-            timeout=20,
-        )
-        if code != 200 or not isinstance(data, list):
-            log(f"jellyfin /Users returned HTTP {code}")
-            return None
-        for user in data:
-            if not (user.get("Policy") or {}).get("IsDisabled"):
-                self._jellyfin_uid = str(user.get("Id") or "")
-                break
-        return self._jellyfin_uid
 
     @staticmethod
     def _strm_files(item: dict) -> list[str]:
@@ -751,382 +697,6 @@ class Fulfiller:
             if str(path).endswith(".strm")
         ]
 
-    def _with_subtitle_state(self, result, previous: dict):
-        """Every .strm addition needs subtitles, whichever source created it."""
-        if not result:
-            return result
-        if previous.get("seerr_status"):
-            result["seerr_status"] = previous["seerr_status"]
-        if not self._strm_files(result):
-            return result
-        old_status = previous.get("subtitles")
-        files_changed = previous.get("files") != result.get("files")
-        attempts = _int(previous.get("subtitle_attempts"), 0) or 0
-        retry_at = _int(previous.get("subtitle_retry_at"), 0) or 0
-        if old_status == "failed" and not files_changed:
-            result["subtitles"] = "failed"
-            result["subtitle_attempts"] = attempts
-        elif old_status == "done" and not files_changed:
-            result["subtitles"] = "done"
-            result.pop("subtitle_attempts", None)
-        else:
-            result["subtitles"] = "pending"
-            result["subtitle_attempts"] = 0 if files_changed else attempts
-            if retry_at and not files_changed:
-                result["subtitle_retry_at"] = retry_at
-            if files_changed:
-                result.pop("subtitle_cursor", None)
-        return result
-
-    @staticmethod
-    def _has_subtitle(media: dict) -> bool:
-        return any(
-            str(stream.get("Type") or "").lower() == "subtitle"
-            for stream in media.get("MediaStreams") or []
-            if isinstance(stream, dict)
-        )
-
-    @staticmethod
-    def _imdb_id(title, year):
-        title = str(title or "").strip()
-        if not title:
-            return None
-        query = urllib.parse.quote(title)
-        try:
-            code, data = http_json(
-                "GET",
-                "https://v3.sg.media-imdb.com/suggestion/x/" + query + ".json",
-                headers={"User-Agent": "seerr-fulfiller/1.0"},
-            )
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            log(f"IMDb lookup for {title!r} failed: {exc}")
-            return None
-        if code != 200 or not isinstance(data, dict):
-            return None
-        wanted = normalized_title(title)
-        fuzzy = None
-        for entry in data.get("d") or []:
-            if not isinstance(entry, dict):
-                continue
-            imdb = str(entry.get("id") or "")
-            if not imdb.startswith("tt"):
-                continue
-            found_year = _int(entry.get("y"))
-            if year and found_year and abs(found_year - int(year)) > 1:
-                continue
-            candidate = normalized_title(entry.get("l"))
-            if candidate == wanted:
-                return imdb
-            if fuzzy is None and (wanted in candidate or candidate in wanted):
-                fuzzy = imdb
-        return fuzzy
-
-    def _ensure_imdb_ids(self, item: dict, media_items: list[dict]) -> bool:
-        """Subbuzz searches only by IMDb id; add one before the subtitle search."""
-        uid = self._jellyfin_user_id()
-        if not uid:
-            return False
-        targets = set()
-        for media in media_items:
-            target = (
-                media.get("Id")
-                if item.get("media_type") == "movie"
-                else media.get("SeriesId")
-            )
-            if target:
-                targets.add(str(target))
-        if not targets:
-            return False
-        for target in targets:
-            try:
-                code, dto = http_json(
-                    "GET",
-                    JELLYFIN_URL.rstrip("/") + f"/Users/{uid}/Items/{target}",
-                    headers=self._jellyfin_headers(),
-                    timeout=20,
-                )
-            except (urllib.error.URLError, OSError, ValueError) as exc:
-                log(f"jellyfin item {target} read failed: {exc}")
-                return False
-            if code != 200 or not isinstance(dto, dict):
-                log(f"jellyfin item {target} returned HTTP {code}")
-                return False
-            providers = dto.get("ProviderIds")
-            if not isinstance(providers, dict):
-                providers = {}
-            if providers.get("Imdb"):
-                continue
-            imdb = self._imdb_id(item.get("title"), item.get("year"))
-            if not imdb:
-                log(f"no IMDb id found for {item.get('title')!r}")
-                return False
-            providers["Imdb"] = imdb
-            dto["ProviderIds"] = providers
-            try:
-                code, _ = http_json(
-                    "POST",
-                    JELLYFIN_URL.rstrip("/") + f"/Items/{target}",
-                    payload=dto,
-                    headers=self._jellyfin_headers(),
-                    timeout=20,
-                )
-            except (urllib.error.URLError, OSError, ValueError) as exc:
-                log(f"jellyfin item {target} update failed: {exc}")
-                return False
-            if code not in (200, 204):
-                log(f"jellyfin item {target} update returned HTTP {code}")
-                return False
-            log(f"IMDb id {imdb} set for {item.get('title')!r}")
-        return True
-
-    def _subtitle_attempt(self, item: dict, reason: str) -> bool:
-        attempts = (_int(item.get("subtitle_attempts"), 0) or 0) + 1
-        item["subtitle_attempts"] = attempts
-        if attempts >= SUBTITLE_MAX_ATTEMPTS:
-            item["subtitles"] = "failed"
-            log(
-                f"external subtitles: {reason} for {item.get('title')!r}; "
-                f"giving up after {attempts} attempts"
-            )
-        else:
-            item["subtitles"] = "pending"
-            log(
-                f"external subtitles: {reason} for {item.get('title')!r}; "
-                f"retry {attempts}/{SUBTITLE_MAX_ATTEMPTS}"
-            )
-        return False
-
-    def _jellyfin_media_items(self, item: dict) -> list[dict]:
-        """Return the Jellyfin items whose paths are in this state entry."""
-        uid = self._jellyfin_user_id()
-        if not uid:
-            return []
-        title = str(item.get("title") or "").strip()
-        media_type = item.get("media_type")
-        tmdb_id = _int(item.get("tmdb_id"))
-        names = {
-            Path(str(path)).name
-            for path in item.get("files") or []
-            if str(path).endswith(".strm")
-        }
-        if not names or not title:
-            return []
-        fields = "Path,MediaStreams"
-        if media_type == "movie":
-            query = urllib.parse.urlencode(
-                {
-                    "searchTerm": title,
-                    "recursive": "true",
-                    "includeItemTypes": "Movie",
-                    "fields": fields,
-                    "limit": "100",
-                }
-            )
-            data = self._jellyfin_get(f"/Users/{uid}/Items?{query}")
-            return [
-                media
-                for media in (data or {}).get("Items") or []
-                if Path(str(media.get("Path") or "")).name in names
-            ]
-        query = urllib.parse.urlencode(
-            {
-                "searchTerm": title,
-                "recursive": "true",
-                "includeItemTypes": "Series",
-                "fields": "Path",
-                "limit": "50",
-            }
-        )
-        data = self._jellyfin_get(f"/Users/{uid}/Items?{query}")
-        series_rows = (data or {}).get("Items") or []
-        marker = f"[tmdbid-{tmdb_id}]" if tmdb_id else ""
-        result = []
-        for series in series_rows:
-            if marker and marker not in str(series.get("Path") or ""):
-                continue
-            series_id = str(series.get("Id") or "")
-            episode_query = urllib.parse.urlencode(
-                {"userId": uid, "fields": fields}
-            )
-            episodes = self._jellyfin_get(
-                f"/Shows/{series.get('Id')}/Episodes?{episode_query}"
-            )
-            for episode in (episodes or {}).get("Items") or []:
-                if Path(str(episode.get("Path") or "")).name in names:
-                    episode = dict(episode)
-                    episode.setdefault("SeriesId", series_id)
-                    result.append(episode)
-        return result
-
-    def _ensure_external_subtitles(self, item: dict) -> bool:
-        """Download external subtitles for missing .strm files in small batches."""
-        if item.get("subtitles") != "pending":
-            return False
-        if not JELLYFIN_API_KEY:
-            item["subtitles"] = "disabled"
-            if not _refresh_warning:
-                log("JELLYFIN_API_KEY is not set; cannot fetch external subtitles")
-            return False
-        media_items = self._jellyfin_media_items(item)
-        if not media_items:
-            return self._subtitle_attempt(
-                item, "Jellyfin has not listed the item yet"
-            )
-        if not self._ensure_imdb_ids(item, media_items):
-            return self._subtitle_attempt(item, "no usable IMDb id")
-        by_name = {
-            Path(str(media.get("Path") or "")).name: media
-            for media in media_items
-        }
-        expected = self._strm_files(item)
-        missing = []
-        waiting = 0
-        for strm in expected:
-            media = by_name.get(Path(strm).name)
-            if not media:
-                waiting += 1
-            elif not self._has_subtitle(media):
-                missing.append((strm, media))
-        if not missing and not waiting:
-            item["subtitles"] = "done"
-            item.pop("subtitle_attempts", None)
-            item.pop("subtitle_cursor", None)
-            item.pop("subtitle_retry_at", None)
-            return False
-
-        downloaded = 0
-        unavailable = 0
-        failed = 0
-        batch = []
-        if missing:
-            # Rotate through the missing list: a season with no candidates must
-            # not starve the episodes after it.
-            cursor = (_int(item.get("subtitle_cursor"), 0) or 0) % len(missing)
-            batch = (missing[cursor:] + missing[:cursor])[:SUBTITLE_BATCH]
-            item["subtitle_cursor"] = (cursor + len(batch)) % len(missing)
-        for strm, media in batch:
-            item_id = media.get("Id")
-            if not item_id:
-                failed += 1
-                continue
-            search_path = (
-                f"/Items/{item_id}/RemoteSearch/Subtitles/{SUBTITLE_LANGUAGE}"
-            )
-            code, candidates = http_json(
-                "GET",
-                JELLYFIN_URL.rstrip("/") + search_path,
-                headers=self._jellyfin_headers(),
-                timeout=30,
-            )
-            if code != 200 or not isinstance(candidates, list):
-                failed += 1
-                continue
-            candidates = [
-                candidate
-                for candidate in candidates
-                if any(
-                    provider in str(candidate.get("Id") or "").lower()
-                    for provider in ("subf2m", "opensubtitles")
-                )
-            ]
-            # Prefer Subf2m; OpenSubtitles is the fallback for its gaps.
-            candidates.sort(
-                key=lambda candidate: 0
-                if "subf2m" in str(candidate.get("Id") or "").lower()
-                else 1
-            )
-            if not candidates:
-                unavailable += 1
-                continue
-            subtitle_id = urllib.parse.quote(
-                str(candidates[0].get("Id") or ""), safe=""
-            )
-            code, _ = http_json(
-                "POST",
-                JELLYFIN_URL.rstrip("/")
-                + f"/Items/{item_id}/RemoteSearch/Subtitles/{subtitle_id}",
-                headers=self._jellyfin_headers(),
-                timeout=30,
-            )
-            if code not in (200, 204):
-                failed += 1
-                log(
-                    f"external subtitle download for {Path(strm).name!r} "
-                    f"returned HTTP {code}"
-                )
-                continue
-            # A 204 only means Jellyfin accepted the request. Verify the
-            # track or sidecar before counting it, so a no-write provider is
-            # retried instead of marking the whole title done.
-            uid = self._jellyfin_user_id()
-            detail = (
-                self._jellyfin_get(f"/Users/{uid}/Items/{item_id}")
-                if uid
-                else None
-            )
-            registered = bool(
-                detail
-                and any(
-                    self._has_subtitle(source)
-                    for source in detail.get("MediaSources") or []
-                )
-            )
-            sidecar = any(
-                Path(strm).with_suffix(suffix).is_file()
-                for suffix in (".en.srt", ".en.vtt")
-            )
-            if not registered and not sidecar:
-                failed += 1
-                log(
-                    f"external subtitle for {Path(strm).name!r} was accepted "
-                    "but did not register"
-                )
-                continue
-            downloaded += 1
-            log(f"external subtitle saved for {Path(strm).name!r}")
-
-        remaining = (
-            waiting + failed + unavailable + max(0, len(missing) - len(batch))
-        )
-        if remaining <= 0:
-            item["subtitles"] = "done"
-            item.pop("subtitle_attempts", None)
-            item.pop("subtitle_cursor", None)
-            item.pop("subtitle_retry_at", None)
-            log(f"external subtitles complete for {item.get('title')!r}")
-            return downloaded > 0
-        if not downloaded and failed:
-            # OpenSubtitles returns 204 even when its daily download quota is
-            # exhausted, so keep the title pending and do not burn attempts.
-            item["subtitles"] = "pending"
-            item["subtitle_retry_at"] = int(time.time()) + SUBTITLE_RETRY_SECONDS
-            item.pop("subtitle_attempts", None)
-            log(
-                f"external subtitles deferred for {item.get('title')!r}: "
-                f"{failed} download(s) did not register; retrying in "
-                f"{SUBTITLE_RETRY_SECONDS}s"
-            )
-            return False
-        attempts = (
-            0
-            if downloaded
-            else (_int(item.get("subtitle_attempts"), 0) or 0) + 1
-        )
-        item["subtitle_attempts"] = attempts
-        if attempts >= SUBTITLE_MAX_ATTEMPTS:
-            item["subtitles"] = "failed"
-            log(
-                f"external subtitles: giving up on {item.get('title')!r} "
-                f"after {attempts} attempts "
-                f"({downloaded} saved, {remaining} still missing)"
-            )
-        else:
-            item["subtitles"] = "pending"
-            log(
-                f"external subtitles for {item.get('title')!r}: "
-                f"{downloaded} saved, {remaining} still missing"
-            )
-        return downloaded > 0
 
     def _mark_seerr_available(
         self, request: dict, item: dict, requested_seasons: list[int]
@@ -1169,20 +739,6 @@ class Fulfiller:
         item["seerr_status"] = status
         return True
 
-    def _refresh_jellyfin(self) -> None:
-        global _refresh_warning
-        if not JELLYFIN_API_KEY:
-            if not _refresh_warning:
-                log("JELLYFIN_API_KEY is not set; relying on Jellyfin's file watcher")
-                _refresh_warning = True
-            return
-        code, _ = http_json(
-            "POST",
-            JELLYFIN_URL.rstrip("/") + "/Library/Refresh",
-            headers={"Authorization": f'MediaBrowser Token="{JELLYFIN_API_KEY}"'},
-        )
-        if code not in (200, 202, 204):
-            log(f"jellyfin refresh returned HTTP {code}")
 
     def handle(self, request: dict, pending: bool) -> None:
         media = request.get("media") if isinstance(request.get("media"), dict) else {}
@@ -1220,7 +776,7 @@ class Fulfiller:
                 media_type == "movie"
                 or set(requested_seasons).issubset(materialized)
                 or (
-                    previous.get("kind") != "pressplayz"
+                    previous.get("kind") != "library"
                     and not self._has_unmaterialized_season(
                         tmdb_id, requested_seasons, materialized
                     )
@@ -1236,12 +792,11 @@ class Fulfiller:
             )
         result = self._anime(details)
         if not result:
-            result = self._pressplayz(details)
+            result = self._library(details)
         if not result:
             result = self._vprint(media_type, tmdb_id, details)
         if result:
             retries.pop(retry_key, None)
-            result = self._with_subtitle_state(result, previous)
         if not result:
             if pending:
                 attempts = _int(retry.get("attempts"), 0)
@@ -1268,13 +823,8 @@ class Fulfiller:
             return
         if previous.get("files"):
             self._prune(previous["files"], result.get("files") or [])
-        previous_files = previous.get("files") or []
         self.state["items"][key] = result
         self._save_state()
-        if result != previous or not all(
-            Path(item).is_file() for item in previous_files
-        ):
-            self._refresh_jellyfin()
         if pending and not self.seerr.approve(request_id):
             return
         if self._mark_seerr_available(request, result, requested_seasons):
@@ -1284,41 +834,7 @@ class Fulfiller:
             f"{result.get('title')!r} ({result.get('kind')})"
         )
 
-    def ensure_pending_subtitles(self) -> None:
-        """Backfill subtitles even when Seerr no longer lists the request."""
-        if self.state.get("subtitles_version") != SUBTITLE_STATE_VERSION:
-            # OpenSubtitles can now resolve titles Subf2m lacks; revalidate
-            # done entries and retry the ones that had already given up.
-            for item in self.state["items"].values():
-                if not self._strm_files(item):
-                    continue
-                item.pop("subtitle_attempts", None)
-                item.pop("subtitle_cursor", None)
-                item.pop("subtitle_retry_at", None)
-                if item.get("subtitles") in ("done", "failed"):
-                    item["subtitles"] = "pending"
-            self.state["subtitles_version"] = SUBTITLE_STATE_VERSION
-            self._save_state()
-        refreshed = False
-        for item in list(self.state["items"].values()):
-            if not self._strm_files(item):
-                continue
-            if item.get("subtitles") not in (None, "pending"):
-                continue
-            if item.get("subtitles") is None:
-                item["subtitles"] = "pending"
-            retry_at = _int(item.get("subtitle_retry_at"), 0) or 0
-            if retry_at > time.time():
-                continue
-            item.pop("subtitle_retry_at", None)
-            downloaded = self._ensure_external_subtitles(item)
-            self._save_state()
-            refreshed = refreshed or downloaded
-        if refreshed:
-            self._refresh_jellyfin()
-
     def reconcile(self) -> None:
-        changed = False
         for key, item in list(self.state["items"].items()):
             if item.get("kind") != "vod":
                 continue
@@ -1332,7 +848,7 @@ class Fulfiller:
             details["_seasons"] = list(item.get("seasons") or [])
             result = self._anime(details)
             if not result:
-                result = self._pressplayz(details)
+                result = self._library(details)
             if result:
                 # The request was fulfilled from VOD before a preferred source
                 # was available; replace those files with the new selection.
@@ -1341,7 +857,6 @@ class Fulfiller:
                 self._prune(
                     item.get("files") or [], result.get("files") or []
                 )
-                changed = True
                 detail = result.get("slug") or result.get("kind")
                 log(
                     f"reconcile: moved {media_type} {tmdb_id} to "
@@ -1352,14 +867,10 @@ class Fulfiller:
             if not result:
                 log(f"reconcile: {media_type} {tmdb_id} is no longer in Dispatcharr")
                 continue
-            result = self._with_subtitle_state(result, item)
             self._prune(item.get("files") or [], result.get("files") or [])
             if result != item:
                 self.state["items"][key] = result
                 self._save_state()
-                changed = True
-        if changed:
-            self._refresh_jellyfin()
 
 
 def setup_django() -> None:
@@ -1392,7 +903,6 @@ def main() -> int:
                 fulfiller.handle(request, pending=True)
             for request in fulfiller.seerr.requests("approved"):
                 fulfiller.handle(request, pending=False)
-            fulfiller.ensure_pending_subtitles()
         except Exception as exc:  # keep the loop alive
             log(f"unhandled error: {type(exc).__name__}: {exc}")
         time.sleep(POLL_SECONDS)

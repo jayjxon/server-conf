@@ -1,6 +1,6 @@
 services:
-    # subtitle manager for the request-only VOD library. jellyfin's own subtitle
-    # support is the opensubtitles plugin, which needs an account and can only fetch
+    # subtitle manager for the request-only VOD library. remux fetches external
+    # tracks from its addons; bazarr's embedded provider needs no account and can
     # what a provider already has; bazarr's embedded subtitles provider instead pulls
     # the text tracks that are already inside each title and writes them out as a
     # sidecar, which costs no download and is always in sync with the release
@@ -20,9 +20,9 @@ services:
         volumes:
             - ${APP_ROOT}/bazarr/config:/config
             # the fulfiller creates one .strm/.nfo per approved title here; this is
-            # deliberately the same tree jellyfin mounts, and writable because the
+            # deliberately the same request tree, and writable because the
             # extracted subtitle lands as a sidecar .srt next to the .strm
-            - ${APP_ROOT}/jellyfin/media/requests:/data/requests
+            - ${APP_ROOT}/media/requests:/data/requests
         expose:
             - 6767
         networks:

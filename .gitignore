@@ -14,3 +14,7 @@ devenv.local.nix
 
 # pre-commit
 .pre-commit-config.yaml
+
+# local run data for the library service
+library/press-data/
+library/press-media/

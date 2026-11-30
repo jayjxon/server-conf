@@ -54,8 +54,8 @@ access_control:
         - domain: 'auth.${DOMAINNAME}'
           policy: 'bypass'
 
-        # the VOD proxy is fetched by media players themselves: every .strm in jellyfin's
-        # library points at https://dispatcharr.${DOMAINNAME}/proxy/vod/..., and a player
+        # the VOD proxy is fetched by media players themselves: every .strm in the
+        # request library points at https://dispatcharr.${DOMAINNAME}/proxy/vod/..., and a player
         # cannot complete an authelia redirect. this one path is therefore exempt, and it
         # has to stay before the rule below or that rule would match it first
         - domain: 'dispatcharr.${DOMAINNAME}'
@@ -91,7 +91,7 @@ access_control:
               - 'group:admins'
 
         # all scraper proxies live under one host. authelia sees the prefixed
-        # path; traefik strips /anime or /pressplayz before forwarding.
+        # path; traefik strips /anime or /library before forwarding.
         # player URLs are NOT exempt here any more: they carry an unguessable
         # PLAY_PATH and are routed by dedicated traefik routers that do not use
         # this middleware, so the selector APIs stay admins-only either way.

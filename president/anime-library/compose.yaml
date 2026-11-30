@@ -12,15 +12,14 @@ services:
         environment:
             TZ: ${TZ:-Etc/UTC}
             ANIME_CATALOG_BASE: ${ANIME_CATALOG_BASE:?set the anime catalogue API origin}
-            # same path and tree jellyfin mounts at /data, so the library paths the
-            # UI prints are exactly the ones to add in jellyfin
+            # the same request tree the library and fulfiller write to
             ANIME_MEDIA_DIR: /data
             # carries PLAY_PATH; traefik strips it (anime-play-rtr) before this
             # service sees the path, so .strm and manifest URLs stay the same
             ANIME_PUBLIC_URL: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}/anime
             ANIME_DATA_DIR: /state
         volumes:
-            - ${APP_ROOT}/jellyfin/media:/data
+            - ${APP_ROOT}/media:/data
             - ${APP_ROOT}/anime-library:/state
         expose:
             - 8787

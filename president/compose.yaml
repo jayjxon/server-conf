@@ -10,12 +10,11 @@ include:
     - ./homepage/compose.yaml
 
     # services
-    - ./jellyfin/compose.yaml
     - ./anime-library/compose.yaml
-    - ./pressplayz-library/compose.yaml
+    - ./library/compose.yaml
     - ./stream-gateway/compose.yaml
     # the on-demand server: a Stremio addon over the Seerr catalogue feeds it
-    - ./pressplayz-catalog/compose.yaml
+    - ./catalog/compose.yaml
     - ./remux/compose.yaml
     - ./dispatcharr/compose.yaml
     - ./seerr/compose.yaml

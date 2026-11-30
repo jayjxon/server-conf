@@ -2,7 +2,7 @@ services:
     # Remux answers the Jellyfin API but resolves every stream when it is played,
     # so it holds no media of its own: /data is its SQLite database, logs and the
     # bundled web client. It is public-facing on its own hostname and its own
-    # login is the gate, like jellyfin and seerr.
+    # login is the gate, like seerr.
     remux:
         image: ghcr.io/lostb1t/remux:latest
         container_name: remux
@@ -28,13 +28,13 @@ services:
             - traefik
         labels:
             traefik.enable: true
-            traefik.http.routers.remux-rtr.rule: Host(`remux.${DOMAINNAME}`)
+            traefik.http.routers.remux-rtr.rule: Host(`watch.${DOMAINNAME}`)
             traefik.http.services.remux-svc.loadbalancer.server.port: 3000
 
             # no authelia middleware: remux has its own accounts, so the login
             # endpoint is throttled per client IP instead. remux lowercases the
             # request path before routing, so both spellings hit this router.
-            traefik.http.routers.remux-login-rtr.rule: Host(`remux.${DOMAINNAME}`) && (PathPrefix(`/Users/AuthenticateByName`) || PathPrefix(`/users/authenticatebyname`))
+            traefik.http.routers.remux-login-rtr.rule: Host(`watch.${DOMAINNAME}`) && (PathPrefix(`/Users/AuthenticateByName`) || PathPrefix(`/users/authenticatebyname`))
             traefik.http.routers.remux-login-rtr.priority: 100
             traefik.http.routers.remux-login-rtr.middlewares: middlewares-login-guard@file
             traefik.http.routers.remux-login-rtr.service: remux-svc
@@ -42,7 +42,7 @@ services:
             homepage.group: media
             homepage.name: Remux
             homepage.icon: mdi-play-network
-            homepage.href: https://remux.${DOMAINNAME}
+            homepage.href: https://watch.${DOMAINNAME}
 
     # The dashboard is the documented way to add addons, but nothing in it can be
     # clicked from a compose file. This speaks the same API: wizard, admin user,
@@ -54,7 +54,7 @@ services:
         restart: "no"
         depends_on:
             - remux
-            - pressplayz-catalog
+            - catalog
         environment:
             TZ: ${TZ:-Etc/UTC}
             REMUX_URL: http://remux:3000
@@ -64,7 +64,7 @@ services:
             # the catalogue addon runs inside the stack, so the manifest is an
             # internal URL; the stream URLs it returns are public and carry
             # PLAY_PATH, which is what a player can actually fetch
-            CATALOG_MANIFEST_URL: http://pressplayz-catalog:8791/manifest.json
+            CATALOG_MANIFEST_URL: http://catalog:8791/manifest.json
             CATALOG_MAX_MOVIES: ${REMUX_CATALOG_MAX_MOVIES:-5000}
             CATALOG_MAX_SERIES: ${REMUX_CATALOG_MAX_SERIES:-2000}
             # the personal addon URL pengu.uk issues after sign-in; empty keeps
