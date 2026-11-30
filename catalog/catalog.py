@@ -23,6 +23,7 @@ Only the Python standard library is used.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -58,7 +59,31 @@ PENGUPLAY_MEDIA_BASE = (
     os.environ.get("PENGUPLAY_MEDIA_BASE")
     or PENGUPLAY_PROXY_BASE.replace("/penguplay", "/penguplay-media")
 ).rstrip("/")
-PENGUPLAY_ORIGIN_RE = re.compile(r"https?://pengu\.uk/([^\s\"']+)")
+PENGUPLAY_PLAYLIST_URI_RE = re.compile(r'URI="([^"]+)"')
+PENGUPLAY_DIRECT_RE = re.compile(
+    r"^https?://pengu\.uk/direct/external/resource/([A-Za-z0-9_\-=]+)"
+)
+
+
+def unwrap_penguplay_direct(url: str) -> str | None:
+    """Decode a /direct/external/resource/<base64> URL to the CDN URL inside.
+
+    Those redirectors answer slowly or not at all for ffmpeg's playlists and
+    segments, while the CDN endpoint they point at serves both directly.
+    """
+    match = PENGUPLAY_DIRECT_RE.match(url)
+    if not match:
+        return None
+    token = match.group(1)
+    token += "=" * (-len(token) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(token))
+    except (ValueError, json.JSONDecodeError):
+        return None
+    inner = payload.get("url")
+    if isinstance(inner, str) and inner.startswith(("http://", "https://")):
+        return inner
+    return None
 
 # Only these languages are offered at all. Three-letter codes are what the
 # provider returns (eng/spa), while the setting is written in the two-letter
@@ -613,6 +638,35 @@ class Handler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(body)
 
+    @staticmethod
+    def _rewrite_uri(uri: str) -> str:
+        """Point a playlist URI at the proxy, or straight at the CDN."""
+        if not uri.startswith(("http://", "https://")):
+            return uri
+        parts = urlsplit(uri)
+        if parts.netloc != "pengu.uk":
+            return uri
+        inner = unwrap_penguplay_direct(uri)
+        if inner:
+            return inner
+        return f"{PENGUPLAY_MEDIA_BASE}/{uri[len('https://pengu.uk/'):]}"
+
+    def _rewrite_playlist(self, text: str) -> str:
+        lines = []
+        for line in text.splitlines():
+            if line.startswith("#"):
+                lines.append(
+                    PENGUPLAY_PLAYLIST_URI_RE.sub(
+                        lambda match: f'URI="{self._rewrite_uri(match.group(1))}"',
+                        line,
+                    )
+                )
+            elif line.strip():
+                lines.append(self._rewrite_uri(line.strip()))
+            else:
+                lines.append(line)
+        return "\n".join(lines) + "\n"
+
     def _relay(self, response, head_only: bool) -> None:
         """Copy an upstream body through without buffering it.
 
@@ -697,9 +751,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             if "mpegurl" in content_type or path.endswith(".m3u8"):
                 text = response.read().decode("utf-8", "replace")
-                body = PENGUPLAY_ORIGIN_RE.sub(
-                    lambda match: f"{PENGUPLAY_MEDIA_BASE}/{match.group(1)}", text
-                ).encode("utf-8")
+                body = self._rewrite_playlist(text).encode("utf-8")
                 self._send_raw(
                     response.status, "application/vnd.apple.mpegurl", body, head_only
                 )
@@ -708,10 +760,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = json.loads(response.read() or b"{}")
                 for stream in payload.get("streams") or []:
                     if stream.get("url"):
-                        stream["url"] = PENGUPLAY_ORIGIN_RE.sub(
-                            lambda match: f"{PENGUPLAY_MEDIA_BASE}/{match.group(1)}",
-                            stream["url"],
-                        )
+                        stream["url"] = self._rewrite_uri(stream["url"])
                 self._send_raw(
                     response.status,
                     "application/json",
