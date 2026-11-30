@@ -112,6 +112,50 @@ class Cache:
                     self._items.pop(stale, None)
 
 
+class Snapshot:
+    """The whole Seerr catalogue, held in memory and rebuilt in the background.
+
+    Paging straight through to Seerr made every page as slow as its slowest
+    upstream call, and one slow page ends a Remux import: the pager stops at
+    the first error rather than retrying. A snapshot also keeps the pages in a
+    stable order while a refresh is running.
+    """
+
+    def __init__(self, loader, ttl: float = 1800):
+        self.loader = loader
+        self.ttl = ttl
+        self.items = None
+        self.stamp = 0.0
+        self.building = False
+        self.lock = threading.Lock()
+
+    def start(self) -> None:
+        with self.lock:
+            fresh = self.items is not None and time.time() - self.stamp < self.ttl
+            if fresh or self.building:
+                return
+            self.building = True
+        threading.Thread(target=self._build, daemon=True).start()
+
+    def _build(self) -> None:
+        try:
+            items = self.loader()
+            with self.lock:
+                self.items = items
+                self.stamp = time.time()
+        except Exception as exc:  # keep serving the previous snapshot
+            log(f"catalogue snapshot failed: {type(exc).__name__}: {exc}")
+        finally:
+            with self.lock:
+                self.building = False
+
+    def slice(self, start: int, count: int):
+        with self.lock:
+            if self.items is None:
+                return None
+            return self.items[start : start + count]
+
+
 class Seerr:
     def __init__(self, base: str, key: str):
         self.base = base.rstrip("/")
@@ -190,6 +234,26 @@ def names(values) -> list:
     return output
 
 
+def preview(kind: str, entry) -> dict:
+    """A catalogue row: just enough for Remux to create the item."""
+    tmdb = entry.get("id")
+    name = entry.get("title") or entry.get("name") or f"TMDB {tmdb}"
+    date = entry.get("releaseDate") or entry.get("firstAirDate") or ""
+    meta = {
+        "id": f"tmdb:{tmdb}",
+        "type": kind,
+        "name": name,
+        "poster": image(entry.get("posterPath")),
+        "posterShape": "poster",
+        "background": image(entry.get("backdropPath"), "w1280"),
+        "description": entry.get("overview") or "",
+        "releaseInfo": year(date),
+        "imdbRating": rating(entry.get("voteAverage")),
+        "genres": genre_list(entry),
+    }
+    return {key: value for key, value in meta.items() if value != ""}
+
+
 def genre_list(entry, detail=None) -> list:
     if detail:
         return names(detail.get("genres"))
@@ -230,6 +294,33 @@ class Addon:
         self.play_base = play_base.rstrip("/")
         self.max_pages = int(os.environ.get("CATALOG_MAX_PAGES", DEFAULT_MAX_PAGES))
         self.subtitle_cache = Cache(1800)
+        self.snapshots = {
+            kind: Snapshot(lambda kind=kind: self.load_catalog(kind))
+            for kind in ("movie", "series")
+        }
+
+    def load_catalog(self, kind: str) -> list:
+        """Walk every discover page once, de-duplicated and order-stable."""
+        seen = set()
+        items = []
+        for page in range(1, self.max_pages + 1):
+            entries = self.seerr.discover(kind, page)
+            if not entries:
+                break
+            for entry in entries:
+                tmdb = entry.get("id")
+                if not tmdb or tmdb in seen:
+                    continue
+                seen.add(tmdb)
+                items.append(preview(kind, entry))
+            if len(entries) < 20:
+                break
+        log(f"catalogue snapshot {kind}: {len(items)} titles")
+        return items
+
+    def start_snapshots(self) -> None:
+        for snapshot in self.snapshots.values():
+            snapshot.start()
 
     def manifest(self) -> dict:
         extra = [
@@ -293,31 +384,30 @@ class Addon:
             return {"metas": []}
         search = extra.get("search")
         if search:
-            entries = self.seerr.search(search, kind, page=page)
-        else:
-            if page > self.max_pages:
-                return {"metas": []}
-            entries = self.seerr.discover(kind, page)
-        metas = []
-        for entry in entries:
-            tmdb = entry.get("id")
-            if not tmdb:
-                continue
-            name = entry.get("title") or entry.get("name") or f"TMDB {tmdb}"
-            date = entry.get("releaseDate") or entry.get("firstAirDate") or ""
-            meta = {
-                "id": f"tmdb:{tmdb}",
-                "type": kind,
-                "name": name,
-                "poster": image(entry.get("posterPath")),
-                "posterShape": "poster",
-                "background": image(entry.get("backdropPath"), "w1280"),
-                "description": entry.get("overview") or "",
-                "releaseInfo": year(date),
-                "imdbRating": rating(entry.get("voteAverage")),
-                "genres": genre_list(entry),
+            return {
+                "metas": [
+                    preview(kind, entry)
+                    for entry in self.seerr.search(search, kind, page=page)
+                    if entry.get("id")
+                ]
             }
-            metas.append({key: value for key, value in meta.items() if value != ""})
+        if page > self.max_pages:
+            return {"metas": []}
+        try:
+            skip = int(extra.get("skip") or 0)
+        except ValueError:
+            skip = 0
+        snapshot = self.snapshots.get(kind)
+        metas = snapshot.slice(skip, 20) if snapshot else None
+        if metas is None:
+            # still building: answer this page live and let the thread finish
+            if snapshot:
+                snapshot.start()
+            metas = [
+                preview(kind, entry)
+                for entry in self.seerr.discover(kind, page)
+                if entry.get("id")
+            ]
         return {"metas": metas}
 
     def meta(self, kind: str, raw_id: str) -> dict | None:
@@ -478,6 +568,7 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, head_only: bool = False) -> None:
         parsed = urlsplit(self.path)
         query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        started = time.time()
         try:
             status, payload = self.server.addon.handle(unquote(parsed.path), query)
         except HTTPError as exc:
@@ -489,6 +580,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # pragma: no cover
             log(f"unhandled error for {parsed.path}: {type(exc).__name__}: {exc}")
             status, payload = 500, {"error": "internal error"}
+        if os.environ.get("CATALOG_LOG_REQUESTS"):
+            log(
+                f"{parsed.path} -> {status} "
+                f"{len(json.dumps(payload))}B {time.time() - started:.2f}s"
+            )
         self._send(status, payload, head_only=head_only)
 
 
@@ -512,7 +608,9 @@ def main() -> int:
     if not play_base:
         log("PLAY_BASE is empty: stream requests will return no streams")
     port = int(os.environ.get("ADDON_PORT", DEFAULT_PORT))
-    server = AddonServer(("0.0.0.0", port), Addon(Seerr(base, key), play_base))
+    addon = Addon(Seerr(base, key), play_base)
+    addon.start_snapshots()
+    server = AddonServer(("0.0.0.0", port), addon)
     print(f"pressplayz catalog addon on :{port}", flush=True)
     print(f"  seerr: {base}", flush=True)
     print(f"  play base: {play_base or '(unset)'}", flush=True)
