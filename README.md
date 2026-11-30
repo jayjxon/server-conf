@@ -221,8 +221,9 @@ docker compose up -d --force-recreate authentik-server authentik-worker
 docker compose up -d authentik-init        # one-shot, re-applies the blueprint
 ```
 
-The background artwork (the Steam page image), the dark theme and the login CSS are part of the
-blueprint too; the artwork is an external URL, so nothing has to be copied onto the host.
+The branding — the `stuff` title, the transparent mark in
+`president/static/web/branding/mark.svg` (served by the caddy container under `/branding/`), the
+Firewatch backdrop and the dark login CSS — is part of the blueprint too; the artwork is an external URL, so nothing has to be copied onto the host.
 
 #### OIDC for pingvin share
 
