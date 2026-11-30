@@ -43,17 +43,11 @@ entries:
           enrollment_flow: null
           policy_engine_mode: 'any'
 
-    # -------------------------------------------------------------------------
-    # the link: Discord user <id> logs in as `jay`. `identifier` is the numeric
-    # Discord user id (Developer Mode -> right-click the account -> Copy User ID),
-    # not the handle.
-    # -------------------------------------------------------------------------
-    - model: authentik_sources_oauth.useroauthsourceconnection
-      identifiers:
-          user: !Find [authentik_core.user, [username, jay]]
-          source: !Find [authentik_core.source, [slug, discord]]
-      attrs:
-          identifier: !Env AUTHENTIK_DISCORD_USER_ID
+    # the link (Discord user id -> `jay`) is written by `authentik-init` rather than
+    # here: the connection row is a multi-table-inheritance child of the generic
+    # `usersourceconnection`, and the importer cannot create it (the insert rolls the
+    # whole blueprint back with a bare "Integrity error"). The init does the same
+    # `get_or_create` a login would, and the id stays in `.env`, never in git.
 
     # -------------------------------------------------------------------------
     # offer the button. `10-stack.yaml` lists GitHub here; this adds Discord next to
