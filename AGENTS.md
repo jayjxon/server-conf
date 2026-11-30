@@ -94,6 +94,13 @@ UI is not the source of truth and nothing is clicked.
     one can be applied first and fail on a missing flow, so `authentik-init` re-applies it once
     the server is healthy. `ak apply_blueprint` exits **0** even when the blueprint is invalid —
     it prints `Blueprint invalid`, which is what the init container greps for.
+-   `Setup` (a `Flag`, `authentik.core.apps.Setup`) is what the portal's root redirect reads.
+    While it is false, `/` answers `302 /setup` and `/setup` serves the initial-setup wizard —
+    anyone who opens the portal sees a setup page instead of the login. Only the wizard sets it,
+    and a blueprint cannot, so `authentik-init` sets it with `Setup.set(True)` after applying.
+-   The system blueprint for the default authentication flow also owns the identification stage,
+    so on a cold boot it can overwrite `user_fields` after our apply and put the
+    username/email form back. `authentik-init` re-applies until the stage reads back patched.
 -   Debug with `docker compose exec authentik-server ak shell -c '<python>'` and
     `ak apply_blueprint /blueprints/custom/10-stack.yaml`. `state: present` updates the fields
     an entry lists and leaves generated values (client secrets, keys) alone. `!KeyOf` resolves

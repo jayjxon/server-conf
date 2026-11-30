@@ -136,6 +136,15 @@ services:
             # `$$` is compose's escape for a literal `$`: a plain `$output` here would be
             # interpolated to an empty string when the compose file is rendered, and the
             # retry would then never see the failure it is looking for.
+            #
+            # Two things have to settle, which is why this is a loop and not one call:
+            #   - the blueprint itself, which needs the default flows/keypair the system
+            #     blueprints create during the same boot;
+            #   - `Setup`, the flag the root redirect reads. only the web setup wizard sets
+            #     it, so without it `/` on the portal answers 302 -> /setup forever.
+            # The stage check catches the other ordering hazard: the system blueprint for
+            # the authentication flow owns the same identification stage and can overwrite
+            # `user_fields` after our apply, which would put the username/email form back.
             - |
                 for attempt in $$(seq 1 30); do
                     output=$$(ak apply_blueprint /blueprints/custom/10-stack.yaml 2>&1)
@@ -144,10 +153,15 @@ services:
                         sleep 5
                         continue
                     fi
-                    echo 'authentik-init: blueprint applied'
-                    exit 0
+                    state=$$(ak shell -c "from authentik.stages.identification.models import IdentificationStage as S; from authentik.core.apps import Setup; Setup.set(True); print('STAGE=' + ('ok' if not S.objects.get(name='default-authentication-identification').user_fields else 'overwritten'))" 2>&1 | sed -n 's/.*STAGE=//p')
+                    if [ "$$state" = ok ]; then
+                        echo 'authentik-init: blueprint applied, setup flag set'
+                        exit 0
+                    fi
+                    echo "authentik-init: identification stage overwritten ($$attempt), re-applying"
+                    sleep 5
                 done
-                echo 'authentik-init: the blueprint never applied' >&2
+                echo 'authentik-init: the blueprint never settled' >&2
                 exit 1
 
     authentik-worker:

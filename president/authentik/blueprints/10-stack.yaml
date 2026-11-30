@@ -103,6 +103,9 @@ entries:
       attrs:
           domain: !Env DOMAINNAME
           branding_title: 'Streaming'
+          # explicit rather than relying on the default brand's fallback: this is the page
+          # `/` lands on once the Setup flag is set (see authentik-init)
+          flow_authentication: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
           flow_recovery: null
           flow_unenrollment: null
           branding_default_flow_background: 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/383870/589f62a8f5867c5d4966bb857e736928b7d208b2/page_bg_raw.jpg?t=1755789801'
