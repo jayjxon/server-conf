@@ -231,7 +231,12 @@ services:
         volumes:
             - ${APP_ROOT}/authentik/media:/media
             - ${APP_ROOT}/authentik/certs:/certs
-            - ./blueprints:/blueprints/custom:ro
+            # deliberately **no** blueprints mount: the worker also runs the blueprint
+            # discovery machinery, and two applies at once deadlock in postgres
+            # (guardian_rolemodelpermission, "deadlock detected"), which aborts the
+            # whole file mid-apply — the login stage then loses its second source and
+            # the portal jumps straight to GitHub. the server and authentik-init are
+            # the only things that apply them.
         networks:
             - traefik
             - authentik
