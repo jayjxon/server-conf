@@ -292,9 +292,9 @@ def configure_penguplay(token: str) -> bool:
             resources=wanted,
             priority=PENGUPLAY_PRIORITY,
         )
-        # PenguPlay answers with pengu.uk/play/<token> redirects, not direct
-        # files; without this remux drops every one of its streams
-        update_addon(token, field(addon, "id", "Id"), httpRedirectStream=True)
+        # the stream URLs point at the in-stack proxy, so remux must relay them
+        # itself: redirecting a client to pressplayz-catalog would not resolve
+        update_addon(token, field(addon, "id", "Id"), httpRedirectStream=False)
         return True
     addon_id = field(addon, "id", "Id")
     current = [str(resource).lower() for resource in field(addon, "resources") or []]
@@ -305,7 +305,7 @@ def configure_penguplay(token: str) -> bool:
         current != wanted
         or priority != PENGUPLAY_PRIORITY
         or registered != PENGUPLAY_MANIFEST
-        or not redirect
+        or redirect
     ):
         status, body = update_addon(
             token,
@@ -313,7 +313,7 @@ def configure_penguplay(token: str) -> bool:
             config={"manifest_url": PENGUPLAY_MANIFEST},
             resources=wanted,
             priority=PENGUPLAY_PRIORITY,
-            httpRedirectStream=True,
+            httpRedirectStream=False,
         )
         log(f"{PENGUPLAY_NAME} is preferred at {PENGUPLAY_PRIORITY}: {status} {body or ''}")
     return False
