@@ -45,9 +45,9 @@ services:
         labels:
             traefik.enable: true
             # direct-play route: public under the unguessable PLAY_PATH, like the
-            # library player routes. each manifest carries a psig signature, so
-            # the path alone does not address anything, and no catalogue data is
-            # served here — only the bytes of a stream remux already handed out.
+            # library player routes, with the opaque upstream path as the rest of
+            # the capability. no catalogue data is served here — only playlists
+            # and the bytes of a stream remux already handed out.
             traefik.http.routers.catalog-media-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/${PLAY_PATH:?set PLAY_PATH, see example.env}/penguplay-media`)
             traefik.http.routers.catalog-media-rtr.priority: 100
             traefik.http.routers.catalog-media-rtr.middlewares: catalog-media-strip@docker
