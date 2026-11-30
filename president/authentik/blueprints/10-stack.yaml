@@ -66,7 +66,11 @@ entries:
           consumer_key: !Env AUTHENTIK_GITHUB_CLIENT_ID
           consumer_secret: !Env AUTHENTIK_GITHUB_CLIENT_SECRET
           user_matching_mode: 'username_link'
-          authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+          # the flow that runs *after* GitHub returns. it has to be the source-authentication
+          # flow, which logs the matched user in; pointing it at the identification flow
+          # (`default-authentication-flow`) makes the callback render the login page again,
+          # so the browser bounces between GitHub and the portal forever
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-source-authentication]]
           enrollment_flow: null
           # a source policy is not needed: no enrollment flow already means no
           # second account can ever exist
