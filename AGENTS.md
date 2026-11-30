@@ -69,13 +69,22 @@ Pinned to `ghcr.io/goauthentik/server:2026.8.7`. The whole configuration is
 `president/authentik/blueprints/10-stack.yaml`, mounted read-only at `/blueprints/custom`; the
 UI is not the source of truth and nothing is clicked.
 
--   **One account, GitHub only.** The source is `user_matching_mode: username_link` with
+-   **The admin is the GitHub account, nothing else.** The source is `user_matching_mode:
+    username_link` with
     `enrollment_flow: null`, so the user the blueprint creates (`jayjxon`, in
     `authentik Admins`, superuser) is the only identity it will ever match — any other GitHub
     account is refused rather than provisioned. The identification stage has `user_fields: []`
     and `password_stage: null`, which is what leaves the page with nothing but the source
     button. There is no password login at all: `akadmin` and `jayjxon` both have no usable
     password, and recovery means editing the blueprint or `ak shell`, not a reset link.
+-   **The Discord source is a second, optional file.** `20-discord.yaml` holds it and the row
+    that links one Discord identity to the plain `jay` user, and `authentik-init` applies it only
+    when `AUTHENTIK_DISCORD_CLIENT_ID` is set — a source with an empty client renders a button
+    that cannot work, so it stays unapplied until the application exists. Matching is
+    `identifier` (the numeric Discord user id, not the handle) precisely because the Discord
+    name and the authentik username differ; `username_link` would never match, and an id with
+    no `usersourceconnection` row is refused like any other unknown account. `jay` is in no
+    group, so it gets the forward-auth apps and nothing else.
 -   The source's `authentication_flow` must be `default-source-authentication`. It is the flow
     that runs **after GitHub returns** and it is what logs the matched user in; pointing it at
     `default-authentication-flow` (the identification screen) makes the callback render the
