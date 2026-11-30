@@ -29,6 +29,9 @@ services:
             # the addon proxies this personal URL for remux, because Cloudflare
             # answers remux's own client with 403
             PENGUPLAY_URL: ${PENGUPLAY_URL:-}
+            # what remux and its ffprobe fetch instead of pengu.uk; the bytes
+            # come back through this process with a browser User-Agent
+            PENGUPLAY_PROXY_BASE: http://pressplayz-catalog:8791/penguplay
             # Seerr pages its discover endpoints 20 at a time; this caps how deep
             # the initial catalogue import walks (250 pages = 5,000 titles)
             CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}

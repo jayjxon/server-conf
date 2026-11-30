@@ -46,6 +46,13 @@ PROXY_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/126.0.0.0 Safari/537.36"
 )
+# remux relays any stream whose host it considers internal instead of handing
+# the client a redirect, so the media paths below are served by this process
+PENGUPLAY_PROXY_BASE = (
+    os.environ.get("PENGUPLAY_PROXY_BASE")
+    or "http://pressplayz-catalog:8791/penguplay"
+).rstrip("/")
+PENGUPLAY_ORIGIN_RE = re.compile(r"https?://pengu\.uk/([^\s\"']+)")
 
 # Only these languages are offered at all. Three-letter codes are what the
 # provider returns (eng/spa), while the setting is written in the two-letter
@@ -593,8 +600,53 @@ class Handler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(body)
 
+    def _relay(self, response, head_only: bool) -> None:
+        """Copy an upstream body through without buffering it.
+
+        The 4K sources are tens of gigabytes, so this has to stream and keep
+        Range/Content-Range intact for seeking and for ffprobe.
+        """
+        self.connection.settimeout(300)
+        self.send_response(response.status)
+        for name in (
+            "Content-Type",
+            "Content-Length",
+            "Content-Range",
+            "Accept-Ranges",
+            "Last-Modified",
+            "ETag",
+        ):
+            value = response.headers.get(name)
+            if value:
+                self.send_header(name, value)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        chunked = response.headers.get("Content-Length") is None and not head_only
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        if head_only:
+            return
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            if chunked:
+                self.wfile.write(b"%x\r\n" % len(chunk))
+                self.wfile.write(chunk)
+                self.wfile.write(b"\r\n")
+            else:
+                self.wfile.write(chunk)
+        if chunked:
+            self.wfile.write(b"0\r\n\r\n")
+
     def _proxy(self, path: str, raw_query: str, head_only: bool) -> None:
-        """Pass /penguplay/* through to the personal addon URL."""
+        """Pass /penguplay/* through to the personal addon URL.
+
+        Cloudflare refuses Remux's own client and gives ffmpeg's playlist fetch
+        a 502, so every byte goes through here with a browser User-Agent. Playlist
+        URIs are rewritten back to this proxy; otherwise ffprobe would follow them
+        to pengu.uk directly and fail again.
+        """
         base = self.server.addon.penguplay_base
         if not base:
             self._send(404, {"error": "penguplay not configured"}, head_only)
@@ -602,15 +654,15 @@ class Handler(BaseHTTPRequestHandler):
         url = base + (path or "/")
         if raw_query:
             url += "?" + raw_query
-        request = Request(url, headers={"User-Agent": PROXY_UA, "Accept": "*/*"})
+        headers = {"User-Agent": PROXY_UA, "Accept": "*/*"}
+        wanted_range = self.headers.get("Range")
+        if wanted_range:
+            headers["Range"] = wanted_range
         try:
-            with urlopen(request, timeout=20) as response:
-                self._send_raw(
-                    response.status,
-                    response.headers.get_content_type(),
-                    response.read(),
-                    head_only,
-                )
+            response = urlopen(
+                Request(url, headers=headers, method="HEAD" if head_only else "GET"),
+                timeout=60,
+            )
         except HTTPError as exc:
             self._send_raw(
                 exc.code,
@@ -618,9 +670,40 @@ class Handler(BaseHTTPRequestHandler):
                 exc.read() or b"{}",
                 head_only,
             )
+            return
         except (URLError, OSError) as exc:
             log(f"penguplay proxy failed for {path}: {type(exc).__name__}: {exc}")
             self._send(502, {"error": "penguplay unavailable"}, head_only)
+            return
+        try:
+            content_type = response.headers.get("Content-Type") or ""
+            if "mpegurl" in content_type or path.endswith(".m3u8"):
+                text = response.read().decode("utf-8", "replace")
+                body = PENGUPLAY_ORIGIN_RE.sub(
+                    lambda match: f"{PENGUPLAY_PROXY_BASE}/{match.group(1)}", text
+                ).encode("utf-8")
+                self._send_raw(
+                    response.status, "application/vnd.apple.mpegurl", body, head_only
+                )
+                return
+            if "json" in content_type and "/stream/" in path:
+                payload = json.loads(response.read() or b"{}")
+                for stream in payload.get("streams") or []:
+                    if stream.get("url"):
+                        stream["url"] = PENGUPLAY_ORIGIN_RE.sub(
+                            lambda match: f"{PENGUPLAY_PROXY_BASE}/{match.group(1)}",
+                            stream["url"],
+                        )
+                self._send_raw(
+                    response.status,
+                    "application/json",
+                    json.dumps(payload, separators=(",", ":")).encode("utf-8"),
+                    head_only,
+                )
+                return
+            self._relay(response, head_only)
+        finally:
+            response.close()
 
     def _send(self, status: int, payload: dict, head_only: bool = False) -> None:
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
