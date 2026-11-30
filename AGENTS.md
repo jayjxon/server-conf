@@ -89,6 +89,20 @@ UI is not the source of truth and nothing is clicked.
     `prompt=none`, so a first login comes back `consent_required` and the button can never
     complete. The oidc type also needs `authorization_code_auth_method: post_body`, or its
     client drops the id/secret from the token request.
+-   **Only the server and `authentik-init` may apply blueprints.** The worker also runs the
+    discovery machinery, and two applies at once deadlock in postgres
+    (`guardian_rolemodelpermission`, `deadlock detected`); the transaction rolls back, so the
+    file is applied *partly or not at all* while `ak apply_blueprint` still exits 0. The worker
+    therefore has no `./blueprints` mount, and the init retries on that error rather than
+    trusting one call. A half-applied file is easy to recognise: the identification stage loses
+    its second source, and the portal then jumps straight into GitHub (authentik auto-redirects
+    when a stage has exactly one source).
+-   The login card's heading is the **flow title**, so "Welcome to authentik!" is removed by
+    setting `default-authentication-flow.title` to a zero-width space in the blueprint (the
+    field is `blank=False`, so an empty string is rejected). The page's backdrop is
+    `flow_info.background`, which is the **flow's** `background` field — the brand's
+    `branding_default_flow_background` is not consulted in 2026.8 and setting it alone shows the
+    stock image.
 -   The source's `authentication_flow` must be `default-source-authentication`. It is the flow
     that runs **after GitHub returns** and it is what logs the matched user in; pointing it at
     `default-authentication-flow` (the identification screen) makes the callback render the
