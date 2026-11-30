@@ -102,13 +102,18 @@ UI is not the source of truth and nothing is clicked.
     login loops the same way. `…/ping` answering `204` is the quick check.
 -   The brand is `authentik_brands.brand` (the model moved out of `authentik_core`), scoped by
     `domain: ${DOMAINNAME}`, with `flow_recovery: null` and `flow_unenrollment: null`. The
-    title is `stuff`, and the logo, favicon and background are the PNGs in
-    `president/static/web/branding/`, served by the caddy container on the apex under
-    `/branding/` — a router with **no middleware**, because the login page fetches them
-    cross-origin and with no session (behind the homepage's forward auth they would be a 302
-    and the login page would render broken images). authentik's own default mark is replaced by
-    `branding_logo`, so nothing is uploaded into its media store, which the host does not serve
-    over HTTP at all (`/media/...` is a 404 through traefik).
+    title is `stuff`, and the mark is the transparent vector `branding/mark.svg` in
+    `president/static/web/branding/`, served by the caddy container under `/branding/` on both
+    the apex and the portal host — routers with **no middleware**, because the login page loads
+    them before there is a session (behind the homepage's forward auth they would be a 302 and
+    the page would render a broken image). authentik's own mark is replaced by `branding_logo`,
+    so nothing is uploaded into its media store, which the host does not serve over HTTP at all
+    (`/media/...` is a 404 through traefik). The backdrop is the Firewatch key art from Steam's
+    CDN: the login page is PatternFly's `.pf-c-login`, **not** `.ak-flow-executor` (that class
+    only exists once a flow is open), so the artwork and the card glass live in
+    `branding_custom_css` on `.pf-c-login`/`.pf-c-login__main`; `branding_default_flow_background`
+    is set for the page's prefetch link but is no longer serialised, so on its own it paints
+    nothing.
 -   **Forward auth is one provider per gated host**, mode `forward_single`, each with its own
     application. Domain mode answered `404` for every host on 2026.8.7, and per-host providers
     also scope the session cookie to a single host instead of sharing one across `DOMAINNAME`
