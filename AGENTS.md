@@ -89,14 +89,17 @@ UI is not the source of truth and nothing is clicked.
     `prompt=none`, so a first login comes back `consent_required` and the button can never
     complete. The oidc type also needs `authorization_code_auth_method: post_body`, or its
     client drops the id/secret from the token request.
--   **Only the server and `authentik-init` may apply blueprints.** The worker also runs the
-    discovery machinery, and two applies at once deadlock in postgres
-    (`guardian_rolemodelpermission`, `deadlock detected`); the transaction rolls back, so the
-    file is applied *partly or not at all* while `ak apply_blueprint` still exits 0. The worker
-    therefore has no `./blueprints` mount, and the init retries on that error rather than
-    trusting one call. A half-applied file is easy to recognise: the identification stage loses
-    its second source, and the portal then jumps straight into GitHub (authentik auto-redirects
-    when a stage has exactly one source).
+-   **Only the server and `authentik-init` may apply blueprints.** Every apply rewrites the
+    guardian permission rows, and the worker's periodic outpost update writes the same ones:
+    run both and postgres rolls one transaction back as a deadlock victim
+    (`deadlock detected`, `while deleting tuple … in guardian_rolemodelpermission`), so the file
+    lands *partly or not at all* while `ak apply_blueprint` still exits 0. Hence: the worker has
+    no `./blueprints` mount, the init mounts its copy at `/blueprints-init` (anything under
+    `/blueprints` is also applied by the discovery pass of every `ak` boot), and the init
+    **reads the database first** and only applies when it differs — an unchanged stack writes
+    nothing, a change is retried until it lands. A half-applied file is easy to recognise: the
+    identification stage loses its second source and the portal then jumps straight into GitHub
+    (authentik auto-redirects when a stage has exactly one source).
 -   The login card's heading is the **flow title**, so "Welcome to authentik!" is removed by
     setting `default-authentication-flow.title` to a zero-width space in the blueprint (the
     field is `blank=False`, so an empty string is rejected). The page's backdrop is
