@@ -5,7 +5,11 @@ The dashboard is the normal way to do this, but nothing here is clickable from
 a compose file. This script speaks the same API the dashboard does:
 
   * complete the startup wizard and create the admin account;
-  * register the PressPlayZ catalogue addon and enable its two catalogues;
+  * enable the built-in TMDB addon's catalogues, which is where the library
+    comes from;
+  * register PenguPlay (when PENGUPLAY_URL is set) as the preferred stream
+    source, and PressPlayZ behind it as the gateway fallback;
+  * restrict subtitles to the languages in REMUX_SUBTITLE_LANGS;
   * register Dispatcharr's Xtream endpoint as the Live TV source;
   * run the library and IPTV refresh tasks.
 
@@ -34,6 +38,27 @@ CATALOG_MANIFEST = (
 )
 CATALOG_MAX_MOVIES = int(os.environ.get("CATALOG_MAX_MOVIES") or 5000)
 CATALOG_MAX_SERIES = int(os.environ.get("CATALOG_MAX_SERIES") or 2000)
+# addons are tried in ascending priority, so PenguPlay is the source and the
+# gateway answers only when it has nothing
+PENGUPLAY_PRIORITY = int(os.environ.get("PENGUPLAY_PRIORITY") or 0)
+GATEWAY_PRIORITY = int(os.environ.get("REMUX_GATEWAY_PRIORITY") or 20)
+PENGUPLAY_URL = (os.environ.get("PENGUPLAY_URL") or "").strip()
+PENGUPLAY_NAME = os.environ.get("PENGUPLAY_NAME") or "PenguPlay"
+SUBTITLE_LANGS = [
+    lang.strip()
+    for lang in (os.environ.get("REMUX_SUBTITLE_LANGS") or "en,es").split(",")
+    if lang.strip()
+]
+# the built-in TMDB addon ships fixed discover lists; a large max_items walks
+# the popularity pages instead of stopping at its 100-item default
+TMDB_CATALOG_ITEMS = {
+    "popular_movies": CATALOG_MAX_MOVIES,
+    "popular_tv": CATALOG_MAX_SERIES,
+    "top_rated_movies": min(1000, CATALOG_MAX_MOVIES),
+    "top_rated_tv": min(500, CATALOG_MAX_SERIES),
+    "trending_movies_week": 200,
+    "trending_tv_week": 200,
+}
 XC_URL = (os.environ.get("DISPATCHARR_XC_URL") or "http://dispatcharr:9191").rstrip("/")
 XC_USER = os.environ.get("REMUX_XC_USER") or "remux"
 XC_PASSWORD = os.environ.get("REMUX_XC_PASSWORD") or ""
@@ -164,54 +189,145 @@ def by_name(items: list, name: str):
     return None
 
 
-def disable_other_catalogs(token: str, keep: set) -> None:
-    """Stop sources other than the Seerr catalogue from importing.
-
-    Remux ships its TMDB addon with catalogues enabled. It stays enabled for
-    metadata, but its own popular/trending imports would duplicate the Seerr
-    catalogue and answer 429 from TMDB at the same time.
-    """
-    for item in addons(token):
-        name = str(field(item, "name") or "")
-        if not name or name in keep:
-            continue
-        addon_id = field(item, "Id", "id")
-        if not addon_id:
-            continue
-        status, catalogs = request("GET", f"/addons/{addon_id}/catalogs", token=token)
-        if status != 200 or not isinstance(catalogs, list) or not catalogs:
-            continue
-        payload = [
-            {
-                "catalogId": field(catalog, "catalogId", "catalog_id"),
-                "enabled": False,
-            }
-            for catalog in catalogs
-        ]
-        status, body = request(
-            "POST", f"/addons/{addon_id}/catalogs", payload, token=token
-        )
-        log(f"disabled {len(payload)} catalog(s) on {name}: {status}")
-
-
-def create_addon(token: str, kind: str, name: str, config: dict):
+def create_addon(
+    token: str,
+    kind: str,
+    name: str,
+    config: dict,
+    resources=(),
+    priority: int = 0,
+):
     status, payload = request(
         "POST",
         "/addons",
         {
             "preset": {"kind": kind, "config": config},
             "name": name,
-            "resources": [],
+            "resources": list(resources),
             "types": [],
-            "priority": 0,
+            "priority": priority,
             "isDefault": True,
         },
         token=token,
     )
     if status not in (200, 201):
         raise SystemExit(f"could not create {name}: {status} {payload}")
-    log(f"created addon {name} ({kind})")
+    log(f"created addon {name} ({kind}) at priority {priority}")
     return payload
+
+
+def update_addon(token: str, addon_id: str, **fields):
+    return request("POST", f"/addons/{addon_id}", fields, token=token)
+
+
+def configure_pressplayz(token: str) -> bool:
+    """Keep our addon for the two things the external candidates do not give.
+
+    TMDB has the catalogues and the metadata, PenguPlay has the streams, so
+    ours stays as the gateway fallback and as the subtitle proxy. Its own
+    catalogues are switched off so they cannot import a second time.
+    """
+    wanted = ["stream", "subtitles", "meta"]
+    addon = by_name(addons(token), "PressPlayZ")
+    if addon is None:
+        addon = create_addon(
+            token,
+            "stremio",
+            "PressPlayZ",
+            {"manifest_url": CATALOG_MANIFEST},
+            resources=wanted,
+            priority=GATEWAY_PRIORITY,
+        )
+        enable_catalogs(token, field(addon, "id", "Id"), {})
+        return True
+    addon_id = field(addon, "id", "Id")
+    current = [str(resource).lower() for resource in field(addon, "resources") or []]
+    priority = int(field(addon, "priority") or 0)
+    if current != wanted or priority != GATEWAY_PRIORITY:
+        status, body = update_addon(
+            token, addon_id, resources=wanted, priority=GATEWAY_PRIORITY
+        )
+        log(f"PressPlayZ is the fallback at {GATEWAY_PRIORITY}: {status} {body or ''}")
+    enable_catalogs(token, addon_id, {})
+    return False
+
+
+def configure_penguplay(token: str) -> bool:
+    """Register the personal PenguPlay addon URL as the preferred stream source."""
+    if not PENGUPLAY_URL:
+        log("PENGUPLAY_URL is empty: PenguPlay not registered")
+        return False
+    wanted = ["stream"]
+    addon = by_name(addons(token), PENGUPLAY_NAME)
+    if addon is None:
+        create_addon(
+            token,
+            "stremio",
+            PENGUPLAY_NAME,
+            {"manifest_url": PENGUPLAY_URL},
+            resources=wanted,
+            priority=PENGUPLAY_PRIORITY,
+        )
+        return True
+    addon_id = field(addon, "id", "Id")
+    current = [str(resource).lower() for resource in field(addon, "resources") or []]
+    priority = int(field(addon, "priority") or 0)
+    if current != wanted or priority != PENGUPLAY_PRIORITY:
+        status, body = update_addon(
+            token, addon_id, resources=wanted, priority=PENGUPLAY_PRIORITY
+        )
+        log(f"{PENGUPLAY_NAME} is preferred at {PENGUPLAY_PRIORITY}: {status} {body or ''}")
+    return False
+
+
+def configure_tmdb(token: str) -> bool:
+    """Enable the built-in TMDB catalogues and their import limits."""
+    addon = by_name(addons(token), "TMDB")
+    if addon is None:
+        log("TMDB addon not found: leaving catalogues alone")
+        return False
+    addon_id = field(addon, "id", "Id")
+    before = {
+        str(field(catalog, "catalogId", "catalog_id")): (
+            bool(field(catalog, "enabled")),
+            field(catalog, "maxItems", "max_items"),
+        )
+        for catalog in load_catalogs(token, addon_id)
+    }
+    enabled = enable_catalogs(token, addon_id, TMDB_CATALOG_ITEMS)
+    after = {
+        str(field(catalog, "catalogId", "catalog_id")): (
+            bool(field(catalog, "enabled")),
+            field(catalog, "maxItems", "max_items"),
+        )
+        for catalog in load_catalogs(token, addon_id)
+    }
+    log(f"TMDB catalogues enabled: {enabled}")
+    return before != after
+
+
+def configure_subtitles(token: str) -> None:
+    """Restrict external subtitles to REMUX_SUBTITLE_LANGS.
+
+    Remux treats `subtitle_languages` as an allow-list: a track whose language
+    is not in it is dropped, from every addon, before the client sees it. The
+    dashboard sets the same field, so this is not a hidden knob.
+    """
+    status, config = request("GET", "/system/configuration", token=token)
+    if status != 200 or not isinstance(config, dict):
+        log(f"cannot read system configuration: {status} {config}")
+        return
+    current = field(config, "subtitleLanguages", "SubtitleLanguages") or []
+    normalized = [str(lang).strip().lower() for lang in current]
+    if normalized == [lang.lower() for lang in SUBTITLE_LANGS]:
+        log(f"subtitle languages already {SUBTITLE_LANGS}")
+        return
+    config["SubtitleLanguages"] = SUBTITLE_LANGS
+    status, body = request("POST", "/system/configuration", config, token=token)
+    if status not in (200, 204):
+        log(f"could not set subtitle languages: {status} {body}")
+        return
+    log(f"subtitle languages -> {SUBTITLE_LANGS}")
 
 
 def load_catalogs(token: str, addon_id: str) -> list:
@@ -286,27 +402,10 @@ def main() -> int:
     token = login()
 
     created = False
-    items = addons(token)
-    if by_name(items, "PressPlayZ") is None:
-        addon = create_addon(
-            token,
-            "stremio",
-            "PressPlayZ",
-            {"manifest_url": CATALOG_MANIFEST},
-        )
-        addon_id = field(addon, "Id", "id")
-        enabled = enable_catalogs(
-            token,
-            addon_id,
-            {
-                "pressplayz-movies": CATALOG_MAX_MOVIES,
-                "pressplayz-series": CATALOG_MAX_SERIES,
-            },
-        )
-        disable_other_catalogs(token, {"PressPlayZ"})
-        created = created or enabled > 0
-    else:
-        log("PressPlayZ addon already registered")
+    created = configure_pressplayz(token) or created
+    created = configure_penguplay(token) or created
+    created = configure_tmdb(token) or created
+    configure_subtitles(token)
 
     items = addons(token)
     if XC_PASSWORD and by_name(items, "Dispatcharr Live TV") is None:

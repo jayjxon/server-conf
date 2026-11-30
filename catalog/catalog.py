@@ -39,6 +39,23 @@ USER_AGENT = "pressplayz-catalog/1.0"
 SUBTITLE_ADDON = "https://opensubtitles-v3.strem.io"
 TMDB_IMAGE = "https://image.tmdb.org/t/p"
 
+# Only these languages are offered at all. Three-letter codes are what the
+# provider returns (eng/spa), while the setting is written in the two-letter
+# form a player expects (en/es).
+LANGUAGE_CODES = {"eng": "en", "spa": "es"}
+
+
+def canonical_language(code: str) -> str:
+    code = (code or "").strip().lower().split("-")[0].split("_")[0]
+    return LANGUAGE_CODES.get(code, code)
+
+
+SUBTITLE_LANGS = tuple(
+    canonical_language(lang)
+    for lang in (os.environ.get("SUBTITLE_LANGS") or "en,es").split(",")
+    if lang.strip()
+)
+
 # Seerr's discover endpoints page at 20 items and stop at 500 pages per type,
 # so this bound only decides how deep the initial import goes.
 DEFAULT_MAX_PAGES = 250
@@ -497,6 +514,7 @@ class Addon:
             {"id": item.get("id") or f"{imdb}-{index}", "url": item.get("url"), "lang": item.get("lang") or "eng"}
             for index, item in enumerate(payload.get("subtitles") or [])
             if item.get("url")
+            and canonical_language(item.get("lang") or "eng") in SUBTITLE_LANGS
         ]
         result = {"subtitles": entries}
         self.subtitle_cache.set(key, result)
