@@ -20,9 +20,11 @@ include:
     - ./dispatcharr/compose.yaml
     - ./seerr/compose.yaml
     - ./fulfiller/compose.yaml
-    - ./bazarr/compose.yaml
     - ./pingvin/compose.yaml
     - ./static/compose.yaml
+
+    # the tailnet's control server: nodes log in through authentik
+    - ./headscale/compose.yaml
 
     # abuse protection, reads the traefik access log.
     # disabled for now: its http-probing scenario banned the owner's own address over
