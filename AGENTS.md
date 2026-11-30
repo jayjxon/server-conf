@@ -76,6 +76,17 @@ UI is not the source of truth and nothing is clicked.
     and `password_stage: null`, which is what leaves the page with nothing but the source
     button. There is no password login at all: `akadmin` and `jayjxon` both have no usable
     password, and recovery means editing the blueprint or `ak shell`, not a reset link.
+-   The source's `authentication_flow` must be `default-source-authentication`. It is the flow
+    that runs **after GitHub returns** and it is what logs the matched user in; pointing it at
+    `default-authentication-flow` (the identification screen) makes the callback render the
+    login page again, so the browser bounces between GitHub and the portal forever and no
+    session is ever created. That loop looks like a cookie or callback-URL problem and is
+    neither.
+-   `/outpost.goauthentik.io/` has to reach authentik on **every gated host**, so the
+    `authentik-outpost` router matches all of them at priority 2000 with no middleware. A
+    forward-auth login ends at `https://<app>/outpost.goauthentik.io/callback?code=…`; when the
+    app answers that path instead, its own gate sends the browser back to the portal and the
+    login loops the same way. `…/ping` answering `204` is the quick check.
 -   The brand is `authentik_brands.brand` (the model moved out of `authentik_core`), scoped by
     `domain: ${DOMAINNAME}`, with `flow_recovery: null` and `flow_unenrollment: null`. Its
     background is an external URL (Steam's CDN), so no asset lives in the repo.
