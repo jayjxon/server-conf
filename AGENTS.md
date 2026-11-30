@@ -284,6 +284,14 @@ reachable except through a router. Everything the internet can reach without a s
     is an unguessable segment carried by every `.strm` and manifest; without it the same paths
     fall through to the gated scraper router and redirect to the portal. Changing it rewrites
     the `.strm` files on the next container start;
+-   `scraper.DOMAINNAME/PLAY_PATH/penguplay-media/**` — the catalogue addon's media proxy, public
+    for the same reason: `/Videos/{id}/stream.hls?Static=true` answers with a master playlist
+    that carries the addon's stream URL **verbatim**, and that is the path iOS Safari takes for
+    direct play, so a `catalog:8791` URL in it is unplayable (fixed 2026-11-30 — it broke
+    playback on iOS only, because clients that can't play HLS are handed `master.m3u8` and get
+    segments from remux itself instead). Only playlists and stream bytes live there; the
+    manifest, meta and catalogues stay container-only. The rest of the capability is the opaque
+    upstream path, not `psig` — removing the signature still returns the playlist;
 -   `/.well-known/*` on the apex (matrix + OpenID discovery, for federation that does not
     exist yet) and the error-page catch-all, which answers any unknown Host.
 
@@ -402,16 +410,26 @@ places.
         comes back `502 Bad Gateway` — the whole title then fails with `500 stream probe
         failed — no usable streams found`, which Streamyfin shows as its error screen from
         2014-era Fury onward. So `stream` responses rewrite every `pengu.uk` URL to
-        `http://catalog:8791/penguplay-media/<path>`, the proxy fetches it with the
-        browser UA, and HLS playlists are rewritten on the way out so their URIs point back at
-        the proxy. Verified in the container: `ffprobe` on a rewritten URL returns
-        `format_name=hls` where the bare pengu.uk URL returned 502.
+        `PENGUPLAY_MEDIA_BASE/<path>`, the proxy fetches it with the browser UA, and HLS
+        playlists are rewritten on the way out so their URIs point back at the proxy. Verified
+        in the container: `ffprobe` on a rewritten URL returns `format_name=hls` where the bare
+        pengu.uk URL returned 502.
+    -   That base is **public** (`https://scraper.DOMAINNAME/PLAY_PATH/penguplay-media`), the
+        only route to this container. It has to be: `/Videos/{id}/stream.hls?Static=true`
+        answers with a master playlist carrying the addon's stream URL verbatim, and that is
+        the direct-play path iOS Safari takes (`Static=true` = no transcode), so with the base
+        on `catalog:8791` the phone got a container name it could not resolve and playback
+        failed while the browser, which is handed `master.m3u8`, worked. `ConfigService` has no
+        toggle for this and `System/Configuration` exposes no direct-play switch, so the URL
+        itself is the fix. Verified: master → public variant (`200 application/vnd.apple.mpegurl`,
+        892 KB), its `EXT-X-MAP` init segment `ftyp iso5` and segments `styp msdh` — real fMP4,
+        still labelled `image/jpeg` upstream because the provider's paths carry fake extensions.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
         URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
         the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
-    -   `httpRedirectStream` stays **off**. A stream URL on `catalog` is an internal
-        host: a client redirected there cannot resolve it, so Remux relays the bytes itself
-        (`serve_stream`). Verified: 16 sources for Fury, `playbackinfo` and
+    -   `httpRedirectStream` stays **off**. Remux relays the bytes itself (`serve_stream`)
+        rather than redirecting: the playlist-proxy URL (`/penguplay/*`, the manifest side) is
+        still a container name, and a redirect to it is unresolvable for any client. Verified: 16 sources for Fury, `playbackinfo` and
         `/videos/{id}/stream?static=true` answer 200, `master.m3u8` 200, a 1 KiB `Range`
         request 206; 30 sources for *Dune Part Two*.
     -   Upstream providers still break some titles on their own: *1883*, *100 Days of
