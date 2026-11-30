@@ -50,7 +50,7 @@ services:
 configs:
     pingvin_config:
         content: |
-            # values as they were set in the admin UI, plus the authelia oidc client
+            # values as they were set in the admin UI, plus the authentik oidc client
             general:
                 appName: 'File Sharing'
                 appUrl: 'https://pingvin.${DOMAINNAME}'
@@ -100,8 +100,8 @@ configs:
                 fieldNameMemberOf: 'memberOf'
                 fieldNameEmail: 'userPrincipalName'
             oauth:
-                # pingvin is reachable without authelia in front of it, so auto-provisioning
-                # would hand any identity authelia ever authenticates an account with upload
+                # pingvin is reachable without authentik in front of it, so auto-provisioning
+                # would hand any identity authentik ever authenticates an account with upload
                 # rights. the admin account is the only one that should exist
                 allowRegistration: 'false'
                 ignoreTotp: 'true'
@@ -122,7 +122,9 @@ configs:
                 discord-clientId: ''
                 discord-clientSecret: ''
                 oidc-enabled: 'true'
-                oidc-discoveryUri: 'https://auth.${DOMAINNAME}/.well-known/openid-configuration'
+                # authentik's issuer path is /application/o/<application slug>/, and the
+                # slug is fixed to `pingvin` by the blueprint
+                oidc-discoveryUri: 'https://open.${DOMAINNAME}/application/o/pingvin/.well-known/openid-configuration'
                 oidc-signOut: 'true'
                 oidc-scope: 'openid email profile groups'
                 oidc-usernameClaim: ''

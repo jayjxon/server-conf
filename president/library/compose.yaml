@@ -44,14 +44,14 @@ services:
         labels:
             traefik.enable: true
             traefik.http.routers.library-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/library`)
-            # authelia sees the prefixed path; traefik strips it before forwarding.
-            traefik.http.routers.library-rtr.middlewares: middlewares-authelia@file,library-strip@docker
+            # authentik sees the prefixed path; traefik strips it before forwarding.
+            traefik.http.routers.library-rtr.middlewares: middlewares-authentik@file,library-strip@docker
             traefik.http.middlewares.library-strip.stripprefix.prefixes: /library
             traefik.http.services.library-svc.loadbalancer.server.port: 8789
 
             # player route: public, but only under the unguessable PLAY_PATH.
-            # no authelia here, so a player can fetch segments directly; the
-            # selection API stays behind middles-authelia above.
+            # no authentik here, so a player can fetch segments directly; the
+            # selection API stays behind middlewares-authentik above.
             traefik.http.routers.library-play-rtr.rule: Host(`scraper.${DOMAINNAME}`) && (PathPrefix(`/${PLAY_PATH:?set PLAY_PATH, see example.env}/library/play`) || PathPrefix(`/${PLAY_PATH:?set PLAY_PATH, see example.env}/library/p`))
             traefik.http.routers.library-play-rtr.priority: 100
             traefik.http.routers.library-play-rtr.middlewares: library-public-strip@docker

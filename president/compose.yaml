@@ -6,7 +6,8 @@ include:
     - ./traefik/compose.yaml
 
     # auth + dashboard
-    - ./authelia/compose.yaml
+    # authentik replaces authelia: GitHub is the only way in, and one account is allowed
+    - ./authentik/compose.yaml
     - ./homepage/compose.yaml
 
     # services

@@ -15,8 +15,8 @@ services:
             - 80:80
             - 443:443
         labels:
-            # the dashboard is publicly routed but only reachable after authelia login
-            traefik.http.routers.traefik-rtr.middlewares: middlewares-authelia@file
+            # the dashboard is publicly routed but only reachable after an authentik login
+            traefik.http.routers.traefik-rtr.middlewares: middlewares-authentik@file
         volumes:
             - "${APP_ROOT}/traefik/logs:/logs"
             - "${APP_ROOT}/traefik/data:/data" # acme.json defined in traefik.yaml
@@ -32,7 +32,7 @@ services:
             # create it once with: docker compose exec crowdsec cscli bouncers add traefik-bouncer
             CROWDSEC_API_KEY: ${CROWDSEC_BOUNCER_LAPI_KEY:?needs a crowdsec bouncer key}
 
-            # bans used to be applied on every route, including the ones without authelia.
+            # bans used to be applied on every route, including the ones without authentik.
             # crowdsec is disabled for now (see the include in president/compose.yaml):
             # append middlewares-crowdsec@file back here to re-enable the bouncer
             TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_MIDDLEWARES: >-
