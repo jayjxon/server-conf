@@ -102,6 +102,23 @@ services:
             traefik.http.routers.authentik-rtr.rule: Host(`open.${DOMAINNAME}`)
             traefik.http.services.authentik-svc.loadbalancer.server.port: 9000
 
+            # The outpost's own endpoints have to answer on every gated host, without a
+            # session: a forward-auth login redirects the browser to
+            # https://<app>/outpost.goauthentik.io/callback, not to this host, and that
+            # request carries the OIDC code. Without this router the app itself answers
+            # the path, its forward auth asks for a login, and the browser loops between
+            # the portal and the app forever. Priority beats every app router (the
+            # highest of those is 200); the paths never overlap with app content.
+            traefik.http.routers.authentik-outpost.rule: >-
+                (Host(`${DOMAINNAME}`) ||
+                 Host(`traefik.${DOMAINNAME}`) ||
+                 Host(`dispatcharr.${DOMAINNAME}`) ||
+                 Host(`scraper.${DOMAINNAME}`) ||
+                 Host(`watch.${DOMAINNAME}`)) &&
+                PathPrefix(`/outpost.goauthentik.io/`)
+            traefik.http.routers.authentik-outpost.priority: 2000
+            traefik.http.routers.authentik-outpost.service: authentik-svc
+
             homepage.group: internal
             homepage.name: Authentik
             homepage.icon: sh-authentik.svg
