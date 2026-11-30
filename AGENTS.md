@@ -77,14 +77,18 @@ UI is not the source of truth and nothing is clicked.
     and `password_stage: null`, which is what leaves the page with nothing but the source
     button. There is no password login at all: `akadmin` and `jayjxon` both have no usable
     password, and recovery means editing the blueprint or `ak shell`, not a reset link.
--   **The Discord source is a second, optional file.** `20-discord.yaml` holds it and the row
-    that links one Discord identity to the plain `jay` user, and `authentik-init` applies it only
-    when `AUTHENTIK_DISCORD_CLIENT_ID` is set — a source with an empty client renders a button
-    that cannot work, so it stays unapplied until the application exists. Matching is
-    `identifier` (the numeric Discord user id, not the handle) precisely because the Discord
-    name and the authentik username differ; `username_link` would never match, and an id with
-    no `usersourceconnection` row is refused like any other unknown account. `jay` is in no
-    group, so it gets the forward-auth apps and nothing else.
+-   **The Discord source is a second, optional file, and declares no users.** `20-discord.yaml`
+    holds it and `authentik-init` applies it only when `AUTHENTIK_DISCORD_CLIENT_ID` and the
+    secret are set — a source with an empty client renders a button that cannot work, so it stays
+    unapplied until the application exists. Matching is `email_link`: people are added in
+    authentik's UI with the email their Discord account carries. `username_link` cannot work
+    (a Discord handle and an authentik username need not agree) and `identifier` would put the
+    account's numeric id in the repo or `.env`; like GitHub, there is **no enrollment flow**, so
+    an email that matches no user is refused and nobody can sign themselves up. The source is the generic
+    `openidconnect` type pointed at Discord's own URLs, **not** `discord`: that type hardcodes
+    `prompt=none`, so a first login comes back `consent_required` and the button can never
+    complete. The oidc type also needs `authorization_code_auth_method: post_body`, or its
+    client drops the id/secret from the token request.
 -   The source's `authentication_flow` must be `default-source-authentication`. It is the flow
     that runs **after GitHub returns** and it is what logs the matched user in; pointing it at
     `default-authentication-flow` (the identification screen) makes the callback render the
@@ -97,8 +101,14 @@ UI is not the source of truth and nothing is clicked.
     app answers that path instead, its own gate sends the browser back to the portal and the
     login loops the same way. `…/ping` answering `204` is the quick check.
 -   The brand is `authentik_brands.brand` (the model moved out of `authentik_core`), scoped by
-    `domain: ${DOMAINNAME}`, with `flow_recovery: null` and `flow_unenrollment: null`. Its
-    background is an external URL (Steam's CDN), so no asset lives in the repo.
+    `domain: ${DOMAINNAME}`, with `flow_recovery: null` and `flow_unenrollment: null`. The
+    title is `stuff`, and the logo, favicon and background are the PNGs in
+    `president/static/web/branding/`, served by the caddy container on the apex under
+    `/branding/` — a router with **no middleware**, because the login page fetches them
+    cross-origin and with no session (behind the homepage's forward auth they would be a 302
+    and the login page would render broken images). authentik's own default mark is replaced by
+    `branding_logo`, so nothing is uploaded into its media store, which the host does not serve
+    over HTTP at all (`/media/...` is a 404 through traefik).
 -   **Forward auth is one provider per gated host**, mode `forward_single`, each with its own
     application. Domain mode answered `404` for every host on 2026.8.7, and per-host providers
     also scope the session cookie to a single host instead of sharing one across `DOMAINNAME`

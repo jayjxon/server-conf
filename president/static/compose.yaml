@@ -27,6 +27,16 @@ services:
             traefik.enable: true
             traefik.http.services.static-svc.loadbalancer.server.port: 8080
             traefik.http.routers.static-rtr.rule: Host(`${DOMAINNAME}`) && PathPrefix(`/.well-known`)
+
+            # the login page's logo, favicon and background live in ./web/branding.
+            # the portal is on its own host, so these are fetched cross-origin and
+            # with no session: the router carries no middleware, which is why the
+            # files sit at an unguessable-detail-free but public path rather than
+            # behind the homepage's forward auth (a 302 to the login would be a
+            # broken image on the login page itself).
+            traefik.http.routers.static-branding-rtr.rule: Host(`${DOMAINNAME}`) && PathPrefix(`/branding/`)
+            traefik.http.routers.static-branding-rtr.priority: 200
+            traefik.http.routers.static-branding-rtr.service: static-svc
     error-pages:
         image: ghcr.io/tarampampam/error-pages:latest # using the latest tag is highly discouraged
         user: ${PUID}:${PGID}

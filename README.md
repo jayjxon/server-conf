@@ -90,7 +90,6 @@ cd ../media && cp example.env .env
 | `AUTHENTIK_ADMIN_EMAIL` | no | email on the admin account, defaults to a GitHub noreply address |
 | `AUTHENTIK_DISCORD_CLIENT_ID` | no | Discord OAuth2 client id, enables the Discord button (step 3) |
 | `AUTHENTIK_DISCORD_CLIENT_SECRET` | no | the same application's client secret |
-| `AUTHENTIK_DISCORD_USER_ID` | with Discord | numeric id of the Discord account that signs in as `jay` |
 | `PINGVIN_OIDC_CLIENT_SECRET` | yes | client secret handed to pingvin, generated in step 3 |
 | `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 9) |
 | `CROWDSEC_BOUNCER_LAPI_KEY` | yes | bouncer key, see step 6 |
@@ -188,10 +187,10 @@ The login is **GitHub only**, plus Discord once it is configured:
 -   that user is in `authentik Admins` and is a superuser, so it is the admin of authentik and
     of everything behind forward auth. There is no recovery flow, so losing access to the GitHub
     account means editing the blueprint by hand;
--   the only other account is `jay`, a plain user in no group, which exists so a Discord identity
-    has somewhere to land. It is linked by Discord **user id** (`user_matching_mode: identifier`)
-    rather than by name, because the Discord handle and the authentik username differ; the row
-    is in `20-discord.yaml`, so a different Discord account matches nothing and is refused.
+-   no other account is declared. Discord is admin-managed instead: add people in the UI
+    (*Directory → Users → Create*) with the email their Discord account carries, and the source
+    (`user_matching_mode: email_link`) signs them in as that user. It has **no enrollment flow**
+    either, so an email matching nobody is refused — nobody can sign themselves up.
 
 Create the OAuth app at <https://github.com/settings/developers> → *New OAuth App*:
 
@@ -207,11 +206,10 @@ Then put its two values in `president/.env` as `AUTHENTIK_GITHUB_CLIENT_ID` and
 For the optional Discord button, create an application at
 <https://discord.com/developers/applications> → *New Application* → *OAuth2*, add the redirect
 `https://open.DOMAINNAME/source/oauth/callback/discord/`, and set
-`AUTHENTIK_DISCORD_CLIENT_ID`, `AUTHENTIK_DISCORD_CLIENT_SECRET` and
-`AUTHENTIK_DISCORD_USER_ID` (the numeric id: Discord → Settings → Advanced → Developer Mode,
-then right-click the account → *Copy User ID*). With all three set, `authentik-init` applies
-`20-discord.yaml` and the login page shows both buttons; leave them empty and it shows GitHub
-alone. `AUTHENTIK_POSTGRESQL_PASSWORD` is baked into the database on
+`AUTHENTIK_DISCORD_CLIENT_ID` and `AUTHENTIK_DISCORD_CLIENT_SECRET`. With both set,
+`authentik-init` applies `20-discord.yaml` and the login page shows both buttons; leave them
+empty and it shows GitHub alone. A Discord user then logs in as the authentik user with the same
+email, so create that user in the UI first. `AUTHENTIK_POSTGRESQL_PASSWORD` is baked into the database on
 first start: rotating it later fails with `password authentication failed for user "authentik"`
 until `${APP_ROOT}/authentik/postgres` is wiped.
 
