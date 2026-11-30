@@ -10,7 +10,7 @@ and is pretty much only used for exposing the services I run on my local machine
 On the VPS, I have the following services running:
 
 -   [x] Traefik
--   [x] Authelia
+-   [x] Authentik
 -   [x] Homepage
 -   [x] Dispatcharr
 -   [x] Bazarr
@@ -31,7 +31,7 @@ On the local machine, I have the following services running:
 
 ## Repository layout
 
--   `president/` — the public VPS stack (traefik, authelia, homepage, remux, dispatcharr, bazarr, pingvin, static, crowdsec)
+-   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr, bazarr, pingvin, static, crowdsec)
 -   `media/` — the home server stack (traefik + tailscale nodes, *arrs, qbittorrent/gluetun, aria2, cross-seed)
 -   `common/` — socket proxy and traefik definitions shared by both stacks
 -   everything outside `president/` and `media/` at the top level is docs or devenv plumbing
@@ -54,9 +54,9 @@ Everything in this section has to be done once, in order, before the first
     `gluetun` and by both tailscale nodes). The president exit node needs `/dev/net/tun` and
     `NET_ADMIN` as well.
 -   A Cloudflare API token with `Zone -> DNS -> Edit` and `Zone -> Zone -> Read` on the zone.
--   DNS records (A/AAAA to the VPS): `DOMAINNAME` (apex), `auth.DOMAINNAME`,
+-   DNS records (A/AAAA to the VPS): `DOMAINNAME` (apex), `open.DOMAINNAME`,
     `traefik.DOMAINNAME`, `watch.DOMAINNAME`, `bazarr.DOMAINNAME`, `pingvin.DOMAINNAME`,
-    `dispatcharr.DOMAINNAME`.
+    `dispatcharr.DOMAINNAME`, `scraper.DOMAINNAME`.
     For media: `DOMAINNAME` (`media.domain.tld`) and `INTERNAL_DOMAINNAME`
     (`media.internal.domain.tld`) must resolve to the external / internal tailnet addresses.
 -   The VPS needs no GPU: remux only probes and relays streams, and the request tree lives
@@ -82,26 +82,26 @@ cd ../media && cp example.env .env
 | `CF_API_EMAIL` | yes | Cloudflare account email |
 | `CF_DNS_API_TOKEN` | yes | token described above |
 | `DISPATCHARR_SECRET_KEY` | yes | Django signing key, 50+ random alphanumerics (`openssl rand -hex 32`) |
-| `DISPATCHARR_SSO_USER` | no | dispatcharr user everyone signs in as, defaults to `admin` |
-| `AUTHELIA_OIDC_HMAC_SECRET` | yes | hmac key for authelia's oidc provider |
-| `PINGVIN_OIDC_CLIENT_SECRET` | yes | plaintext client secret handed to pingvin |
-| `PINGVIN_OIDC_CLIENT_SECRET_HASH` | yes | pbkdf2 hash of the same secret, single-quoted |
-| `AUTHELIA_ADMIN_PASSWORD_HASH` | yes | argon2id digest of the admin password, single-quoted (step 3) |
-| `AUTHELIA_SESSION_SECRET` | yes | 32+ random bytes, hex |
-| `AUTHELIA_STORAGE_ENCRYPTION_KEY` | yes | 32+ random bytes, hex |
+| `DISPATCHARR_SSO_USER` | no | dispatcharr user everyone signs in as, defaults to `jayjxon` |
+| `AUTHENTIK_SECRET_KEY` | yes | authentik's signing key, 50+ random chars (step 3) |
+| `AUTHENTIK_POSTGRESQL_PASSWORD` | yes | password of authentik's own postgres (step 3) |
+| `AUTHENTIK_GITHUB_CLIENT_ID` | yes | the GitHub OAuth app's client id (step 3) |
+| `AUTHENTIK_GITHUB_CLIENT_SECRET` | yes | the GitHub OAuth app's client secret (step 3) |
+| `AUTHENTIK_ADMIN_EMAIL` | no | email on the single account, defaults to a GitHub noreply address |
+| `PINGVIN_OIDC_CLIENT_SECRET` | yes | client secret handed to pingvin, generated in step 3 |
 | `CROWDSEC_BOUNCER_LAPI_KEY` | yes | bouncer key, see step 6 |
 | `PINGVIN_STORAGE_SIZE_MEGABITS` | only for `setup.sh` | see step 4 |
 | `UPTIME_KUMA_SLUG` | no | extra homepage widget |
 | `TAILSCALE_EXIT_NODE_AUTHKEY` | only for the exit node | tailscale auth key, see the exit node section |
 
-Generate the authelia secrets:
+Generate the authentik secrets:
 
 ```bash
-echo "AUTHELIA_SESSION_SECRET=$(openssl rand -hex 32)" >> .env
-echo "AUTHELIA_STORAGE_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> .env
+echo "AUTHENTIK_SECRET_KEY=$(openssl rand -hex 50)" >> .env
+echo "AUTHENTIK_POSTGRESQL_PASSWORD=$(openssl rand -hex 32)" >> .env
 ```
 
-`AUTHELIA_ADMIN_PASSWORD_HASH` is generated in step 3, it needs the password itself.
+The GitHub OAuth app's two values and `AUTHENTIK_ADMIN_EMAIL` are filled in step 3.
 
 #### media/.env
 
@@ -138,7 +138,7 @@ president:
 
 ```bash
 cd president && . ./.env
-mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authelia/config,crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},bazarr/config,pingvin/{data,images,uploads/uploads},tailscale/{data,cache}}
+mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authentik/{media,certs,postgres,redis},crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},bazarr/config,pingvin/{data,images,uploads/uploads},tailscale/{data,cache}}
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
@@ -153,9 +153,9 @@ chown -R "$PUID:$PGID" "$APP_ROOT" "$DATA_MOUNT_DIR" "$QBITTORRENT_INCOMPLETE_MO
 
 Notes:
 
--   `${APP_ROOT}/authelia/config` holds authelia's state (`db.sqlite3`, `notifications.txt`).
-    The configuration and the users database are mounted in from the repo, so only the state
-    lives here, and it must stay writable by `PUID`.
+-   `${APP_ROOT}/authentik` holds authentik's own state: `postgres` (the database), `redis`
+    (cache and sessions), `media` (generated icons and uploaded files) and `certs` (the signing
+    keypair it generates on first start). All of it is host state, none of it is in the repo.
 -   `${APP_ROOT}/crowdsec/{config,data,logs}` is populated by the crowdsec image on first start.
     crowdsec runs as root (the image bootstraps its config with `rsync` from a root-owned
     `/staging`), so those directories only need to be writable by root.
@@ -164,88 +164,91 @@ Notes:
 -   `${APP_ROOT}/dispatcharr/data` is everything dispatcharr owns — its postgres and redis
     run inside the container, so nothing else on the host or network is needed.
 
-### 3. Configure Authelia
+### 3. Configure authentik
 
-Authelia reads its configuration straight out of the repo, there is no render step:
+Authentik is the identity provider, and its whole configuration is one file in the repo,
+`president/authentik/blueprints/10-stack.yaml`, mounted read-only at `/blueprints/custom` and
+applied on start. Nothing here is configured by clicking: the blueprint states the group, the
+single user, the GitHub source, the login stage, the brand, the pingvin OIDC client, one
+forward-auth provider per gated host, and the assignment to the embedded outpost.
 
--   `president/authelia/config/configuration.yml` is mounted read-only at
-    `/config/configuration.yml`, and authelia expands its `${...}` placeholders itself
-    (`X_AUTHELIA_CONFIG_FILTERS=expand-env`);
--   the session secret and the storage encryption key are set through authelia's own
-    environment variables, `AUTHELIA_SESSION_SECRET` and
-    `AUTHELIA_STORAGE_ENCRYPTION_KEY`;
--   `/config/users_database.yml` is a compose config built from
-    `AUTHELIA_ADMIN_PASSWORD_HASH`, i.e. the `admin` user with `admin@DOMAINNAME` in `admins`.
+The login is **GitHub only**:
 
-Generate the digest and append it to `.env` in **single quotes**:
+-   the identification stage has no user fields and no password stage, so the page renders the
+    GitHub button and nothing else — there is no username/password form to attack;
+-   the source matches on username and has **no enrollment flow**, so GitHub account `jayjxon`
+    maps onto the user the blueprint creates, and any other GitHub account is refused rather
+    than provisioned;
+-   that user is in `authentik Admins` and is a superuser, so it is the admin of authentik and
+    of everything behind forward auth. There is no second account and no recovery flow, so
+    losing access to the GitHub account means editing the blueprint by hand.
+
+Create the OAuth app at <https://github.com/settings/developers> → *New OAuth App*:
+
+| Field | Value |
+| --- | --- |
+| Application name | anything, e.g. `president` |
+| Homepage URL | `https://open.DOMAINNAME` |
+| Authorization callback URL | `https://open.DOMAINNAME/source/oauth/callback/github/` |
+
+Then put its two values in `president/.env` as `AUTHENTIK_GITHUB_CLIENT_ID` and
+`AUTHENTIK_GITHUB_CLIENT_SECRET`. `AUTHENTIK_POSTGRESQL_PASSWORD` is baked into the database on
+first start: rotating it later fails with `password authentication failed for user "authentik"`
+until `${APP_ROOT}/authentik/postgres` is wiped.
+
+A plain `up -d` does **not** re-apply a changed blueprint: the file is watched, and the file
+event triggers an apply, but values that end up inside a running container need a recreate:
 
 ```bash
-cd president
-docker run --rm authelia/authelia:4.39.28 \
-    authelia crypto hash generate argon2 --password 'your-password' |
-    sed -n 's/^Digest: //p' |
-    xargs -I{} echo "AUTHELIA_ADMIN_PASSWORD_HASH='{}'" >> .env
+docker compose up -d --force-recreate authentik-server authentik-worker
+docker compose up -d authentik-init        # one-shot, re-applies the blueprint
 ```
 
-The quoting matters: compose interpolates `.env` values, so an unquoted
-`$argon2id$v=19$...` loses everything after the first `$`. Single quotes (or doubling every
-`$`) keep it intact. To change the password later, regenerate the hash and recreate the
-container — a plain `up -d` leaves it on the config it was created with, so the new hash is
-only picked up by a recreate:
-
-```bash
-docker compose up -d --force-recreate authelia
-```
+The background artwork (the Steam page image), the dark theme and the login CSS are part of the
+blueprint too; the artwork is an external URL, so nothing has to be copied onto the host.
 
 #### OIDC for pingvin share
 
-Authelia is the OIDC provider. The client is declared in `configuration.yml` (id `pingvin`,
-callback `https://pingvin.DOMAINNAME/api/oauth/callback/oidc`) and its secrets live in `.env`,
-so nothing is clicked in a UI. Two things must exist before authelia starts:
+Authentik is the OIDC provider, and the client is part of the blueprint (id `pingvin`, callback
+`https://pingvin.DOMAINNAME/api/oauth/callback/oidc`). Its issuer is
+`https://open.DOMAINNAME/application/o/pingvin/`, which is what `president/pingvin/compose.yaml`
+points at. Only the client secret is a value in `.env`:
 
 ```bash
 cd president && . ./.env
-
-# signing key: generated once, kept next to authelia's state
-mkdir -p "$APP_ROOT/authelia/config/oidc"
-openssl genrsa -out "$APP_ROOT/authelia/config/oidc/issuer.pem" 4096
-chmod 600 "$APP_ROOT/authelia/config/oidc/issuer.pem"
-
-# client secret: plaintext for pingvin, pbkdf2 hash for authelia
-SECRET=$(openssl rand -hex 32)
-echo "PINGVIN_OIDC_CLIENT_SECRET=$SECRET" >> .env
-docker run --rm --entrypoint authelia authelia/authelia:4.39.28 \
-    crypto hash generate pbkdf2 --password "$SECRET" |
-    sed -n 's/^Digest: //p' |
-    xargs -I{} echo "PINGVIN_OIDC_CLIENT_SECRET_HASH='{}'" >> .env
-
-echo "AUTHELIA_OIDC_HMAC_SECRET=$(openssl rand -hex 32)" >> .env
+echo "PINGVIN_OIDC_CLIENT_SECRET=$(openssl rand -hex 32)" >> .env
 ```
+
+The signing key is authentik's own generated keypair, so there is no key file to create here.
 
 Pingvin's own settings are a compose config mounted at `/opt/app/config.yaml`: the app name,
 URL, cookie and registration flags that were set in its UI, plus the OIDC client. While that
 file exists, pingvin's admin UI is read-only for those keys — change the values in
 `president/pingvin/compose.yaml` and recreate the container instead.
 
-1.  Authelia protects **four** routes — the homepage at `DOMAINNAME`, the traefik dashboard at
-    `traefik.DOMAINNAME`, dispatcharr at `dispatcharr.DOMAINNAME` and bazarr at
-    `bazarr.DOMAINNAME`. The last two are narrower than the other two: their access-control
-    rules require the `admins` group, so any other authelia user is refused with 403. That
-    group is the `groups:` list on the user in `president/authelia/compose.yaml`.
+1.  Forward auth covers **six** hosts, each with its own provider and application: the homepage
+    at `DOMAINNAME`, the traefik dashboard at `traefik.DOMAINNAME`, dispatcharr at
+    `dispatcharr.DOMAINNAME`, bazarr at `bazarr.DOMAINNAME`, `scraper.DOMAINNAME` (the library,
+    anime and stream-gateway admin routes) and `watch.DOMAINNAME/admin` — only the remux
+    dashboard, since the Jellyfin-compatible API on that host has to keep working for clients.
+    One provider per host also scopes the session cookie to that host instead of handing every
+    subdomain the same one.
 
-    `watch.`, `pingvin.`, `static` (`.well-known`) and the `auth.` portal itself are public;
-    remux enforces its own auth and pingvin signs in through authelia's OIDC provider.
+    `pingvin.` signs in through authentik's OIDC provider, `seerr.` keeps its own login, and
+    `watch.` (outside `/admin`), the `PLAY_PATH` player routes and `.well-known` are public.
 
-    Three things inside dispatcharr are `bypass`, because a player fetches them itself and
-    cannot complete a login redirect: `/proxy/vod/…`, the XC endpoints (`player_api.php` and
-    friends, `/live|movie|series|timeshift/…`), and the VOD artwork proxies
+    Three things inside dispatcharr are public, because a player fetches them itself and cannot
+    complete a login redirect: `/proxy/vod/…`, the XC endpoints (`player_api.php` and friends,
+    `/live|movie|series|timeshift/…`), and the VOD artwork proxies
     `/api/vod/{movies,series,episodes}/<id>/image` and `/api/vod/vodlogos/<id>/cache` —
     dispatcharr rewrites every poster to those two image actions, and without the exemption
-    TiviMate received the portal's `302` instead of the JPEG. Everything else on that host
-    still needs `admins`.
+    TiviMate received the portal's `302` instead of the JPEG. Those paths are on a separate
+    router that also strips any incoming `X-authentik-username`, so a client cannot hand itself
+    an identity there. Everything else on that host needs the login.
 
-2.  The first login also enrols a TOTP device (the `totp` section is enabled), so have an
-    authenticator app ready.
+2.  There is no second factor to enrol: GitHub is the factor. The account is the only one the
+    source will ever match, so the security of the stack is the security of that GitHub account
+    — turn on 2FA there.
 
 ### 4. Pingvin storage image (optional)
 
@@ -274,28 +277,29 @@ CROWDSEC_BOUNCER_LAPI_KEY=placeholder docker compose up -d socket-proxy crowdsec
 
 # 2. register the bouncer (step 6) and write the real key into .env
 
-# 3. now everything else can come up, traefik and authelia included
+# 3. now everything else can come up, traefik and authentik included
 docker compose up -d
 docker compose ps
 ```
 
-Order matters in one place: `traefik` needs `socket-proxy` (compose enforces it). `authelia`
-has no render step, it starts straight from the mounted config.
+Order matters in one place: `traefik` needs `socket-proxy` (compose enforces it). `authentik`
+has no render step either — it starts from the mounted blueprint, plus its one-shot
+`authentik-init` which re-applies it once the server is healthy.
 
-Dispatcharr sits behind authelia, so the first visit redirects to `auth.DOMAINNAME`. It keeps no
-login of its own: the router adds a `Remote-User` header, and dispatcharr exchanges that header
-for a session on every page load. It needs `DISPATCHARR_SECRET_KEY` in `.env` (mapped to
+Dispatcharr sits behind forward auth, so the first visit redirects to `open.DOMAINNAME`. It keeps
+no login of its own: the router adds an `X-authentik-username` header, and dispatcharr exchanges
+that header for a session on every page load. It needs `DISPATCHARR_SECRET_KEY` in `.env` (mapped to
 `DJANGO_SECRET_KEY`): the image generates one into `/data` on first boot, but releases from
 0.13.1 on fail to start when a fresh volume has none.
 
 That hand-off is automatic: `dispatcharr-init` in the compose file shares dispatcharr's network
 namespace (its postgres and redis live inside that container, so `localhost` is the only route to
-them), waits for the database, and ensures the `admin` user and the `reverse_proxy_auth` row
+them), waits for the database, and ensures the `jayjxon` user and the `reverse_proxy_auth` row
 exist. It runs on every `docker compose up -d`, does nothing once they are there, and exits 0. If
 it ever fails, `docker compose logs dispatcharr-init` says why. Without that user the UI serves
 the first-run setup page instead, which refuses connections from outside the local network.
 
-The header value is `DISPATCHARR_SSO_USER` (default `admin`) and has to match that username;
+The header value is `DISPATCHARR_SSO_USER` (default `jayjxon`) and has to match that username;
 change the two together and recreate the container. The header is only believed when the
 request comes from `DISPATCHARR_TRUSTED_PROXIES` (traefik's single fixed address, pinned in the
 compose file), and traefik overwrites it on the way in, so a client cannot set it for itself.
@@ -314,7 +318,7 @@ cd president && . ./.env
 sudo chown -R "$PUID:$PGID" "$APP_ROOT/dispatcharr/vods"
 ```
 
-Then, in bazarr (`https://bazarr.DOMAINNAME`, behind authelia, admins only):
+Then, in bazarr (`https://bazarr.DOMAINNAME`, behind the portal login):
 
 1.  Settings → General → Security: leave the authentication type on **No Authentication**. The
     router is the gate, the same arrangement dispatcharr uses.
@@ -373,7 +377,7 @@ Things to know:
     not start.
 -   CrowdSec reads `${APP_ROOT}/traefik/logs/traefik-access.log` (mounted read-only as
     `/var/log/traefik`), so keep traefik's access log enabled.
--   Bans are applied on every route, including the public ones and the authelia portal, and
+-   Bans are applied on every route, including the public ones and the authentik portal, and
     visitors get `president/traefik/ban.html`.
 
 ### 7. Start the media stack
@@ -405,24 +409,28 @@ The *arrs and qbittorrent only publish inside the tailnet: `sonarr.`, `radarr.`,
 ### 8. Post-deploy verification
 
 ```bash
-curl -sI https://traefik.DOMAINNAME | head -1     # 302 to auth.DOMAINNAME
-curl -sI https://DOMAINNAME | head -1             # 302 to auth.DOMAINNAME
-curl -sI https://pingvin.DOMAINNAME | head -1     # 200 straight from pingvin
-curl -s  https://auth.DOMAINNAME/api/health       # {"status":"OK"}
-curl -sI https://dispatcharr.DOMAINNAME | head -1 # 302 to auth.DOMAINNAME
-curl -sI https://bazarr.DOMAINNAME | head -1     # 302 to auth.DOMAINNAME
+curl -sI https://traefik.DOMAINNAME | grep -i ^location     # https://open.DOMAINNAME/application/o/authorize/…
+curl -sI https://DOMAINNAME | grep -i ^location             # the same
+curl -sI https://scraper.DOMAINNAME | grep -i ^location     # the same; /PLAY_PATH/… stays 200
+curl -sI https://watch.DOMAINNAME/admin | grep -i ^location # the same
+curl -s -o /dev/null -w '%{http_code}\n' https://open.DOMAINNAME/-/health/live/   # 204
+curl -sI https://pingvin.DOMAINNAME | head -1             # 302 to its own login, not the portal
+curl -sI https://dispatcharr.DOMAINNAME | grep -i ^location # the same as the others
+curl -sI https://bazarr.DOMAINNAME | grep -i ^location     # the same
 ```
 
 If traefik answers `404` for a host, the router label is wrong. If it answers `502`, the
-service is not on the `traefik` network. If authelia answers `403`, the session cookie domain
-does not match `DOMAINNAME`.
+service is not on the `traefik` network. If a gated host answers `500` with
+`configuration error`, the outpost has no provider for that hostname. If the redirect points at
+`localhost` instead of `open.DOMAINNAME`, the embedded outpost's `authentik_host` is unset —
+re-apply the blueprint (`docker compose up -d authentik-init`).
 
 ### The president stack stands alone
 
 Nothing in `president/` talks to the media host at runtime: no `depends_on` points at a
 remote service, traefik only reads the local docker socket proxy, and every bind mount lives
 under `APP_ROOT` on the VPS. Powering the media machine off costs you the *arrs, not the VPS
-— remux, dispatcharr, pingvin, homepage, authelia and the dashboard keep serving.
+— remux, dispatcharr, pingvin, homepage, authentik and the dashboard keep serving.
 
 Two rules keep it that way when adding services:
 
@@ -438,8 +446,8 @@ Two rules keep it that way when adding services:
 | Config | How it gets in | To apply a change |
 | --- | --- | --- |
 | `president/homepage/config/` | mounted straight onto `/app/config` | `docker compose restart homepage` |
-| `president/authelia/config/configuration.yml` | bind-mounted read-only, `${...}` expanded by authelia | `docker compose up -d --force-recreate authelia` |
-| `AUTHELIA_ADMIN_PASSWORD_HASH` in `.env` | becomes `/config/users_database.yml` through a compose config, see step 3 | `docker compose up -d --force-recreate authelia` |
+| `president/authentik/blueprints/10-stack.yaml` | bind-mounted read-only at `/blueprints/custom`, applied by authentik on start and again by `authentik-init` | `docker compose up -d authentik-init` |
+| `AUTHENTIK_*` in `.env` | authentik's own environment (secret key, postgres password, GitHub client) and the blueprint's `!Env` values | `docker compose up -d --force-recreate authentik-server authentik-worker && docker compose up -d authentik-init` |
 | `president/crowdsec/config/` | mounted as-is (acquis + whitelist) | `docker compose restart crowdsec` |
 | `${APP_ROOT}/dispatcharr/data` | plain bind mount at `/data` | `docker compose restart dispatcharr` |
 | `${APP_ROOT}/dispatcharr/vods` | VOD `.strm` tree, `/VODS` in dispatcharr, `/data/vods` (writable) in bazarr | `docker compose up -d dispatcharr bazarr` |

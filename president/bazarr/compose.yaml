@@ -30,12 +30,12 @@ services:
         labels:
             traefik.enable: true
 
-            # no login of its own, exactly like dispatcharr: authelia is the gate. bazarr's
+            # no login of its own, exactly like dispatcharr: authentik is the gate. bazarr's
             # native oidc login only exists in releases newer than the stable image, so
-            # forward auth is what protects it, and the authelia rule for this host limits
+            # forward auth is what protects it, and the forward-auth policy for this stack limits
             # it to the admins group
             traefik.http.routers.bazarr-rtr.rule: Host(`bazarr.${DOMAINNAME}`)
-            traefik.http.routers.bazarr-rtr.middlewares: middlewares-authelia@file
+            traefik.http.routers.bazarr-rtr.middlewares: middlewares-authentik@file
             traefik.http.services.bazarr-svc.loadbalancer.server.port: 6767
 
             homepage.group: media

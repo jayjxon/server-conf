@@ -17,7 +17,7 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 
 ## Layout
 
--   `president/` — the public stack (traefik, authelia, homepage, remux, dispatcharr,
+-   `president/` — the public stack (traefik, authentik, homepage, remux, dispatcharr,
     pingvin, static, crowdsec, exit node).
 -   `media/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
     aria2, cross-seed).
@@ -28,17 +28,19 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 
 ## How configuration reaches a container
 
-There is no init script or renderer sidecar anywhere in this repo. The three patterns below
-cover every case; prefer them in this order before inventing anything else.
+There is no config renderer anywhere in this repo; the one-shot `<service>-init` containers
+(`authentik-init`, `remux-init`, `dispatcharr-init`) exist for state the programs keep in their
+own database, not to write config. The three patterns below cover every case; prefer them in
+this order before inventing anything else.
 
 1.  **Bind mount the file read-only and let the program expand it.** Traefik reads its rules
-    from `common/traefik/rules/`; authelia reads `president/authelia/config/configuration.yml`
-    with `X_AUTHELIA_CONFIG_FILTERS=expand-env` and expands `${DOMAINNAME}` itself.
+    from `common/traefik/rules/`; authentik reads `president/authentik/blueprints/10-stack.yaml`
+    and interpolates `!Env` values itself.
 2.  **Compose `configs:` with inline `content:`** for small generated files that need a value
-    from `.env`. Compose interpolates `${VAR}` into the content and mounts it in. Used for the
-    authelia users database and the two `/.well-known` JSON files.
+    from `.env`. Compose interpolates `${VAR}` into the content and mounts it in. Used for
+    traefik's `/.well-known` JSON files and pingvin's `config.yaml`.
 3.  **The program's own environment variables** for secrets and scalar settings, e.g.
-    `AUTHELIA_SESSION_SECRET`, `AUTHELIA_STORAGE_ENCRYPTION_KEY`.
+    `AUTHENTIK_SECRET_KEY`, `AUTHENTIK_POSTGRESQL_PASSWORD`, `AUTHENTIK_GITHUB_CLIENT_SECRET`.
 
 Two things that follow from this:
 
@@ -61,38 +63,48 @@ Two things that follow from this:
 -   `docker compose config -q` is the cheap validation step; it catches missing variables and
     malformed includes without touching anything running.
 
-## Authelia
+## authentik
 
--   `configuration.yml` is mounted read-only; placeholders are `${...}`, expanded by authelia.
--   The users database is a compose config built from `AUTHELIA_ADMIN_PASSWORD_HASH`, an argon2id
-    digest. Generate it with:
+Pinned to `ghcr.io/goauthentik/server:2026.8.7`. The whole configuration is
+`president/authentik/blueprints/10-stack.yaml`, mounted read-only at `/blueprints/custom`; the
+UI is not the source of truth and nothing is clicked.
 
-    ```bash
-    docker run --rm --entrypoint authelia authelia/authelia:4.39.28 \
-        authelia crypto hash generate argon2 --password 'the-password'
-    ```
-
-    Note `--entrypoint authelia`: the image's entrypoint script `exec`s its arguments, so
-    `docker run … crypto hash …` fails with "crypto: not found".
--   Verify a password without a browser: `POST /api/firstfactor` returns `200` for a correct
-    password and `401` for a wrong one.
--   Users live in the file backend; the second factor (TOTP) enrolment is stored in
-    `db.sqlite3` under `APP_ROOT`, so a lost authenticator means clearing that identity, not
-    resetting the password.
--   `identity_providers.oidc` makes authelia the provider for pingvin share. The signing key is
-    generated once at `APP_ROOT/authelia/config/oidc/issuer.pem` and handed over as
-    `AUTHELIA_IDENTITY_PROVIDERS_OIDC_ISSUER_PRIVATE_KEY_FILE`; the hmac secret and the client
-    hash are plain variables in `.env`.
--   A variable referenced as `${...}` inside `configuration.yml` has to be in the authelia
-    container's environment — the `expand-env` filter sees nothing else. Referencing an
-    unset one expands to an empty string, which surfaces as `option 'x' is required`.
--   OIDC client secrets are **pbkdf2 hashes**, not plaintext: the plaintext value goes to the
-    client, the hash into `configuration.yml`. Both contain `$`, so the hash is single-quoted
-    in `.env` like the argon2 digest.
--   `access_control` `resources` regexes are matched against the whole request URI, query
-    string included. A path pattern for something like `/api/vod/movies/1/image/?kind=…`
-    needs `(\?.*)?$` (and often `/?` for the trailing slash) or the rule silently never
-    matches and the request falls through to the next rule.
+-   **One account, GitHub only.** The source is `user_matching_mode: username_link` with
+    `enrollment_flow: null`, so the user the blueprint creates (`jayjxon`, in
+    `authentik Admins`, superuser) is the only identity it will ever match — any other GitHub
+    account is refused rather than provisioned. The identification stage has `user_fields: []`
+    and `password_stage: null`, which is what leaves the page with nothing but the source
+    button. There is no password login at all: `akadmin` and `jayjxon` both have no usable
+    password, and recovery means editing the blueprint or `ak shell`, not a reset link.
+-   The brand is `authentik_brands.brand` (the model moved out of `authentik_core`), scoped by
+    `domain: ${DOMAINNAME}`, with `flow_recovery: null` and `flow_unenrollment: null`. Its
+    background is an external URL (Steam's CDN), so no asset lives in the repo.
+-   **Forward auth is one provider per gated host**, mode `forward_single`, each with its own
+    application. Domain mode answered `404` for every host on 2026.8.7, and per-host providers
+    also scope the session cookie to a single host instead of sharing one across `DOMAINNAME`
+    with the public apps. A provider with no application is a `404` (traefik shows a broken
+    request, not a login page) and a provider not listed on the embedded outpost is the same.
+-   The outpost needs `config.authentik_host` set to the **public** URL
+    (`https://open.DOMAINNAME`). That value is what it puts in the
+    `application/o/authorize/` redirect an unauthenticated browser gets; when it is empty the
+    redirect is `http://localhost` and login cannot start. `authentik_host_browser` applies to
+    standalone outposts only (goauthentik/authentik#12738).
+-   Blueprints are discovered in filesystem order, and the system ones create the default flows,
+    signing key and scope mappings a custom blueprint references. On a fresh database the custom
+    one can be applied first and fail on a missing flow, so `authentik-init` re-applies it once
+    the server is healthy. `ak apply_blueprint` exits **0** even when the blueprint is invalid —
+    it prints `Blueprint invalid`, which is what the init container greps for.
+-   Debug with `docker compose exec authentik-server ak shell -c '<python>'` and
+    `ak apply_blueprint /blueprints/custom/10-stack.yaml`. `state: present` updates the fields
+    an entry lists and leaves generated values (client secrets, keys) alone. `!KeyOf` resolves
+    within the file; `!Find` needs the row to exist already.
+-   The pingvin OIDC client is in the same blueprint; its slug is the issuer path
+    (`/application/o/pingvin/`), and only the plaintext client secret is in `.env`. The signing
+    key is authentik's own generated keypair.
+-   `authentik-postgresql` and `authentik-redis` are on a private `authentik` network; only the
+    server and worker join `traefik`, and nothing but traefik publishes a port. Changing
+    `AUTHENTIK_POSTGRESQL_PASSWORD` after first start fails with `password authentication failed
+    for user "authentik"` until `${APP_ROOT}/authentik/postgres` is wiped.
 
 ## Pingvin Share
 
@@ -127,10 +139,10 @@ Two things that follow from this:
 
 ## Dispatcharr
 
--   It keeps no login of its own. The router carries authelia's forward-auth **plus** a headers
-    middleware that sets `Remote-User`; dispatcharr reads the `reverse_proxy_auth` CoreSettings
-    row (header `Remote-User`) and its SPA calls `POST /api/accounts/auth/proxy-login/` on load
-    to swap the header for a JWT.
+-   It keeps no login of its own. The router carries authentik's forward-auth **plus** a
+    headers middleware that sets `X-authentik-username`; dispatcharr's `reverse_proxy_auth`
+    CoreSettings row names that header and its SPA calls `POST /api/accounts/auth/proxy-login/`
+    on load to swap it for a JWT.
 -   Both halves live in dispatcharr's own database, i.e. host state rather than repo state, so
     they are created by `dispatcharr-init`: a one-shot sidecar that shares the container's
     network namespace (postgres and redis run inside it, so `localhost` is the only way to
@@ -141,55 +153,71 @@ Two things that follow from this:
     the compose file pins traefik's single fixed address (`/32`, its `ipv4_address` on the
     `traefik` network) instead of the whole subnet. Traefik overwrites the header, so a client
     cannot assert an identity of its own — the middleware, not the app, is the gate.
--   Because everyone arrives as that one account, access is limited in authelia: its
-    access-control rule for `dispatcharr.DOMAINNAME` carries `subject: group:admins`. A user
-    outside the group gets a 403 from the portal and never reaches the app.
+-   Because everyone arrives as that one account, the only identity that can reach the app is
+    the GitHub-backed user: another account cannot exist (no enrollment flow), so there is no
+    "other user" to refuse.
+-   The provider's 24/7 channels probe slowly: the upstream takes ~8s to connect and ffprobe
+    needs another ~12–14s before it reports stream info (H.264 + E-AC3 + a private-data
+    track, against ~1s for a normal news channel). Remux probes before playback and kills
+    ffprobe at `ProbeTimeoutSecs` (20s by default), so the first play after idle used to fail
+    with `stream probe failed — no usable streams`. That is why the same channel plays in
+    dispatcharr's own player, which just consumes the TS. Both ends are raised by the init
+    scripts: remux's `ProbeTimeoutSecs` to 60 in `president/remux/init.py`, and
+    dispatcharr's `channel_shutdown_delay` to 60s in `dispatcharr-init`, the latter because
+    at the 0s default the channel is torn down between the probe's close and playback's
+    reopen and the reopen gets a `503` (`Teardown or pending shutdown`).
 
 ## What is public
 
 Only `traefik` publishes ports (80/443); every other container uses `expose`, so nothing is
 reachable except through a router. Everything the internet can reach without a session:
 
--   `auth.DOMAINNAME` — the portal itself, `bypass` by necessity, throttled by authelia's
-    regulation (3 tries / 2 min, 5 min ban);
--   `seerr.DOMAINNAME` — **no** authelia middleware: seerr's own local login is the
-    gate, and its `/api/v1/auth/*` endpoints carry the same per-IP throttle;
--   `watch.DOMAINNAME` — **no** authelia middleware: remux has its own accounts, so the login
-    endpoint is throttled per IP; the Jellyfin-compatible API on that host is
-    the whole product, so anything that needed a session would need a client change;
--   `pingvin.DOMAINNAME` — OIDC through authelia, deliberately, plus its public share links
+-   `open.DOMAINNAME` — the portal itself, by necessity: the login page, the OAuth source
+    callback, the flow endpoints and `/outpost.goauthentik.io/*`. There is no password to guess
+    (GitHub is the only source) so the usual credential-stuffing surface does not exist, but the
+    page is the one thing that must answer without a session;
+-   `seerr.DOMAINNAME` — **no** forward-auth middleware: seerr's own local login is the
+    gate, and its `/api/v1/auth/*` endpoints carry a per-IP throttle;
+-   `watch.DOMAINNAME` — **no** forward-auth middleware outside `/admin`: remux has its own
+    accounts, so the login endpoint is throttled per IP; the Jellyfin-compatible API on that
+    host is the whole product, so anything that needed a session would need a client change;
+-   `pingvin.DOMAINNAME` — OIDC through authentik, deliberately, plus its public share links
     (share registration and unauthenticated shares are both off in its config);
 -   `dispatcharr.DOMAINNAME/proxy/vod/**`, the XC endpoints (`get|player_api|panel_api|xmltv.php`,
     `/live|movie|series|timeshift/`) and the VOD artwork proxies
-    (`/api/vod/{movies,series,episodes}/<id>/image`, `/api/vod/vodlogos/<id>/cache`) — `bypass`,
-    because a player fetches them itself and cannot complete a redirect. The artwork pair matters:
-    dispatcharr rewrites every poster to those image actions, so without them TiviMate got the
-    portal's `302` and showed no posters at all (fixed 2026-11-29). They are the only `/api/`
-    paths exempt, and both are `AllowAny` in the app, so only image bytes are public. Traversal
-    still does not widen the API: traefik normalises the path before authelia matches, so
-    `/proxy/vod/../api/vod/movies/` reaches the admin-gated detail endpoint, and everything else
-    on that host is `group:admins`;
+    (`/api/vod/{movies,series,episodes}/<id>/image`, `/api/vod/vodlogos/<id>/cache`) — on a
+    second, public router, because a player fetches them itself and cannot complete a redirect.
+    The artwork pair matters: dispatcharr rewrites every poster to those image actions, so
+    without them TiviMate got the portal's `302` and showed no posters at all (fixed 2026-11-29).
+    They are the only `/api/` paths exempt, and both are `AllowAny` in the app, so only image
+    bytes are public. That router also strips any incoming `X-authentik-username` and is ordered
+    above the gated one. Traversal still does not widen the API: traefik normalises the path
+    before the routers match, so `/proxy/vod/../api/vod/movies/` lands on the gated router;
 -   `scraper.DOMAINNAME/PLAY_PATH/{play,anime,library}/**` — the player routes, with **no**
-    authelia middleware, because a `.strm` consumer cannot complete a redirect. `PLAY_PATH` is
-    an unguessable segment carried by every `.strm` and manifest; without it the same paths
-    fall through to the admins-only scraper router and redirect to the portal. Changing it
-    rewrites the `.strm` files on the next container start;
+    forward-auth middleware, because a `.strm` consumer cannot complete a redirect. `PLAY_PATH`
+    is an unguessable segment carried by every `.strm` and manifest; without it the same paths
+    fall through to the gated scraper router and redirect to the portal. Changing it rewrites
+    the `.strm` files on the next container start;
 -   `/.well-known/*` on the apex (matrix + OpenID discovery, for federation that does not
     exist yet) and the error-page catch-all, which answers any unknown Host.
 
 Known gaps, currently deliberate rather than fixed:
 
--   `access_control.default_policy` is `one_factor`, and **no TOTP/WebAuthn is enrolled**
-    (`totp_configurations` is empty), so a password alone opens the homepage, the dashboard,
-    dispatcharr and bazarr. `two_factor` is the one-line policy change, but the second factor
-    has to be enrolled first.
--   CrowdSec is disabled (above), so nothing bans abusive IPs at the edge. Authelia's
-    regulation covers the portal; remux and seerr rely on `middlewares-login-guard`
-    (5/min per IP, `429`, no ban) for the same job. Re-enabling CrowdSec needs a whitelist for
-    your own address and an exclusion for dispatcharr's artwork 404s.
+-   There is exactly one identity and it is the GitHub account: no second user, no password, no
+    second factor in authentik itself. The stack's security is therefore that GitHub account's —
+    **2FA on GitHub is the whole second factor**, and losing the account means editing the
+    blueprint. A `PolicyBinding` restricting the forward-auth applications to the group would be
+    defence in depth only, and the proxy serializer has no `policies` field, so it is not there.
+-   CrowdSec is disabled (above), so nothing bans abusive IPs at the edge. authentik has its own
+    brute-force protection and the portal has no password to guess; remux and seerr rely on
+    `middlewares-login-guard` (5/min per IP, `429`, no ban) for the same job. Re-enabling
+    CrowdSec needs a whitelist for your own address and an exclusion for dispatcharr's artwork
+    404s.
 -   Every container on the `traefik` network can still reach `dispatcharr:9191`, but the
     header is only honoured from traefik's `/32`, so a compromised sibling cannot assert
-    `Remote-User: admin`. A dispatcharr-only network would close the reachability itself.
+    `X-authentik-username: jayjxon`. A dispatcharr-only network would close the reachability
+    itself. The same holds for the other gated apps: they are reached through traefik, and
+    authentik's identity headers are only produced by the outpost.
 -   Images carry `latest`/`stable` tags (`caddy`, `dispatcharr`, `bazarr`,
     `error-pages`, `pingvin`, `gluetun`, `tailscale`), so any `pull` is an unreviewed upgrade.
 
@@ -347,6 +375,50 @@ Gotchas worth remembering before editing any of it:
     candidate inside `StreamService`, so this is a Remux-side attachment issue, not the addon:
     check it again before promising subtitles in the player.
 
+## Remux seasons
+
+Remux's digital-release filter also applies to seasons, and a season only passes when
+`released_at` is set: `/Shows/{id}/Seasons` and `IncludeItemTypes=Season` return nothing for an
+undated season (lostb1t/remux#743, #725).
+
+The only thing that writes a season date is the tree addon's season object — here TMDB, whose
+`Season → Media` conversion takes `air_date` (`addons/tmdb.rs`). Nothing refetches it later: the
+per-season metadata patch (`fetch_tmdb_season_meta`) returns artwork and external ids but no date,
+and `RefreshAllMeta` selects movie/series/artist/album only. Catalog import then clears what the
+tree supplied: it calls `process_meta_batch(..., force_refresh = true)`, the date-less season patch
+replaces the tree's `air_date`, and the row is inserted NULL. Ended series are never re-selected by
+`get_refreshable` (`kind IN (movie, series)`, `status != 'ended'`), so nothing retried — all 23,922
+seasons were NULL, which hid them and made clients spin on a series page; with no seasons they
+fetch every episode at once (31 MB for the 21k-episode imports). There is no IMDb/Cinemeta metadata
+addon in Remux: IMDb ids arrive as external ids from the Stremio Gateway addon, which carries no
+season date either.
+
+Keeping `FilterByDigitalReleaseDate` on means backfilling the dates in `${APP_ROOT}/remux/db.sqlite`:
+
+```sql
+-- a season airs when its first episode does
+UPDATE media AS s SET released_at = (
+  SELECT MIN(COALESCE(e.released_at, e.digital_released_at)) FROM media e
+  WHERE e.kind = 'episode' AND e.parent_id = s.id
+    AND COALESCE(e.released_at, e.digital_released_at) IS NOT NULL)
+WHERE s.kind = 'season' AND s.released_at IS NULL;
+
+-- seasons whose episodes carry no date at all take the series' date (only if they have episodes)
+UPDATE media AS s SET released_at = (
+  SELECT p.released_at FROM media p WHERE p.id = s.parent_id AND p.released_at IS NOT NULL)
+WHERE s.kind = 'season' AND s.released_at IS NULL
+  AND EXISTS (SELECT 1 FROM media e WHERE e.kind = 'episode' AND e.parent_id = s.id);
+```
+
+That makes 22,645 seasons visible. It is host state, not repo state. Refreshing a series without
+`replaceAllMetadata` fills a missing date back from TMDB within seconds (verified 2026-11-30), but
+`RefreshAllMeta` runs with `force_refresh = true` and clears it again — verified: a dated season
+went back to NULL after one forced refresh — so re-run the two statements after it, or leave it
+off. The 1,232 seasons that stay NULL are TMDB placeholders: `/tv/{id}` answers `air_date: null`
+and `episode_count: 0` for them, and 1,229 have no episodes at all. Turning
+`FilterByDigitalReleaseDate` off (`POST /System/Configuration`) also works and survives refreshes,
+but then ~136 undated movies and ~50k episodes without a digital date become visible too.
+
 ## Host firewall
 
 There is no `ufw`. Do not add one: `ufw enable` flushes the tables, taking docker's
@@ -402,8 +474,9 @@ The instance has a global IPv6 address and serves the stack over it; traefik nee
     enters `INPUT` and the peer address survives. There is no v6 DNAT (the container networks
     are IPv4-only), so the kernel hands v6 connections to `docker-proxy`'s `[::]` listener and
     traefik sees the docker bridge gateway — inside its trusted range. Every v6 client therefore
-    shares one rate-limit bucket and its `X-Forwarded-For` is trusted (authelia still ignores
-    it). Giving the daemon IPv6 container networks, so v6 is DNAT'd too, is what would fix it.
+    shares one rate-limit bucket and its `X-Forwarded-For` is trusted (authentik does not use it
+    for policy, so this only flattens rate limiting). Giving the daemon IPv6 container networks,
+    so v6 is DNAT'd too, is what would fix it.
 -   Cloudflare: `AAAA` records for the apex host and its wildcard, pointing at the VNIC address
     and DNS-only like the existing `A` records.
 
@@ -448,7 +521,8 @@ no longer existed), while `config -q` and the recreate both look successful.
 ```bash
 docker compose ps --format '{{.Name}}|{{.Status}}'
 curl -sI https://<host> --resolve <host>:443:127.0.0.1    # no -k: a bad cert must fail
-curl -s https://auth.<domain>/api/health
+curl -s -o /dev/null -w '%{http_code}\n' https://open.<domain>/-/health/live/   # 204
+curl -sI https://bazarr.<domain> | grep -i '^location'   # https://open.<domain>/application/o/authorize/…
 docker compose exec crowdsec cscli bouncers list
 docker compose logs --tail=50 <service>
 ```

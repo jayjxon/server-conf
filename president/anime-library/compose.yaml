@@ -28,8 +28,8 @@ services:
         labels:
             traefik.enable: true
             traefik.http.routers.anime-library-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/anime`)
-            # authelia sees the prefixed path; traefik strips it before forwarding.
-            traefik.http.routers.anime-library-rtr.middlewares: middlewares-authelia@file,anime-strip@docker
+            # authentik sees the prefixed path; traefik strips it before forwarding.
+            traefik.http.routers.anime-library-rtr.middlewares: middlewares-authentik@file,anime-strip@docker
             traefik.http.middlewares.anime-strip.stripprefix.prefixes: /anime
             traefik.http.services.anime-library-svc.loadbalancer.server.port: 8787
 

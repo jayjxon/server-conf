@@ -1,0 +1,178 @@
+services:
+    # authentik is the identity provider for the stack. It replaces authelia on the
+    # same hostname: forward auth for every protected router, OIDC for pingvin share,
+    # and the gate in front of remux's admin UI. Everything it needs to know (the
+    # GitHub source, the single allowed account, the brand and its OIDC client) is in
+    # ./blueprints, applied on start, so nothing is clicked in its UI.
+    # https://docs.goauthentik.io/
+    authentik-postgresql:
+        image: docker.io/library/postgres:16-alpine
+        container_name: authentik-postgresql
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}']
+            start_period: 20s
+            interval: 30s
+            retries: 5
+            timeout: 5s
+        environment:
+            POSTGRES_DB: authentik
+            POSTGRES_USER: authentik
+            POSTGRES_PASSWORD: ${AUTHENTIK_POSTGRESQL_PASSWORD:?generate one, see example.env}
+        volumes:
+            - ${APP_ROOT}/authentik/postgres:/var/lib/postgresql/data
+        # its own network, not `traefik`: the database and the cache are not
+        # reachable from any other stack container (or from the outpost)
+        networks:
+            - authentik
+
+    authentik-redis:
+        image: docker.io/library/redis:7-alpine
+        container_name: authentik-redis
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        healthcheck:
+            test: ['CMD-SHELL', 'redis-cli ping | grep -q PONG']
+            start_period: 20s
+            interval: 30s
+            retries: 5
+            timeout: 3s
+        volumes:
+            - ${APP_ROOT}/authentik/redis:/data
+        networks:
+            - authentik
+
+    authentik-server:
+        image: ghcr.io/goauthentik/server:2026.8.7
+        container_name: authentik-server
+        restart: unless-stopped
+        command: server
+        security_opt:
+            - no-new-privileges:true
+        # a login fanning out over LDAP/OIDC mappings and the outpost both live here
+        pids_limit: 400
+        depends_on:
+            authentik-postgresql:
+                condition: service_healthy
+            authentik-redis:
+                condition: service_healthy
+        # shared with the worker: both need the same database and the same values
+        # for the blueprint to resolve (!Env reads the container's environment)
+        environment: &authentik-env
+            TZ: ${TZ}
+            AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?generate one, see example.env}
+            AUTHENTIK_POSTGRESQL__HOST: authentik-postgresql
+            AUTHENTIK_POSTGRESQL__NAME: authentik
+            AUTHENTIK_POSTGRESQL__USER: authentik
+            AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_POSTGRESQL_PASSWORD:?}
+            AUTHENTIK_REDIS__HOST: authentik-redis
+            AUTHENTIK_ERROR_REPORTING__ENABLED: 'false'
+            AUTHENTIK_DISABLE_UPDATE_CHECK: 'true'
+
+            # read by ./blueprints/10-stack.yaml
+            DOMAINNAME: ${DOMAINNAME:?}
+            AUTHENTIK_GITHUB_CLIENT_ID: ${AUTHENTIK_GITHUB_CLIENT_ID:?create a GitHub OAuth app, see README}
+            AUTHENTIK_GITHUB_CLIENT_SECRET: ${AUTHENTIK_GITHUB_CLIENT_SECRET:?}
+            AUTHENTIK_ADMIN_EMAIL: ${AUTHENTIK_ADMIN_EMAIL:-}
+            PINGVIN_OIDC_CLIENT_SECRET: ${PINGVIN_OIDC_CLIENT_SECRET:?generate one, see example.env}
+        volumes:
+            - ${APP_ROOT}/authentik/media:/media
+            - ${APP_ROOT}/authentik/certs:/certs
+            # the stack's own blueprint: GitHub source, the single account, the
+            # brand (background + dark theme), pingvin's OIDC client and the
+            # forward-auth provider every protected router uses
+            - ./blueprints:/blueprints/custom:ro
+        networks:
+            # traefik reaches the portal and the forward-auth endpoint here; the
+            # database is on the private one
+            - traefik
+            - authentik
+        expose:
+            - 9000
+            - 9443
+        labels:
+            traefik.enable: true
+            # the portal, and the /outpost.goauthentik.io/* endpoints the forward
+            # auth middleware redirects through. `open.` rather than `auth.` so the
+            # login is on a host that does not fight the well-known record set
+            traefik.http.routers.authentik-rtr.rule: Host(`open.${DOMAINNAME}`)
+            traefik.http.services.authentik-svc.loadbalancer.server.port: 9000
+
+            homepage.group: internal
+            homepage.name: Authentik
+            homepage.icon: sh-authentik.svg
+            homepage.href: https://open.${DOMAINNAME}
+
+    # Applies the stack blueprint once authentik can answer. The blueprint points at
+    # authentik's own default flows, signing key and scope mappings, and the discovery
+    # pass that creates those walks the blueprint directory in filesystem order — on a
+    # fresh database the custom one can be applied first and fail on a missing flow.
+    # Re-applying here is idempotent (`state: present`) and settles that ordering.
+    # Same shape as remux-init / dispatcharr-init: one shot, no restart, exit 0.
+    authentik-init:
+        image: ghcr.io/goauthentik/server:2026.8.7
+        container_name: authentik-init
+        restart: 'no'
+        depends_on:
+            authentik-server:
+                condition: service_healthy
+        environment:
+            <<: *authentik-env
+        volumes:
+            - ${APP_ROOT}/authentik/media:/media
+            - ${APP_ROOT}/authentik/certs:/certs
+            - ./blueprints:/blueprints/custom:ro
+        # it talks to postgres (and redis through the same settings), nothing else
+        networks:
+            - authentik
+        entrypoint:
+            - /bin/sh
+            - -c
+        command:
+            # `$$` is compose's escape for a literal `$`: a plain `$output` here would be
+            # interpolated to an empty string when the compose file is rendered, and the
+            # retry would then never see the failure it is looking for.
+            - |
+                for attempt in $$(seq 1 30); do
+                    output=$$(ak apply_blueprint /blueprints/custom/10-stack.yaml 2>&1)
+                    if echo "$$output" | grep -q 'Blueprint invalid'; then
+                        echo "authentik-init: system blueprints not ready, retrying ($$attempt)"
+                        sleep 5
+                        continue
+                    fi
+                    echo 'authentik-init: blueprint applied'
+                    exit 0
+                done
+                echo 'authentik-init: the blueprint never applied' >&2
+                exit 1
+
+    authentik-worker:
+        image: ghcr.io/goauthentik/server:2026.8.7
+        container_name: authentik-worker
+        restart: unless-stopped
+        command: worker
+        security_opt:
+            - no-new-privileges:true
+        pids_limit: 400
+        depends_on:
+            authentik-postgresql:
+                condition: service_healthy
+            authentik-redis:
+                condition: service_healthy
+        environment:
+            <<: *authentik-env
+        volumes:
+            - ${APP_ROOT}/authentik/media:/media
+            - ${APP_ROOT}/authentik/certs:/certs
+            - ./blueprints:/blueprints/custom:ro
+        networks:
+            - traefik
+            - authentik
+
+networks:
+    authentik:
+        name: authentik
+        driver: bridge

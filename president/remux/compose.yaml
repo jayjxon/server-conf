@@ -31,13 +31,23 @@ services:
             traefik.http.routers.remux-rtr.rule: Host(`watch.${DOMAINNAME}`)
             traefik.http.services.remux-svc.loadbalancer.server.port: 3000
 
-            # no authelia middleware: remux has its own accounts, so the login
-            # endpoint is throttled per client IP instead. remux lowercases the
+            # no authentik middleware on the host: remux has its own accounts, so the
+            # login endpoint is throttled per client IP instead. remux lowercases the
             # request path before routing, so both spellings hit this router.
             traefik.http.routers.remux-login-rtr.rule: Host(`watch.${DOMAINNAME}`) && (PathPrefix(`/Users/AuthenticateByName`) || PathPrefix(`/users/authenticatebyname`))
             traefik.http.routers.remux-login-rtr.priority: 100
             traefik.http.routers.remux-login-rtr.middlewares: middlewares-login-guard@file
             traefik.http.routers.remux-login-rtr.service: remux-svc
+
+            # The admin interface is its own SPA on /admin (remux-dashboard, DASHBOARD_PATH
+            # inside the image). This is the one path on the host that authentik gates, so
+            # the dashboard is only reachable with a portal session, i.e. GitHub and the one
+            # account allowed to log in; everything else keeps the Jellyfin token auth its
+            # clients need. Priority beats the length-derived default of the host rule.
+            traefik.http.routers.remux-admin-rtr.rule: Host(`watch.${DOMAINNAME}`) && PathPrefix(`/admin`)
+            traefik.http.routers.remux-admin-rtr.priority: 200
+            traefik.http.routers.remux-admin-rtr.middlewares: middlewares-authentik@file
+            traefik.http.routers.remux-admin-rtr.service: remux-svc
 
             homepage.group: media
             homepage.name: Remux

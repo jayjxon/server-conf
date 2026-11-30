@@ -24,7 +24,7 @@ services:
 
             # traefik terminates TLS and proxies from the traefik network, so trust only
             # its fixed address for X-Forwarded-* (reverse proxy auth needs this set
-            # explicitly). the whole subnet would let any container assert Remote-User
+            # explicitly). the whole subnet would let any container assert X-authentik-username
             DISPATCHARR_TRUSTED_PROXIES: 10.120.0.84/32
         volumes:
             - ${APP_ROOT}/dispatcharr/data:/data
@@ -35,12 +35,40 @@ services:
         labels:
             traefik.enable: true
             traefik.http.routers.dispatcharr-rtr.rule: Host(`dispatcharr.${DOMAINNAME}`)
-            traefik.http.routers.dispatcharr-rtr.middlewares: middlewares-authelia@file,dispatcharr-sso
+            # authentik runs the check. the identity arrives as X-authentik-username (see
+            # common/traefik/rules/middlewares-authentik.yaml), and dispatcharr is told to
+            # read that header instead of Remote-User
+            traefik.http.routers.dispatcharr-rtr.middlewares: middlewares-authentik@file
             traefik.http.services.dispatcharr-svc.loadbalancer.server.port: 9191
 
-            # dispatcharr has no login of its own any more: whatever authelia let through
-            # arrives as this user. the header is set here, so a client cannot supply it
-            traefik.http.middlewares.dispatcharr-sso.headers.customrequestheaders.Remote-User: ${DISPATCHARR_SSO_USER:-admin}
+            # The paths a player fetches itself and cannot complete a login redirect for.
+            # With authelia these were `bypass` entries in its access-control list; forward
+            # auth is per router, so they get their own router with no middleware instead,
+            # and it outranks the host rule above. Everything else on the host still needs a
+            # session: /proxy/vod (the .strm targets), the Xtream endpoints a client
+            # authenticates with its own password, the HLS/timeshift outputs, and the artwork
+            # proxies dispatcharr rewrites every poster to. The image actions and XC routes are
+            # AllowAny in the app, so only those bytes are public.
+            traefik.http.routers.dispatcharr-public-rtr.rule: >-
+                Host(`dispatcharr.${DOMAINNAME}`) && (
+                    PathPrefix(`/proxy/vod/`) ||
+                    PathPrefix(`/live/`) ||
+                    PathPrefix(`/movie/`) ||
+                    PathPrefix(`/series/`) ||
+                    PathPrefix(`/timeshift/`) ||
+                    PathPrefix(`/streaming/timeshift.php`) ||
+                    PathPrefix(`/api/vod/vodlogos/`) ||
+                    PathRegexp(`^/api/vod/(movies|series|episodes)/[0-9]+/image/?$`) ||
+                    PathRegexp(`^/(get|player_api|panel_api|xmltv)\.php$`)
+                )
+            traefik.http.routers.dispatcharr-public-rtr.priority: 100
+            traefik.http.routers.dispatcharr-public-rtr.middlewares: dispatcharr-strip-identity@docker
+            traefik.http.routers.dispatcharr-public-rtr.service: dispatcharr-svc
+
+            # An empty custom request header is removed by traefik. The router above has no
+            # forward auth, so without this a client could assert the identity header itself
+            # and arrive at dispatcharr (trusted as traefik's /32) looking like the admin.
+            traefik.http.middlewares.dispatcharr-strip-identity.headers.customrequestheaders.X-authentik-username: ''
 
             homepage.group: media
             homepage.name: Dispatcharr
@@ -64,7 +92,7 @@ services:
             DISPATCHARR_ENV: aio
             DJANGO_SECRET_KEY: ${DISPATCHARR_SECRET_KEY:?generate one, see the README}
             REDIS_HOST: localhost
-            DISPATCHARR_SSO_USER: ${DISPATCHARR_SSO_USER:-admin}
+            DISPATCHARR_SSO_USER: ${DISPATCHARR_SSO_USER:-jayjxon}
             # xtream api credentials remux uses for live tv; empty leaves the
             # user unconfigured and remux-init skips the iptv source
             REMUX_XC_USER: ${REMUX_XC_USER:-remux}
@@ -100,7 +128,7 @@ configs:
 
             from core.models import CoreSettings
 
-            USERNAME = os.environ.get("DISPATCHARR_SSO_USER", "admin")
+            USERNAME = os.environ.get("DISPATCHARR_SSO_USER", "jayjxon")
 
             for _ in range(60):
                 try:
@@ -115,13 +143,32 @@ configs:
                     user.user_level = 10
                     user.set_unusable_password()
                     user.save()
+                    # the header authentik's forward-auth middleware copies onto the
+                    # request. update_or_create, so a row left over from the authelia
+                    # days (Remote-User) is rewritten rather than skipped
                     CoreSettings.objects.update_or_create(
                         key="reverse_proxy_auth",
                         defaults={
                             "name": "Reverse Proxy Auth",
-                            "value": {"enabled": True, "header": "Remote-User"},
+                            "value": {"enabled": True, "header": "X-authentik-username"},
                         },
                     )
+
+                    # keep an idle channel's upstream alive briefly. remux
+                    # probes a stream, closes it, then opens it again for
+                    # playback; at the 0s default dispatcharr tears the
+                    # channel down in between and answers the second open
+                    # with 503, which ends as "ffmpeg exited unexpectedly"
+                    from core.models import PROXY_SETTINGS_KEY
+
+                    proxy_settings = CoreSettings.get_proxy_settings()
+                    if int(proxy_settings.get("channel_shutdown_delay") or 0) < 60:
+                        CoreSettings._update_group(
+                            PROXY_SETTINGS_KEY,
+                            "Proxy Settings",
+                            {"channel_shutdown_delay": 60},
+                        )
+                        print("dispatcharr-init: channel shutdown delay 60s")
 
                     # xtream api clients (remux live tv) authenticate against
                     # custom_properties.xc_password, not the django password, and

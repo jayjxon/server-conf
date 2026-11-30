@@ -23,7 +23,7 @@ services:
             traefik.http.services.seerr-svc.loadbalancer.server.port: 5055
 
             # seerr keeps its own login (local + jellyfin accounts); it is not
-            # behind authelia. throttle the password endpoints per client IP so
+            # behind authentik. throttle the password endpoints per client IP so
             # they cannot be brute-forced at wire speed. no ban, just 429.
             traefik.http.routers.seerr-login-rtr.rule: Host(`seerr.${DOMAINNAME}`) && (PathPrefix(`/api/v1/auth/local`) || PathPrefix(`/api/v1/auth/jellyfin`) || PathPrefix(`/api/v1/auth/plex`))
             traefik.http.routers.seerr-login-rtr.priority: 100

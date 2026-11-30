@@ -1,0 +1,380 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+#
+# Everything the stack needs authentik to know, applied on start. `state: present`
+# updates the fields listed here and leaves the rest (generated keys, defaults) alone,
+# on every restart.
+#
+# The shape of the login:
+#   - the only source is GitHub;
+#   - the identification stage offers no user fields, so there is no username/password
+#     form at all, just the GitHub button;
+#   - the source has no enrollment flow and matches on username, so a GitHub account
+#     that is not the one created below is refused instead of being provisioned.
+#
+# https://docs.goauthentik.io/customize/blueprints/
+version: 1
+metadata:
+    name: 'president-stack'
+
+entries:
+    # -------------------------------------------------------------------------
+    # the superuser group. authentik ships it and its own system blueprint manages
+    # it, but it is stated here too so the user below can reference it by id: a
+    # `!KeyOf` resolves within this document, a `!Find` needs the row to exist
+    # -------------------------------------------------------------------------
+    - model: authentik_core.group
+      id: admins
+      identifiers:
+          name: 'authentik Admins'
+      attrs:
+          name: 'authentik Admins'
+          is_superuser: true
+
+    # -------------------------------------------------------------------------
+    # the only human account. membership of `authentik Admins` is what makes it the
+    # admin, both for authentik itself and for everything behind forward auth.
+    # -------------------------------------------------------------------------
+    - model: authentik_core.user
+      identifiers:
+          username: jayjxon
+      attrs:
+          username: 'jayjxon'
+          name: 'Jay'
+          # the email comes from .env; GitHub's noreply address is only a fallback
+          email: !Env [AUTHENTIK_ADMIN_EMAIL, jayjxon@users.noreply.github.com]
+          type: 'internal'
+          is_active: true
+          path: 'users'
+          groups:
+              - !KeyOf admins
+
+    # -------------------------------------------------------------------------
+    # GitHub. `username_link` matches the GitHub login against an existing
+    # authentik username, and `enrollment_flow: null` means there is no sign-up
+    # path: an unknown GitHub account fails the login instead of creating a user.
+    # That pair is what makes the single account above the only way in.
+    # -------------------------------------------------------------------------
+    - model: authentik_sources_oauth.oauthsource
+      id: github
+      identifiers:
+          slug: github
+      attrs:
+          name: 'GitHub'
+          slug: 'github'
+          enabled: true
+          provider_type: 'github'
+          consumer_key: !Env AUTHENTIK_GITHUB_CLIENT_ID
+          consumer_secret: !Env AUTHENTIK_GITHUB_CLIENT_SECRET
+          user_matching_mode: 'username_link'
+          authentication_flow: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
+          enrollment_flow: null
+          # a source policy is not needed: no enrollment flow already means no
+          # second account can ever exist
+          policy_engine_mode: 'any'
+
+    # -------------------------------------------------------------------------
+    # the login screen. removing the user fields from the default identification
+    # stage leaves it rendering only its sources, so the page is the GitHub button
+    # and nothing else. `password_stage: null` also drops the inline password field.
+    # -------------------------------------------------------------------------
+    - model: authentik_stages_identification.identificationstage
+      identifiers:
+          name: 'default-authentication-identification'
+      attrs:
+          user_fields: []
+          password_stage: null
+          enrollment_flow: null
+          recovery_flow: null
+          show_source_labels: true
+          show_matched_user: false
+          sources:
+              - !KeyOf github
+
+    # -------------------------------------------------------------------------
+    # branding: the flow background is the Steam artwork, served from its CDN (the
+    # file picker accepts an external URL), and the brand's theme is dark. The CSS
+    # keeps the card legible over the artwork and styles the single source button.
+    # No recovery / self-unenrollment flow: an email reset would be a second way
+    # into the only account.
+    # -------------------------------------------------------------------------
+    - model: authentik_brands.brand
+      identifiers:
+          domain: !Env DOMAINNAME
+      attrs:
+          domain: !Env DOMAINNAME
+          branding_title: 'Streaming'
+          flow_recovery: null
+          flow_unenrollment: null
+          branding_default_flow_background: 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/383870/589f62a8f5867c5d4966bb857e736928b7d208b2/page_bg_raw.jpg?t=1755789801'
+          branding_custom_css: |
+              /* dark theme, with the artwork showing through ------------------------- */
+              :root {
+                  color-scheme: dark;
+              }
+
+              html,
+              body {
+                  background-color: #08080b;
+              }
+
+              /* dim the artwork so the card, its title and the button stay legible */
+              .ak-flow-executor {
+                  background-color: rgba(6, 6, 9, 0.55);
+              }
+
+              /* the login card: translucent, rounded, hairline border, soft shadow */
+              .ak-flow-executor .pf-v6-c-card,
+              .ak-flow-executor .pf-v5-c-card,
+              .ak-flow-executor .pf-c-card {
+                  background: rgba(14, 14, 20, 0.74) !important;
+                  -webkit-backdrop-filter: blur(16px) saturate(120%);
+                  backdrop-filter: blur(16px) saturate(120%);
+                  border: 1px solid rgba(255, 255, 255, 0.09);
+                  border-radius: 18px;
+                  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+                  color: #e9e9f2;
+              }
+
+              .ak-flow-executor a {
+                  color: #9ecbff;
+              }
+
+              /* the GitHub button: full width, quiet, lifts on hover */
+              .ak-flow-executor .pf-v6-c-button,
+              .ak-flow-executor .pf-v5-c-button,
+              .ak-flow-executor .pf-c-button {
+                  border-radius: 12px;
+                  min-height: 46px;
+              }
+
+              .ak-flow-executor .pf-v6-c-button.pf-m-control,
+              .ak-flow-executor .pf-v5-c-button.pf-m-control,
+              .ak-flow-executor .pf-c-button.pf-m-control {
+                  background: rgba(255, 255, 255, 0.06) !important;
+                  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+                  color: #f1f1f7;
+                  transition: background 120ms ease, border-color 120ms ease;
+              }
+
+              .ak-flow-executor .pf-v6-c-button.pf-m-control:hover,
+              .ak-flow-executor .pf-v5-c-button.pf-m-control:hover,
+              .ak-flow-executor .pf-c-button.pf-m-control:hover {
+                  background: rgba(255, 255, 255, 0.12) !important;
+                  border-color: rgba(255, 255, 255, 0.24) !important;
+              }
+          attributes:
+              settings:
+                  theme:
+                      base: 'dark'
+
+    # -------------------------------------------------------------------------
+    # pingvin share: OIDC client. The slug is the issuer path
+    # (/application/o/pingvin/), so it has to stay `pingvin`.
+    # -------------------------------------------------------------------------
+    - model: authentik_providers_oauth2.oauth2provider
+      id: pingvin-provider
+      identifiers:
+          name: 'pingvin'
+      attrs:
+          name: 'pingvin'
+          client_type: 'confidential'
+          client_id: 'pingvin'
+          client_secret: !Env PINGVIN_OIDC_CLIENT_SECRET
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          # the keypair authentik generates on first start, so no key material
+          # lives in this repository
+          signing_key: !Find [authentik_crypto.certificatekeypair, [name, 'authentik Self-signed Certificate']]
+          sub_mode: 'hashed_user_id'
+          include_claims_in_id_token: true
+          redirect_uris:
+              - matching_mode: 'strict'
+                url: !Format ['https://pingvin.%s/api/oauth/callback/oidc', !Env DOMAINNAME]
+          # without these the ID token carries no email/name and pingvin cannot
+          # match or provision the account
+          property_mappings:
+              - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-openid']]
+              - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-email']]
+              - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-profile']]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'pingvin'
+      attrs:
+          name: 'Pingvin Share'
+          slug: 'pingvin'
+          provider: !KeyOf pingvin-provider
+          meta_launch_url: !Format ['https://pingvin.%s', !Env DOMAINNAME]
+          meta_description: 'File sharing'
+
+    # -------------------------------------------------------------------------
+    # forward auth for the routers that carry middlewares-authentik@file. One
+    # provider per host, in single-application mode:
+    #
+    #   - that is the mode the outpost resolves per host (domain mode answered 404
+    #     for every hostname in 2026.8.7);
+    #   - the session cookie is scoped to that host, instead of one cookie shared
+    #     across DOMAINNAME that the public apps (seerr, watch, pingvin) would also
+    #     receive on every request.
+    #
+    # Each provider needs an application: the outpost answers for the host from the
+    # application's provider, and without one the forward-auth endpoint is a 404
+    # (which traefik turns into a broken request). Add a pair here when a new gated
+    # host appears; `watch` covers only /admin, since that is the only router on
+    # that host carrying the middleware.
+    # -------------------------------------------------------------------------
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-homepage
+      identifiers:
+          name: 'fwd-homepage'
+      attrs:
+          name: 'fwd-homepage'
+          mode: 'forward_single'
+          external_host: !Format ['https://%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'homepage'
+      attrs:
+          name: 'Homepage'
+          slug: 'homepage'
+          provider: !KeyOf fwd-homepage
+          meta_launch_url: !Format ['https://%s', !Env DOMAINNAME]
+
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-traefik
+      identifiers:
+          name: 'fwd-traefik'
+      attrs:
+          name: 'fwd-traefik'
+          mode: 'forward_single'
+          external_host: !Format ['https://traefik.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://traefik.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'traefik-dashboard'
+      attrs:
+          name: 'Traefik dashboard'
+          slug: 'traefik-dashboard'
+          provider: !KeyOf fwd-traefik
+          meta_launch_url: !Format ['https://traefik.%s', !Env DOMAINNAME]
+
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-dispatcharr
+      identifiers:
+          name: 'fwd-dispatcharr'
+      attrs:
+          name: 'fwd-dispatcharr'
+          mode: 'forward_single'
+          external_host: !Format ['https://dispatcharr.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://dispatcharr.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'dispatcharr'
+      attrs:
+          name: 'Dispatcharr'
+          slug: 'dispatcharr'
+          provider: !KeyOf fwd-dispatcharr
+          meta_launch_url: !Format ['https://dispatcharr.%s', !Env DOMAINNAME]
+
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-bazarr
+      identifiers:
+          name: 'fwd-bazarr'
+      attrs:
+          name: 'fwd-bazarr'
+          mode: 'forward_single'
+          external_host: !Format ['https://bazarr.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://bazarr.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'bazarr'
+      attrs:
+          name: 'Bazarr'
+          slug: 'bazarr'
+          provider: !KeyOf fwd-bazarr
+          meta_launch_url: !Format ['https://bazarr.%s', !Env DOMAINNAME]
+
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-scraper
+      identifiers:
+          name: 'fwd-scraper'
+      attrs:
+          name: 'fwd-scraper'
+          mode: 'forward_single'
+          external_host: !Format ['https://scraper.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://scraper.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'scraper'
+      attrs:
+          name: 'Scraper (library, anime, gateway)'
+          slug: 'scraper'
+          provider: !KeyOf fwd-scraper
+          meta_launch_url: !Format ['https://scraper.%s', !Env DOMAINNAME]
+
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-remux
+      identifiers:
+          name: 'fwd-remux'
+      attrs:
+          name: 'fwd-remux'
+          mode: 'forward_single'
+          external_host: !Format ['https://watch.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://watch.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'remux-admin'
+      attrs:
+          name: 'Remux admin'
+          slug: 'remux-admin'
+          provider: !KeyOf fwd-remux
+          # only the /admin SPA is gated on that host; the Jellyfin API keeps its
+          # own token auth so clients can play
+          meta_launch_url: !Format ['https://watch.%s/admin', !Env DOMAINNAME]
+          meta_description: 'Remux dashboard, behind authentik'
+
+    # the embedded outpost is what answers the forward-auth endpoint. it has no
+    # providers assigned until they are listed here, and without that every check
+    # answers 404 and traefik turns that into a broken request
+    - model: authentik_outposts.outpost
+      identifiers:
+          name: 'authentik Embedded Outpost'
+      attrs:
+          name: 'authentik Embedded Outpost'
+          type: 'proxy'
+          # the external URL of authentik. it is what the outpost puts in the
+          # `application/o/authorize/` redirect it sends an unauthenticated browser,
+          # so without it every gated host redirects to `http://localhost` and the
+          # login cannot start. `authentik_host_browser` is for standalone outposts
+          # only (goauthentik/authentik#12738); the embedded one uses this field for
+          # both jobs, and 2026.8.4+ fetches the JWKS over its internal socket, so the
+          # https value does not loop (goauthentik/authentik#25875).
+          config:
+              authentik_host: !Format ['https://open.%s', !Env DOMAINNAME]
+              authentik_host_insecure: false
+          providers:
+              - !KeyOf fwd-homepage
+              - !KeyOf fwd-traefik
+              - !KeyOf fwd-dispatcharr
+              - !KeyOf fwd-bazarr
+              - !KeyOf fwd-scraper
+              - !KeyOf fwd-remux

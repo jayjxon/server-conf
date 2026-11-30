@@ -19,7 +19,7 @@ services:
             traefik.enable: true
             # stable, content-keyed route; no source name in the path
             traefik.http.routers.stream-gateway-rtr.rule: Host(`scraper.${DOMAINNAME}`) && PathPrefix(`/play`)
-            traefik.http.routers.stream-gateway-rtr.middlewares: middlewares-authelia@file
+            traefik.http.routers.stream-gateway-rtr.middlewares: middlewares-authentik@file
             traefik.http.services.stream-gateway-svc.loadbalancer.server.port: 8790
 
             # the .strm route players use: public, but only under PLAY_PATH, so
