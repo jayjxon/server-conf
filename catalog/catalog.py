@@ -449,6 +449,11 @@ class Addon:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "PressPlayZCatalog/1.0"
+    # one thread per connection, and remux keeps connections pooled while it
+    # imports: without a timeout an idle keep-alive connection holds its thread
+    # (and its pid) until the client goes away, which is what exhausted the
+    # container's pids_limit mid-import and truncated the catalogue
+    timeout = 60
 
     def log_message(self, fmt, *args):
         return
@@ -490,6 +495,7 @@ class Handler(BaseHTTPRequestHandler):
 class AddonServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
 
     def __init__(self, address, addon: Addon):
         self.addon = addon
