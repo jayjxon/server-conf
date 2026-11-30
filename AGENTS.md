@@ -18,7 +18,7 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 ## Layout
 
 -   `president/` — the public stack (traefik, authentik, homepage, remux, dispatcharr,
-    pingvin, static, crowdsec, exit node).
+    pingvin, static, headscale, crowdsec, exit node).
 -   `media/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
     aria2, cross-seed).
 -   `common/` — definitions shared by both: the docker socket proxy and the traefik base.
@@ -106,6 +106,30 @@ UI is not the source of truth and nothing is clicked.
     `AUTHENTIK_POSTGRESQL_PASSWORD` after first start fails with `password authentication failed
     for user "authentik"` until `${APP_ROOT}/authentik/postgres` is wiped.
 
+## Headscale
+
+`president/headscale` is the tailnet's control server on `connect.DOMAINNAME`.
+
+-   TLS ends at traefik: headscale listens on plain HTTP `:8080`, and its `metrics` and `gRPC`
+    listeners bind to loopback inside the container. Nothing is published.
+-   Login is OIDC through authentik — `issuer https://open.DOMAINNAME/application/o/headscale/`,
+    client id `headscale`, redirect `https://connect.DOMAINNAME/oidc/callback`. The client is in
+    the same blueprint as the rest, so there is no second place to configure it; there is one
+    authentik user, so there is one tailnet user too.
+-   `oidc.only_start_if_oidc_is_available` is **false**: headscale boots even when authentik is
+    down and the discovery failure only shows on a login attempt.
+-   The config is a compose config, so `${...}` is interpolated at `up` time. A changed value
+    needs `docker compose up -d --force-recreate headscale`, not a restart.
+-   State lives in `${APP_ROOT}/headscale`: sqlite, the noise key, the DERP key and the CLI
+    socket. Losing it unregisters every node, because `server_url` is baked into each
+    registration.
+-   There is no embedded DERP relay — clients use Tailscale's public DERP map, so the host
+    needs no extra UDP port. That is the trade for not exposing 3478.
+-   MagicDNS uses `ts.DOMAINNAME`, deliberately not a parent of `connect.DOMAINNAME`, which
+    headscale refuses; nodes resolve as `<node>.ts.DOMAINNAME`.
+-   The CLI is `docker compose exec headscale headscale …` and talks over the unix socket in the
+    data dir, so no API key and no port are involved.
+
 ## Pingvin Share
 
 -   Its entire configuration is a compose config mounted at `/opt/app/config.yaml`: the values
@@ -183,6 +207,9 @@ reachable except through a router. Everything the internet can reach without a s
     host is the whole product, so anything that needed a session would need a client change;
 -   `pingvin.DOMAINNAME` — OIDC through authentik, deliberately, plus its public share links
     (share registration and unauthenticated shares are both off in its config);
+-   `connect.DOMAINNAME` — headscale, no forward-auth middleware: the Tailscale protocol cannot
+    complete a portal redirect, and nodes authenticate with OIDC through authentik instead;
+    `/-/health` and `/key` answer without a session, everything else needs a node key;
 -   `dispatcharr.DOMAINNAME/proxy/vod/**`, the XC endpoints (`get|player_api|panel_api|xmltv.php`,
     `/live|movie|series|timeshift/`) and the VOD artwork proxies
     (`/api/vod/{movies,series,episodes}/<id>/image`, `/api/vod/vodlogos/<id>/cache`) — on a
@@ -218,7 +245,7 @@ Known gaps, currently deliberate rather than fixed:
     `X-authentik-username: jayjxon`. A dispatcharr-only network would close the reachability
     itself. The same holds for the other gated apps: they are reached through traefik, and
     authentik's identity headers are only produced by the outpost.
--   Images carry `latest`/`stable` tags (`caddy`, `dispatcharr`, `bazarr`,
+-   Images carry `latest`/`stable` tags (`caddy`, `dispatcharr`, `headscale`,
     `error-pages`, `pingvin`, `gluetun`, `tailscale`), so any `pull` is an unreviewed upgrade.
 
 ## Library and the stream gateway
@@ -522,7 +549,7 @@ no longer existed), while `config -q` and the recreate both look successful.
 docker compose ps --format '{{.Name}}|{{.Status}}'
 curl -sI https://<host> --resolve <host>:443:127.0.0.1    # no -k: a bad cert must fail
 curl -s -o /dev/null -w '%{http_code}\n' https://open.<domain>/-/health/live/   # 204
-curl -sI https://bazarr.<domain> | grep -i '^location'   # https://open.<domain>/application/o/authorize/…
+curl -sI https://connect.<domain>/-/health                # 200 (headscale, not forward-auth)
 docker compose exec crowdsec cscli bouncers list
 docker compose logs --tail=50 <service>
 ```

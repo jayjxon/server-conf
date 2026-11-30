@@ -13,7 +13,7 @@ On the VPS, I have the following services running:
 -   [x] Authentik
 -   [x] Homepage
 -   [x] Dispatcharr
--   [x] Bazarr
+-   [x] Headscale
 -   [x] Pingvin Share
 -   [x] Static site
 -   [x] CrowdSec
@@ -31,7 +31,7 @@ On the local machine, I have the following services running:
 
 ## Repository layout
 
--   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr, bazarr, pingvin, static, crowdsec)
+-   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr, pingvin, static, headscale, crowdsec)
 -   `media/` — the home server stack (traefik + tailscale nodes, *arrs, qbittorrent/gluetun, aria2, cross-seed)
 -   `common/` — socket proxy and traefik definitions shared by both stacks
 -   everything outside `president/` and `media/` at the top level is docs or devenv plumbing
@@ -55,7 +55,7 @@ Everything in this section has to be done once, in order, before the first
     `NET_ADMIN` as well.
 -   A Cloudflare API token with `Zone -> DNS -> Edit` and `Zone -> Zone -> Read` on the zone.
 -   DNS records (A/AAAA to the VPS): `DOMAINNAME` (apex), `open.DOMAINNAME`,
-    `traefik.DOMAINNAME`, `watch.DOMAINNAME`, `bazarr.DOMAINNAME`, `pingvin.DOMAINNAME`,
+    `traefik.DOMAINNAME`, `watch.DOMAINNAME`, `pingvin.DOMAINNAME`, `connect.DOMAINNAME`,
     `dispatcharr.DOMAINNAME`, `scraper.DOMAINNAME`.
     For media: `DOMAINNAME` (`media.domain.tld`) and `INTERNAL_DOMAINNAME`
     (`media.internal.domain.tld`) must resolve to the external / internal tailnet addresses.
@@ -89,6 +89,7 @@ cd ../media && cp example.env .env
 | `AUTHENTIK_GITHUB_CLIENT_SECRET` | yes | the GitHub OAuth app's client secret (step 3) |
 | `AUTHENTIK_ADMIN_EMAIL` | no | email on the single account, defaults to a GitHub noreply address |
 | `PINGVIN_OIDC_CLIENT_SECRET` | yes | client secret handed to pingvin, generated in step 3 |
+| `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 9) |
 | `CROWDSEC_BOUNCER_LAPI_KEY` | yes | bouncer key, see step 6 |
 | `PINGVIN_STORAGE_SIZE_MEGABITS` | only for `setup.sh` | see step 4 |
 | `UPTIME_KUMA_SLUG` | no | extra homepage widget |
@@ -138,7 +139,7 @@ president:
 
 ```bash
 cd president && . ./.env
-mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authentik/{media,certs,postgres,redis},crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},bazarr/config,pingvin/{data,images,uploads/uploads},tailscale/{data,cache}}
+mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authentik/{media,certs,postgres,redis},crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},headscale,tailscale/{data,cache}}
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
@@ -226,9 +227,9 @@ URL, cookie and registration flags that were set in its UI, plus the OIDC client
 file exists, pingvin's admin UI is read-only for those keys — change the values in
 `president/pingvin/compose.yaml` and recreate the container instead.
 
-1.  Forward auth covers **six** hosts, each with its own provider and application: the homepage
+1.  Forward auth covers **five** hosts, each with its own provider and application: the homepage
     at `DOMAINNAME`, the traefik dashboard at `traefik.DOMAINNAME`, dispatcharr at
-    `dispatcharr.DOMAINNAME`, bazarr at `bazarr.DOMAINNAME`, `scraper.DOMAINNAME` (the library,
+    `dispatcharr.DOMAINNAME`, `scraper.DOMAINNAME` (the library,
     anime and stream-gateway admin routes) and `watch.DOMAINNAME/admin` — only the remux
     dashboard, since the Jellyfin-compatible API on that host has to keep working for clients.
     One provider per host also scopes the session cookie to that host instead of handing every
@@ -304,44 +305,6 @@ change the two together and recreate the container. The header is only believed 
 request comes from `DISPATCHARR_TRUSTED_PROXIES` (traefik's single fixed address, pinned in the
 compose file), and traefik overwrites it on the way in, so a client cannot set it for itself.
 
-#### Subtitles for the VOD library (bazarr)
-
-`bazarr` mounts the same request tree — read-write — because the subtitle it extracts has to
-land as a sidecar `.srt` beside the `.strm`.
-
-The plugin creates that tree as root, and `chmod -R a+r` above only makes it readable. Hand it to
-`PUID` once so bazarr can write into it (dispatcharr runs as root, so it keeps writing there).
-That needs `sudo` — the files belong to root, not to the account running compose:
-
-```bash
-cd president && . ./.env
-sudo chown -R "$PUID:$PGID" "$APP_ROOT/dispatcharr/vods"
-```
-
-Then, in bazarr (`https://bazarr.DOMAINNAME`, behind the portal login):
-
-1.  Settings → General → Security: leave the authentication type on **No Authentication**. The
-    router is the gate, the same arrangement dispatcharr uses.
-2.  Settings → Subtitles: enable **Enable .strm Support** and disable **Treat Embedded
-    Subtitles as Downloaded**. With that one on, bazarr counts the tracks inside the file as
-    already downloaded and never extracts them. Leave the parser on `FFprobe`.
-3.  Settings → Providers: add **Embedded Subtitles**. It is a local extractor, not a web
-    source, so it needs no account — it reads the container with `ffprobe` and writes the chosen
-    track with `ffmpeg`.
-4.  Settings → Languages: enable `English` and put it in the default profile.
-
-Two limits, before expecting a library:
-
--   bazarr does not scan for media. It manages what Sonarr and Radarr index, so it opens empty:
-    the VOD tree has to be in one of them (a Radarr root folder on `/data/vods/Movies`) before
-    the embedded provider has anything to extract.
--   probing a `.strm` fetches through `https://dispatcharr.DOMAINNAME/proxy/vod/...`, so every
-    search goes back out to the provider. Point it at a subset rather than the whole catalogue
-    at once, and keep the auto-search interval generous.
-
-Only text tracks can be recovered: `subrip`, `ass`, `webvtt` and `mov_text`. PGS and VobSub are
-bitmaps and stay unreadable without OCR.
-
 ### 6. Register the CrowdSec bouncer
 
 **CrowdSec is currently disabled.** Its `include:` in `president/compose.yaml` is commented out
@@ -416,7 +379,8 @@ curl -sI https://watch.DOMAINNAME/admin | grep -i ^location # the same
 curl -s -o /dev/null -w '%{http_code}\n' https://open.DOMAINNAME/-/health/live/   # 204
 curl -sI https://pingvin.DOMAINNAME | head -1             # 302 to its own login, not the portal
 curl -sI https://dispatcharr.DOMAINNAME | grep -i ^location # the same as the others
-curl -sI https://bazarr.DOMAINNAME | grep -i ^location     # the same
+curl -sI https://connect.DOMAINNAME/-/health | head -1      # 200, no portal redirect
+curl -s  https://open.DOMAINNAME/application/o/headscale/.well-known/openid-configuration | head -c 60; echo
 ```
 
 If traefik answers `404` for a host, the router label is wrong. If it answers `502`, the
@@ -424,6 +388,35 @@ service is not on the `traefik` network. If a gated host answers `500` with
 `configuration error`, the outpost has no provider for that hostname. If the redirect points at
 `localhost` instead of `open.DOMAINNAME`, the embedded outpost's `authentik_host` is unset —
 re-apply the blueprint (`docker compose up -d authentik-init`).
+
+### 9. Headscale (the tailnet's control server)
+
+`headscale` serves `https://connect.DOMAINNAME` and is the control plane for the Tailscale
+clients pointed at it. It is not a forward-auth host: nodes authenticate with OIDC through
+authentik (`https://open.DOMAINNAME/application/o/headscale/`), which lands on the same GitHub
+account as everything else, so the Tailscale protocol works without a portal session.
+
+TLS ends at traefik; inside the stack headscale speaks plain HTTP on 8080 and publishes
+nothing. Its configuration is a compose config (`president/headscale/compose.yaml`), so the
+issuer, the server URL and the client secret come from `.env`; the noise key, the DERP key and
+the SQLite database are created under `${APP_ROOT}/headscale` on first start.
+
+Register a node:
+
+```bash
+cd president
+docker compose exec headscale headscale users create jayjxon
+docker compose exec headscale headscale preauthkeys create --user jayjxon --expiration 1h
+# on the node itself:
+tailscale up --login-server https://connect.DOMAINNAME --authkey <key>
+```
+
+Without `--authkey`, `tailscale up --login-server https://connect.DOMAINNAME` prints a URL that
+opens the OIDC login and needs a browser on that machine. The CLI talks over a unix socket in
+the container, so `docker compose exec headscale headscale …` needs no API key and no port.
+
+MagicDNS names nodes as `<node>.ts.DOMAINNAME`. `server_url` is baked into every node's
+registration: deleting `${APP_ROOT}/headscale` unregisters the whole tailnet.
 
 ### The president stack stands alone
 
@@ -450,8 +443,8 @@ Two rules keep it that way when adding services:
 | `AUTHENTIK_*` in `.env` | authentik's own environment (secret key, postgres password, GitHub client) and the blueprint's `!Env` values | `docker compose up -d --force-recreate authentik-server authentik-worker && docker compose up -d authentik-init` |
 | `president/crowdsec/config/` | mounted as-is (acquis + whitelist) | `docker compose restart crowdsec` |
 | `${APP_ROOT}/dispatcharr/data` | plain bind mount at `/data` | `docker compose restart dispatcharr` |
-| `${APP_ROOT}/dispatcharr/vods` | VOD `.strm` tree, `/VODS` in dispatcharr, `/data/vods` (writable) in bazarr | `docker compose up -d dispatcharr bazarr` |
-| `${APP_ROOT}/bazarr/config` | plain bind mount at `/config`, holds `config.yaml` and bazarr's database | `docker compose restart bazarr` |
+| `${APP_ROOT}/dispatcharr/vods` | VOD `.strm` tree, read-only at `/VODS` in dispatcharr | `docker compose restart dispatcharr` |
+| `president/headscale/compose.yaml` (configs) | rendered to `/etc/headscale/config.yaml`, `${...}` from `.env` | `docker compose up -d --force-recreate headscale` |
 | `president/static/web/` | bind-mounted read-only, `{{env "DOMAINNAME"}}` expanded by caddy's `templates` directive | `docker compose restart static` |
 | `president/pingvin/compose.yaml` (configs) | rendered to `/opt/app/config.yaml`, oidc included | `docker compose up -d --force-recreate pingvin-share` |
 

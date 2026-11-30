@@ -1,0 +1,139 @@
+services:
+    # headscale is the control server for this tailnet: nodes register here instead of
+    # Tailscale's cloud, and the login on the node is OIDC through authentik, so it is the
+    # same GitHub account as the rest of the stack. traefik terminates TLS, so headscale
+    # speaks plain HTTP on 8080 and publishes nothing itself.
+    # https://headscale.net/stable/
+    headscale:
+        image: ghcr.io/juanfont/headscale:v0.29.8
+        container_name: headscale
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        command: serve
+        user: '${PUID}:${PGID}'
+        environment:
+            TZ: ${TZ}
+        volumes:
+            - ${APP_ROOT}/headscale:/var/lib/headscale
+        configs:
+            - source: headscale-config
+              target: /etc/headscale/config.yaml
+        expose:
+            - 8080
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+            traefik.http.routers.headscale-rtr.rule: Host(`connect.${DOMAINNAME}`)
+            traefik.http.services.headscale-svc.loadbalancer.server.port: 8080
+
+            homepage.group: internal
+            homepage.name: Headscale
+            homepage.icon: si-tailscale
+            homepage.href: https://connect.${DOMAINNAME}
+
+configs:
+    # the whole server configuration. it is a compose config rather than a bind mount so
+    # `server_url`, the issuer and the client secret come from .env; the keys headscale
+    # generates itself (noise key, derp key, sqlite database) live in APP_ROOT/headscale
+    headscale-config:
+        content: |
+            # the URL clients are told to use. it is baked into every `tailscale up` and
+            # into node registrations, so changing it later means re-registering nodes
+            server_url: https://connect.${DOMAINNAME}
+
+            # traefik reaches this port on the stack network; nothing is published
+            listen_addr: 0.0.0.0:8080
+            metrics_listen_addr: 127.0.0.1:9090
+            grpc_listen_addr: 127.0.0.1:50443
+            grpc_allow_insecure: false
+
+            # X-Forwarded-For is only believed from traefik's docker network
+            trusted_proxies:
+                - 10.120.0.0/24
+
+            # tailnet addresses. they must stay inside Tailscale's own ranges: clients
+            # hard-code 100.64.0.0/10 and fd7a:115c:a1e0::/48
+            prefixes:
+                v4: 100.64.0.0/10
+                v6: fd7a:115c:a1e0::/48
+                allocation: sequential
+
+            noise:
+                private_key_path: /var/lib/headscale/noise_private.key
+
+            # no embedded DERP relay: this host is a single VPS and the relay only matters
+            # when a direct connection fails. Tailscale's public map is used instead, so
+            # nothing extra has to be exposed on the host
+            derp:
+                server:
+                    enabled: false
+                urls:
+                    - https://controlplane.tailscale.com/derpmap/default
+                paths: []
+
+            database:
+                type: sqlite
+                sqlite:
+                    path: /var/lib/headscale/db.sqlite
+
+            # TLS ends at traefik
+            tls_cert_path: ''
+            tls_key_path: ''
+
+            log:
+                level: info
+                format: text
+
+            # no ACL file: every node in this tailnet is one of mine
+            policy:
+                mode: file
+                path: ''
+
+            dns:
+                magic_dns: true
+                # deliberately not a parent of connect.${DOMAINNAME}: headscale refuses a
+                # server_url inside the MagicDNS namespace
+                base_domain: ts.${DOMAINNAME}
+                override_local_dns: true
+                nameservers:
+                    global:
+                        - 1.1.1.1
+                        - 8.8.8.8
+                search_domains: []
+                extra_records: []
+
+            # the CLI talks over this socket, so `docker compose exec headscale headscale
+            # users list` needs no port and no API key. keep it in the data volume: /var/run
+            # is not writable for the user the container runs as
+            unix_socket: /var/lib/headscale/headscale.sock
+            unix_socket_permission: '0770'
+
+            logtail:
+                enabled: false
+            taildrop:
+                enabled: true
+            auto_update:
+                enabled: false
+            disable_check_updates: true
+
+            # authentication: authentik is the identity provider, and its headscale client
+            # only lets the one GitHub account through (there is no other account)
+            oidc:
+                # authentik may come up after headscale; a failed discovery is retried on
+                # the next login attempt instead of blocking the process
+                only_start_if_oidc_is_available: false
+                issuer: https://open.${DOMAINNAME}/application/o/headscale/
+                client_id: headscale
+                client_secret: ${HEADSCALE_OIDC_CLIENT_SECRET:?generate one, see example.env}
+                scope: [openid, profile, email]
+                # authentik's email claim carries no email_verified flag
+                email_verified_required: false
+                # nodes do not expire: re-authenticating every node would mean a browser on
+                # each machine, which is not how a headless box should behave
+                expiry: 0
+                use_expiry_from_token: false
+                pkce:
+                    enabled: true
+                    method: S256
