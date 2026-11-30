@@ -312,11 +312,29 @@ places.
         Remux's own client sends none — creating the addon failed with `502 Remote request
         failed`. The addon container therefore proxies `/penguplay/*` with a normal UA, and
         Remux is registered against `http://pressplayz-catalog:8791/penguplay/manifest.json`,
-        not against pengu.uk. The proxy is the only thing that talks to the vendor.
-    -   Its streams are `https://pengu.uk/play/<token>` redirects, not direct files. Without
-        `httpRedirectStream` on the addon Remux drops every one of them and reports zero
-        streams; `remux-init` sets it. Verified: 30 sources for *Dune: Part Two*, PenguPlay
-        first and the gateway at index 28.
+        not against pengu.uk.
+    -   Playback has to go through the same proxy. Remux probes every stream with
+        `jellyfin-ffmpeg` before offering it, and ffprobe's own fetch of a PenguPlay playlist
+        comes back `502 Bad Gateway` — the whole title then fails with `500 stream probe
+        failed — no usable streams found`, which Streamyfin shows as its error screen from
+        2014-era Fury onward. So `stream` responses rewrite every `pengu.uk` URL to
+        `http://pressplayz-catalog:8791/penguplay-media/<path>`, the proxy fetches it with the
+        browser UA, and HLS playlists are rewritten on the way out so their URIs point back at
+        the proxy. Verified in the container: `ffprobe` on a rewritten URL returns
+        `format_name=hls` where the bare pengu.uk URL returned 502.
+    -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
+        URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
+        the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
+    -   `httpRedirectStream` stays **off**. A stream URL on `pressplayz-catalog` is an internal
+        host: a client redirected there cannot resolve it, so Remux relays the bytes itself
+        (`serve_stream`). Verified: 16 sources for Fury, `playbackinfo` and
+        `/videos/{id}/stream?static=true` answer 200, `master.m3u8` 200, a 1 KiB `Range`
+        request 206; 30 sources for *Dune Part Two*.
+    -   Upstream providers still break some titles on their own: *1883*, *100 Days of
+        Deception* and *13 Reasons Why* episode sources answer `4XX`/`5XX` or cut the stream
+        mid-header to ffprobe no matter what UA asks, so Remux reports 500 when nothing in the
+        list probes. The proxy cannot fix that; movies sampled 6/6 and series with live
+        providers (e.g. *12 Monkeys*, *1923*) play normally.
 -   The addon's catalogue and metadata now exist only as a fallback, and are still served from
     an in-memory snapshot of Seerr's discover endpoints built in the background. That was not
     cosmetic while it was the importer: Remux's pager **stops at the first page that errors**,
