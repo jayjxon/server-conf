@@ -100,19 +100,25 @@ def complete_wizard() -> None:
     if status != 200:
         log("startup wizard already completed")
         return
+    # PascalCase: these DTOs use `rename_all = "PascalCase"`, and an ignored
+    # field is accepted silently, which would complete the wizard with no user
     request(
         "POST",
         "/startup/configuration",
         {
-            "serverName": SERVER_NAME,
-            "preferredMetadataLanguage": "en",
-            "metadataCountryCode": "US",
+            "ServerName": SERVER_NAME,
+            "PreferredMetadataLanguage": "en",
+            "MetadataCountryCode": "US",
         },
     )
     status, payload = request(
         "POST",
         "/startup/user",
-        {"name": ADMIN_USER, "password": ADMIN_PASSWORD},
+        {
+            "Name": ADMIN_USER,
+            "Password": ADMIN_PASSWORD,
+            "PasswordConfirm": ADMIN_PASSWORD,
+        },
     )
     if status not in (200, 204):
         raise SystemExit(f"could not create the admin account: {status} {payload}")
@@ -156,6 +162,36 @@ def by_name(items: list, name: str):
         if str(field(item, "name") or "").lower() == name.lower():
             return item
     return None
+
+
+def disable_other_catalogs(token: str, keep: set) -> None:
+    """Stop sources other than the Seerr catalogue from importing.
+
+    Remux ships its TMDB addon with catalogues enabled. It stays enabled for
+    metadata, but its own popular/trending imports would duplicate the Seerr
+    catalogue and answer 429 from TMDB at the same time.
+    """
+    for item in addons(token):
+        name = str(field(item, "name") or "")
+        if not name or name in keep:
+            continue
+        addon_id = field(item, "Id", "id")
+        if not addon_id:
+            continue
+        status, catalogs = request("GET", f"/addons/{addon_id}/catalogs", token=token)
+        if status != 200 or not isinstance(catalogs, list) or not catalogs:
+            continue
+        payload = [
+            {
+                "catalogId": field(catalog, "catalogId", "catalog_id"),
+                "enabled": False,
+            }
+            for catalog in catalogs
+        ]
+        status, body = request(
+            "POST", f"/addons/{addon_id}/catalogs", payload, token=token
+        )
+        log(f"disabled {len(payload)} catalog(s) on {name}: {status}")
 
 
 def create_addon(token: str, kind: str, name: str, config: dict):
@@ -267,6 +303,7 @@ def main() -> int:
                 "pressplayz-series": CATALOG_MAX_SERIES,
             },
         )
+        disable_other_catalogs(token, {"PressPlayZ"})
         created = created or enabled > 0
     else:
         log("PressPlayZ addon already registered")
