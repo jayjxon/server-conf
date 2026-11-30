@@ -49,21 +49,6 @@ entries:
               - !KeyOf admins
 
     # -------------------------------------------------------------------------
-    # the second account: no group, no superuser, nothing but a login. it exists to be
-    # linked to a Discord identity (20-discord.yaml); as a plain user it can open the
-    # forward-auth apps and nothing else.
-    # -------------------------------------------------------------------------
-    - model: authentik_core.user
-      identifiers:
-          username: jay
-      attrs:
-          username: 'jay'
-          name: 'jay'
-          type: 'internal'
-          is_active: true
-          path: 'users'
-
-    # -------------------------------------------------------------------------
     # GitHub. `username_link` matches the GitHub login against an existing
     # authentik username, and `enrollment_flow: null` means there is no sign-up
     # path: an unknown GitHub account fails the login instead of creating a user.
@@ -121,13 +106,20 @@ entries:
           domain: !Env DOMAINNAME
       attrs:
           domain: !Env DOMAINNAME
-          branding_title: 'Streaming'
+          branding_title: 'stuff'
           # explicit rather than relying on the default brand's fallback: this is the page
           # `/` lands on once the Setup flag is set (see authentik-init)
           flow_authentication: !Find [authentik_flows.flow, [slug, default-authentication-flow]]
           flow_recovery: null
           flow_unenrollment: null
-          branding_default_flow_background: 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/383870/589f62a8f5867c5d4966bb857e736928b7d208b2/page_bg_raw.jpg?t=1755789801'
+          # the mark, the wordmark's colours and the wide cover, served by the
+          # caddy container on the apex (see president/static: /branding/ is routed
+          # there without a middleware, so the login page can load it with no
+          # session). absolute URLs, so nothing is uploaded into authentik's media
+          # store and the files stay in this repository.
+          branding_logo: !Format ['https://%s/branding/logo.png', !Env DOMAINNAME]
+          branding_favicon: !Format ['https://%s/branding/favicon.png', !Env DOMAINNAME]
+          branding_default_flow_background: !Format ['https://%s/branding/background.png', !Env DOMAINNAME]
           branding_custom_css: |
               /* dark theme, with the artwork showing through ------------------------- */
               :root {
@@ -157,11 +149,22 @@ entries:
                   color: #e9e9f2;
               }
 
-              .ak-flow-executor a {
-                  color: #9ecbff;
+              /* the mark is a square tile, so cap it instead of letting it fill
+                 the card width */
+              .ak-flow-executor .pf-v6-c-brand img,
+              .ak-flow-executor .pf-v5-c-brand img,
+              .ak-flow-executor .pf-c-brand img {
+                  max-height: 72px;
+                  width: auto;
+                  border-radius: 14px;
               }
 
-              /* the GitHub button: full width, quiet, lifts on hover */
+              /* the brand's accent (#FF6906) for links and hover states */
+              .ak-flow-executor a {
+                  color: #ff8a3d;
+              }
+
+              /* the source buttons: full width, quiet, lifts on hover */
               .ak-flow-executor .pf-v6-c-button,
               .ak-flow-executor .pf-v5-c-button,
               .ak-flow-executor .pf-c-button {
@@ -181,8 +184,8 @@ entries:
               .ak-flow-executor .pf-v6-c-button.pf-m-control:hover,
               .ak-flow-executor .pf-v5-c-button.pf-m-control:hover,
               .ak-flow-executor .pf-c-button.pf-m-control:hover {
-                  background: rgba(255, 255, 255, 0.12) !important;
-                  border-color: rgba(255, 255, 255, 0.24) !important;
+                  background: rgba(255, 105, 6, 0.18) !important;
+                  border-color: rgba(255, 105, 6, 0.55) !important;
               }
           attributes:
               settings:

@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
 #
-# The Discord source, and the one account it is allowed to log in as.
+# The Discord source. It declares no user: people are added in authentik's UI and
+# matched on the email their Discord account carries.
 #
 # Why this is a second file: the client id and secret do not exist until someone
 # registers the application at https://discord.com/developers/applications, and a
@@ -8,11 +9,14 @@
 # applies this file only when AUTHENTIK_DISCORD_CLIENT_ID is set, so the repository
 # is complete and the button appears the moment the values are in `.env`.
 #
-# The link is `user_matching_mode: identifier`, not `username_link`: the Discord
-# account (TheBotlyNoob) and the authentik user (jay) do not share a name, so the
-# match is the Discord user id recorded in `usersourceconnection` below. That row is
-# created here, and an identifier no row mentions has no user to log in as and no
-# enrollment flow to fall back on.
+# Nobody is declared here: the source matches on the Discord account's verified
+# email, so a user created in authentik's UI (Directory -> Users -> Create, with the
+# email that Discord account carries) signs in as itself, with whatever name and
+# groups you gave it. `username_link` cannot be used for that — a Discord handle and
+# an authentik username do not have to agree — and `identifier` would need the id
+# pasted into `.env`. `enrollment_flow: null` is what keeps this admin-managed: an
+# email that matches no user is refused instead of being provisioned, so no Discord
+# account can create itself.
 #
 # https://docs.goauthentik.io/docs/add-secure-apps/flows-stages/stages/sources/
 version: 1
@@ -48,19 +52,13 @@ entries:
           authorization_code_auth_method: 'post_body'
           consumer_key: !Env AUTHENTIK_DISCORD_CLIENT_ID
           consumer_secret: !Env AUTHENTIK_DISCORD_CLIENT_SECRET
-          user_matching_mode: 'identifier'
+          user_matching_mode: 'email_link'
           # the same flow as GitHub: the source-authentication flow is what logs the
           # matched user in once Discord redirects back (the identification flow would
           # just render the login page again and loop)
           authentication_flow: !Find [authentik_flows.flow, [slug, default-source-authentication]]
           enrollment_flow: null
           policy_engine_mode: 'any'
-
-    # the link (Discord user id -> `jay`) is written by `authentik-init` rather than
-    # here: the connection row is a multi-table-inheritance child of the generic
-    # `usersourceconnection`, and the importer cannot create it (the insert rolls the
-    # whole blueprint back with a bare "Integrity error"). The init does the same
-    # `get_or_create` a login would, and the id stays in `.env`, never in git.
 
     # -------------------------------------------------------------------------
     # offer the button. `10-stack.yaml` lists GitHub here; this adds Discord next to

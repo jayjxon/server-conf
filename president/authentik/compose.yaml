@@ -81,7 +81,6 @@ services:
             # defines it is not applied and the login page shows GitHub only
             AUTHENTIK_DISCORD_CLIENT_ID: ${AUTHENTIK_DISCORD_CLIENT_ID:-}
             AUTHENTIK_DISCORD_CLIENT_SECRET: ${AUTHENTIK_DISCORD_CLIENT_SECRET:-}
-            AUTHENTIK_DISCORD_USER_ID: ${AUTHENTIK_DISCORD_USER_ID:-}
             PINGVIN_OIDC_CLIENT_SECRET: ${PINGVIN_OIDC_CLIENT_SECRET:?generate one, see example.env}
             HEADSCALE_OIDC_CLIENT_SECRET: ${HEADSCALE_OIDC_CLIENT_SECRET:?generate one, see example.env}
         volumes:
@@ -168,12 +167,11 @@ services:
             # the authentication flow owns the same identification stage and can overwrite
             # `user_fields` after our apply, which would put the username/email form back.
             - |
-                # the Discord blueprint needs a client *and* the id of the account it
-                # signs in as, so it is skipped until .env has both; the stage has to
-                # end up listing exactly the sources that were applied, which is what
-                # `want` counts
+                # the Discord blueprint needs a client, so it is skipped until .env
+                # has one; the stage has to end up listing exactly the sources that
+                # were applied, which is what `want` counts
                 want=1
-                if [ -n "$$AUTHENTIK_DISCORD_CLIENT_ID" ] && [ -n "$$AUTHENTIK_DISCORD_CLIENT_SECRET" ] && [ -n "$$AUTHENTIK_DISCORD_USER_ID" ]; then
+                if [ -n "$$AUTHENTIK_DISCORD_CLIENT_ID" ] && [ -n "$$AUTHENTIK_DISCORD_CLIENT_SECRET" ]; then
                     want=2
                 fi
                 for attempt in $$(seq 1 30); do
@@ -188,15 +186,6 @@ services:
                         if echo "$$output" | grep -qE 'Blueprint invalid|Traceback'; then
                             echo "authentik-init: discord blueprint failed:"
                             echo "$$output" | tail -5
-                            exit 1
-                        fi
-                        # the link the matcher reads: this Discord user id logs in as
-                        # `jay`. a blueprint cannot create it (multi-table-inheritance
-                        # child, the insert aborts the whole apply), so it is done here
-                        # and is a no-op when the row already carries the id.
-                        link=$$(ak shell -c "from authentik.sources.oauth.models import OAuthSource, UserOAuthSourceConnection as C; from authentik.core.models import User; s = OAuthSource.objects.get(slug='discord'); u = User.objects.get(username='jay'); c, _ = C.objects.get_or_create(user=u, source=s); c.identifier = '$$AUTHENTIK_DISCORD_USER_ID'; c.save(); print('LINK=ok')" 2>&1 | sed -n 's/.*LINK=//p')
-                        if [ "$$link" != ok ]; then
-                            echo "authentik-init: linking the discord identity failed"
                             exit 1
                         fi
                     fi
