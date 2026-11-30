@@ -12,7 +12,10 @@ services:
         restart: unless-stopped
         security_opt:
             - no-new-privileges:true
-        pids_limit: 100
+        # one process, one thread per open connection; remux imports a 5,000
+        # item catalogue with several hundred concurrent meta requests, so a
+        # small pid cap makes new connections fail and truncates the import
+        pids_limit: 400
         environment:
             TZ: ${TZ:-Etc/UTC}
             SEERR_URL: ${SEERR_URL:-http://seerr:5055}
