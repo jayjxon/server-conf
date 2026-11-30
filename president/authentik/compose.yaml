@@ -71,6 +71,16 @@ services:
             AUTHENTIK_REDIS__HOST: authentik-redis
             AUTHENTIK_ERROR_REPORTING__ENABLED: 'false'
             AUTHENTIK_DISABLE_UPDATE_CHECK: 'true'
+            # gunicorn retires a worker every 1000 requests (max_requests) and the
+            # replacement answers "503 authentik starting" for the ~20s its Django
+            # app takes to boot. one browser tab looping the dispatcharr authorize
+            # endpoint is enough to retire a worker every minute, and while it boots
+            # every other site's forward-auth login gets that 503 — the symptom is
+            # "remux and homepage are down" while both containers are fine. the pool
+            # never recycles now; memory is not the constraint (23GB host, ~530MB
+            # used) and the server restarts with the stack anyway
+            AUTHENTIK_WEB__WORKERS: 4
+            AUTHENTIK_WEB__MAX_REQUESTS: 0
 
             # read by ./blueprints/10-stack.yaml
             DOMAINNAME: ${DOMAINNAME:?}
