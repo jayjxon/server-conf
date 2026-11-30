@@ -284,7 +284,7 @@ def configure_penguplay(token: str) -> bool:
     wanted = ["stream"]
     addon = by_name(addons(token), PENGUPLAY_NAME)
     if addon is None:
-        create_addon(
+        addon = create_addon(
             token,
             "stremio",
             PENGUPLAY_NAME,
@@ -292,18 +292,28 @@ def configure_penguplay(token: str) -> bool:
             resources=wanted,
             priority=PENGUPLAY_PRIORITY,
         )
+        # PenguPlay answers with pengu.uk/play/<token> redirects, not direct
+        # files; without this remux drops every one of its streams
+        update_addon(token, field(addon, "id", "Id"), httpRedirectStream=True)
         return True
     addon_id = field(addon, "id", "Id")
     current = [str(resource).lower() for resource in field(addon, "resources") or []]
     priority = int(field(addon, "priority") or 0)
     registered = str(field(field(addon, "config") or {}, "manifest_url") or "")
-    if current != wanted or priority != PENGUPLAY_PRIORITY or registered != PENGUPLAY_MANIFEST:
+    redirect = bool(field(addon, "httpRedirectStream"))
+    if (
+        current != wanted
+        or priority != PENGUPLAY_PRIORITY
+        or registered != PENGUPLAY_MANIFEST
+        or not redirect
+    ):
         status, body = update_addon(
             token,
             addon_id,
             config={"manifest_url": PENGUPLAY_MANIFEST},
             resources=wanted,
             priority=PENGUPLAY_PRIORITY,
+            httpRedirectStream=True,
         )
         log(f"{PENGUPLAY_NAME} is preferred at {PENGUPLAY_PRIORITY}: {status} {body or ''}")
     return False
