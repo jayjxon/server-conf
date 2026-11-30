@@ -3,6 +3,7 @@ data/
 .env*
 
 node_modules
+__pycache__/
 
 # Devenv
 .devenv*

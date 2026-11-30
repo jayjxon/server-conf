@@ -65,6 +65,10 @@ services:
             DJANGO_SECRET_KEY: ${DISPATCHARR_SECRET_KEY:?generate one, see the README}
             REDIS_HOST: localhost
             DISPATCHARR_SSO_USER: ${DISPATCHARR_SSO_USER:-admin}
+            # xtream api credentials remux uses for live tv; empty leaves the
+            # user unconfigured and remux-init skips the iptv source
+            REMUX_XC_USER: ${REMUX_XC_USER:-remux}
+            REMUX_XC_PASSWORD: ${REMUX_XC_PASSWORD:-}
         volumes:
             - ${APP_ROOT}/dispatcharr/data:/data
         entrypoint:
@@ -118,6 +122,23 @@ configs:
                             "value": {"enabled": True, "header": "Remote-User"},
                         },
                     )
+
+                    # xtream api clients (remux live tv) authenticate against
+                    # custom_properties.xc_password, not the django password, and
+                    # the playlist routes require user_level >= 10
+                    xc_name = os.environ.get("REMUX_XC_USER", "remux")
+                    xc_password = os.environ.get("REMUX_XC_PASSWORD", "")
+                    if xc_password:
+                        xc_user, _ = User.objects.get_or_create(username=xc_name)
+                        xc_user.user_level = 10
+                        xc_user.is_active = True
+                        xc_user.set_unusable_password()
+                        properties = dict(xc_user.custom_properties or {})
+                        properties["xc_password"] = xc_password
+                        xc_user.custom_properties = properties
+                        xc_user.save()
+                        print("dispatcharr-init: xtream api user", xc_name)
+
                     print("dispatcharr-init: ready as", USERNAME)
                     sys.exit(0)
                 except Exception as exc:

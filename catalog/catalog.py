@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""Stremio addon over the Seerr catalogue, played by the PressPlayZ gateway.
+
+Remux (a Jellyfin-compatible server) imports catalogues from Stremio addons and
+resolves a stream only when something is played. This addon is that source: it
+answers `catalog`, `meta`, `stream` and `subtitles` for the same TMDB catalogue
+Seerr browses, and every stream URL is the gateway's HLS entry point.
+
+    GET /manifest.json
+    GET /catalog/{movie,series}/{id}.json[?skip=|search=]
+    GET /meta/{movie,series}/tmdb:{id}.json
+    GET /stream/{movie,series}/tmdb:{id}[:{season}:{episode}].json
+    GET /subtitles/{movie,series}/tt{id}[:{season}:{episode}].json
+    GET /api/health
+
+Item ids are `tmdb:<id>` so a playback request already carries the coordinate
+the gateway needs; nothing has to be mapped back through an IMDb id. Subtitles
+are the one resource Stremio keys on IMDb, so that handler proxies an
+IMDb-driven subtitle addon instead of resolving anything locally.
+
+Only the Python standard library is used.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.request import Request, urlopen
+
+DEFAULT_PORT = 8791
+USER_AGENT = "pressplayz-catalog/1.0"
+SUBTITLE_ADDON = "https://opensubtitles-v3.strem.io"
+TMDB_IMAGE = "https://image.tmdb.org/t/p"
+
+# Seerr's discover endpoints page at 20 items and stop at 500 pages per type,
+# so this bound only decides how deep the initial import goes.
+DEFAULT_MAX_PAGES = 250
+DEFAULT_CACHE_TTL = 900
+
+GENRES = {
+    12: "Adventure",
+    14: "Fantasy",
+    16: "Animation",
+    18: "Drama",
+    27: "Horror",
+    28: "Action",
+    35: "Comedy",
+    36: "History",
+    37: "Western",
+    53: "Thriller",
+    80: "Crime",
+    99: "Documentary",
+    878: "Science Fiction",
+    9648: "Mystery",
+    10402: "Music",
+    10749: "Romance",
+    10751: "Family",
+    10752: "War",
+    10759: "Action & Adventure",
+    10762: "Kids",
+    10763: "News",
+    10764: "Reality",
+    10765: "Sci-Fi & Fantasy",
+    10766: "Soap",
+    10767: "Talk",
+    10768: "War & Politics",
+    10770: "TV Movie",
+}
+
+ID_RE = re.compile(r"^tmdb:(\d+)(?::(\d+))?(?::(\d+))?$")
+IMDB_RE = re.compile(r"^(tt\d+)(?::(\d+))?(?::(\d+))?$")
+
+
+def log(message: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
+
+
+class Cache:
+    """Small TTL map so a catalogue refresh does not hammer Seerr."""
+
+    def __init__(self, ttl: float, size: int = 2048):
+        self.ttl = ttl
+        self.size = size
+        self._items = {}
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        now = time.time()
+        with self._lock:
+            entry = self._items.get(key)
+            if not entry:
+                return None
+            stamp, value = entry
+            if now - stamp >= self.ttl:
+                self._items.pop(key, None)
+                return None
+            return value
+
+    def set(self, key, value) -> None:
+        with self._lock:
+            self._items[key] = (time.time(), value)
+            if len(self._items) > self.size:
+                oldest = sorted(self._items.items(), key=lambda pair: pair[1][0])
+                for stale, _ in oldest[: len(self._items) - self.size]:
+                    self._items.pop(stale, None)
+
+
+class Seerr:
+    def __init__(self, base: str, key: str):
+        self.base = base.rstrip("/")
+        self.key = key
+        self.cache = Cache(float(os.environ.get("CATALOG_CACHE_TTL", DEFAULT_CACHE_TTL)))
+        self.timeout = 20
+
+    def get(self, path: str):
+        cached = self.cache.get(path)
+        if cached is not None:
+            return cached
+        request = Request(
+            self.base + path,
+            headers={
+                "X-Api-Key": self.key,
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            },
+        )
+        with urlopen(request, timeout=self.timeout) as response:
+            payload = json.loads(response.read() or b"{}")
+        self.cache.set(path, payload)
+        return payload
+
+    def search(self, query: str, kind: str, page: int = 1):
+        data = self.get(f"/api/v1/search?query={quote(query)}&page={int(page)}")
+        results = []
+        for entry in data.get("results") or []:
+            if entry.get("mediaType") == kind:
+                results.append(entry)
+        return results
+
+    def discover(self, kind: str, page: int):
+        name = "movies" if kind == "movie" else "tv"
+        data = self.get(f"/api/v1/discover/{name}?page={int(page)}")
+        return data.get("results") or []
+
+    def detail(self, kind: str, tmdb: int):
+        name = "movie" if kind == "movie" else "tv"
+        return self.get(f"/api/v1/{name}/{int(tmdb)}")
+
+
+def image(path, size="w500") -> str:
+    return f"{TMDB_IMAGE}/{size}{path}" if path else ""
+
+
+def year(value) -> str:
+    return str(value)[:4] if value else ""
+
+
+def rating(value) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return ""
+    return f"{number:.1f}" if number else ""
+
+
+def runtime(minutes) -> str:
+    try:
+        minutes = int(minutes)
+    except (TypeError, ValueError):
+        return ""
+    if minutes <= 0:
+        return ""
+    hours, rest = divmod(minutes, 60)
+    return f"{hours}h {rest}min" if hours else f"{rest} min"
+
+
+def names(values) -> list:
+    output = []
+    for entry in values or []:
+        value = entry.get("name") if isinstance(entry, dict) else entry
+        if value:
+            output.append(str(value))
+    return output
+
+
+def genre_list(entry, detail=None) -> list:
+    if detail:
+        return names(detail.get("genres"))
+    return [GENRES[gid] for gid in entry.get("genreIds") or [] if gid in GENRES]
+
+
+def videos(detail) -> list:
+    """Episodes as Stremio video objects, keyed the way the gateway plays them."""
+    tmdb = detail.get("id")
+    output = []
+    seasons = sorted(
+        detail.get("seasons") or [],
+        key=lambda entry: entry.get("seasonNumber") or 0,
+    )
+    for season in seasons:
+        number = season.get("seasonNumber")
+        if number is None:
+            continue
+        count = season.get("episodeCount") or 0
+        for episode in range(1, int(count) + 1):
+            output.append(
+                {
+                    "id": f"tmdb:{tmdb}:{int(number)}:{episode}",
+                    "title": f"Episode {episode}",
+                    "season": int(number),
+                    "episode": episode,
+                    "released": season.get("airDate") or None,
+                }
+            )
+            if len(output) >= 1500:
+                return output
+    return output
+
+
+class Addon:
+    def __init__(self, seerr: Seerr, play_base: str):
+        self.seerr = seerr
+        self.play_base = play_base.rstrip("/")
+        self.max_pages = int(os.environ.get("CATALOG_MAX_PAGES", DEFAULT_MAX_PAGES))
+        self.subtitle_cache = Cache(1800)
+
+    def manifest(self) -> dict:
+        extra = [
+            {"name": "skip", "isRequired": False},
+            {"name": "search", "isRequired": False},
+        ]
+        return {
+            "id": "org.pressplayz.remux",
+            "version": "1.0.0",
+            "name": "PressPlayZ",
+            "description": (
+                "The Seerr TMDB catalogue, played on demand through the "
+                "PressPlayZ HLS gateway."
+            ),
+            "types": ["movie", "series"],
+            "resources": [
+                {"name": "catalog", "types": ["movie", "series"]},
+                {
+                    "name": "meta",
+                    "types": ["movie", "series"],
+                    "idPrefixes": ["tmdb:"],
+                },
+                {
+                    "name": "stream",
+                    "types": ["movie", "series"],
+                    "idPrefixes": ["tmdb:"],
+                },
+                {
+                    "name": "subtitles",
+                    "types": ["movie", "series"],
+                    "idPrefixes": ["tt"],
+                },
+            ],
+            "catalogs": [
+                {
+                    "type": "movie",
+                    "id": "pressplayz-movies",
+                    "name": "PressPlayZ Movies",
+                    "extra": extra,
+                },
+                {
+                    "type": "series",
+                    "id": "pressplayz-series",
+                    "name": "PressPlayZ Series",
+                    "extra": extra,
+                },
+            ],
+            "idPrefixes": ["tmdb:", "tt"],
+            "behaviorHints": {"configurable": False},
+        }
+
+    def catalog(self, kind: str, catalog_id: str, extra: dict) -> dict:
+        page = 1
+        skip = extra.get("skip")
+        if skip:
+            try:
+                page = int(skip) // 20 + 1
+            except ValueError:
+                page = 1
+        if catalog_id not in ("pressplayz-movies", "pressplayz-series"):
+            return {"metas": []}
+        search = extra.get("search")
+        if search:
+            entries = self.seerr.search(search, kind, page=page)
+        else:
+            if page > self.max_pages:
+                return {"metas": []}
+            entries = self.seerr.discover(kind, page)
+        metas = []
+        for entry in entries:
+            tmdb = entry.get("id")
+            if not tmdb:
+                continue
+            name = entry.get("title") or entry.get("name") or f"TMDB {tmdb}"
+            date = entry.get("releaseDate") or entry.get("firstAirDate") or ""
+            meta = {
+                "id": f"tmdb:{tmdb}",
+                "type": kind,
+                "name": name,
+                "poster": image(entry.get("posterPath")),
+                "posterShape": "poster",
+                "background": image(entry.get("backdropPath"), "w1280"),
+                "description": entry.get("overview") or "",
+                "releaseInfo": year(date),
+                "imdbRating": rating(entry.get("voteAverage")),
+                "genres": genre_list(entry),
+            }
+            metas.append({key: value for key, value in meta.items() if value != ""})
+        return {"metas": metas}
+
+    def meta(self, kind: str, raw_id: str) -> dict | None:
+        match = ID_RE.match(raw_id)
+        if not match or match.group(2) or match.group(3):
+            return None
+        tmdb = int(match.group(1))
+        try:
+            detail = self.seerr.detail(kind, tmdb)
+        except HTTPError:
+            return None
+        name = detail.get("title") or detail.get("name") or f"TMDB {tmdb}"
+        date = detail.get("releaseDate") or detail.get("firstAirDate") or ""
+        meta = {
+            "id": f"tmdb:{tmdb}",
+            "type": kind,
+            "name": name,
+            "poster": image(detail.get("posterPath")),
+            "posterShape": "poster",
+            "background": image(detail.get("backdropPath"), "w1280"),
+            "description": detail.get("overview") or detail.get("tagline") or "",
+            "releaseInfo": year(date),
+            "imdbRating": rating(detail.get("voteAverage")),
+            "runtime": runtime(detail.get("runtime") or detail.get("episodeRunTime")),
+            "genres": genre_list(None, detail),
+            "cast": names((detail.get("credits") or {}).get("cast")),
+            "director": [
+                person.get("name")
+                for person in (detail.get("credits") or {}).get("crew") or []
+                if person.get("job") == "Director" and person.get("name")
+            ],
+        }
+        if kind == "series":
+            meta["videos"] = videos(detail)
+        if detail.get("imdbId"):
+            meta["imdb_id"] = detail["imdbId"]
+        elif (detail.get("externalIds") or {}).get("imdbId"):
+            meta["imdb_id"] = detail["externalIds"]["imdbId"]
+        meta = {key: value for key, value in meta.items() if value not in ("", None, [])}
+        return {"meta": meta}
+
+    def streams(self, kind: str, raw_id: str) -> dict:
+        match = ID_RE.match(raw_id)
+        if not match or not self.play_base:
+            return {"streams": []}
+        tmdb, season, episode = match.group(1), match.group(2), match.group(3)
+        if kind == "movie":
+            if season:
+                return {"streams": []}
+            url = f"{self.play_base}/play/movie/{tmdb}"
+        else:
+            if not season or not episode:
+                return {"streams": []}
+            url = f"{self.play_base}/play/tv/{tmdb}/{int(season)}/{int(episode)}"
+        return {
+            "streams": [
+                {
+                    "name": "PressPlayZ",
+                    "title": "Adaptive HLS\nH.264 + AAC",
+                    "url": url,
+                }
+            ]
+        }
+
+    def subtitles(self, kind: str, raw_id: str) -> dict:
+        match = IMDB_RE.match(raw_id)
+        if not match:
+            return {"subtitles": []}
+        imdb, season, episode = match.group(1), match.group(2), match.group(3)
+        if kind == "series" and (not season or not episode):
+            return {"subtitles": []}
+        key = (kind, imdb, season, episode)
+        cached = self.subtitle_cache.get(key)
+        if cached is not None:
+            return cached
+        stremio_type = "movie" if kind == "movie" else "series"
+        identifier = imdb if kind == "movie" else f"{imdb}:{int(season)}:{int(episode)}"
+        url = f"{SUBTITLE_ADDON}/subtitles/{stremio_type}/{identifier}.json"
+        try:
+            request = Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+            with urlopen(request, timeout=20) as response:
+                payload = json.loads(response.read() or b"{}")
+        except (HTTPError, URLError, OSError, ValueError) as exc:
+            log(f"subtitle lookup failed for {identifier}: {type(exc).__name__}: {exc}")
+            return {"subtitles": []}
+        entries = [
+            {"id": item.get("id") or f"{imdb}-{index}", "url": item.get("url"), "lang": item.get("lang") or "eng"}
+            for index, item in enumerate(payload.get("subtitles") or [])
+            if item.get("url")
+        ]
+        result = {"subtitles": entries}
+        self.subtitle_cache.set(key, result)
+        return result
+
+    def handle(self, path: str, query: dict):
+        if path in ("/manifest.json", "/manifest.json/"):
+            return 200, self.manifest()
+        parts = [part for part in path.split("/") if part]
+        if len(parts) >= 2 and parts[0] == "api" and parts[1] == "health":
+            return 200, {"ok": True, "play_base": bool(self.play_base)}
+        if len(parts) < 3:
+            return 404, {"error": "not found"}
+        resource, kind = parts[0], parts[1]
+        identifier = unquote(parts[2])
+        if identifier.endswith(".json"):
+            identifier = identifier[:-5]
+        if len(parts) >= 4:
+            # Stremio puts extras in a path segment: skip=100, search=alien
+            extra = unquote(parts[3])
+            if extra.endswith(".json"):
+                extra = extra[:-5]
+            if "=" in extra:
+                name, value = extra.split("=", 1)
+                query.setdefault(name, value)
+        if kind not in ("movie", "series"):
+            return 404, {"error": "unknown type"}
+        if resource == "catalog":
+            return 200, self.catalog(kind, identifier, query)
+        if resource == "meta":
+            meta = self.meta(kind, identifier)
+            return (200, meta) if meta else (404, {"error": "not found"})
+        if resource == "stream":
+            return 200, self.streams(kind, identifier)
+        if resource == "subtitles":
+            return 200, self.subtitles(kind, identifier)
+        return 404, {"error": "unknown resource"}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "PressPlayZCatalog/1.0"
+
+    def log_message(self, fmt, *args):
+        return
+
+    def do_GET(self):
+        self._handle()
+
+    def do_HEAD(self):
+        self._handle(head_only=True)
+
+    def _send(self, status: int, payload: dict, head_only: bool = False) -> None:
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store" if status != 200 else "public, max-age=300")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(body)
+
+    def _handle(self, head_only: bool = False) -> None:
+        parsed = urlsplit(self.path)
+        query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        try:
+            status, payload = self.server.addon.handle(unquote(parsed.path), query)
+        except HTTPError as exc:
+            log(f"seerr answered {exc.code} for {parsed.path}")
+            status, payload = 502, {"error": f"seerr: {exc.code}"}
+        except (URLError, OSError, ValueError) as exc:
+            log(f"request failed for {parsed.path}: {type(exc).__name__}: {exc}")
+            status, payload = 502, {"error": "catalogue unavailable"}
+        except Exception as exc:  # pragma: no cover
+            log(f"unhandled error for {parsed.path}: {type(exc).__name__}: {exc}")
+            status, payload = 500, {"error": "internal error"}
+        self._send(status, payload, head_only=head_only)
+
+
+class AddonServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, address, addon: Addon):
+        self.addon = addon
+        super().__init__(address, Handler)
+
+
+def main() -> int:
+    base = (os.environ.get("SEERR_URL") or "").rstrip("/")
+    key = os.environ.get("SEERR_API_KEY") or ""
+    play_base = os.environ.get("PLAY_BASE") or ""
+    if not base or not key:
+        log("SEERR_URL and SEERR_API_KEY are required")
+        return 1
+    if not play_base:
+        log("PLAY_BASE is empty: stream requests will return no streams")
+    port = int(os.environ.get("ADDON_PORT", DEFAULT_PORT))
+    server = AddonServer(("0.0.0.0", port), Addon(Seerr(base, key), play_base))
+    print(f"pressplayz catalog addon on :{port}", flush=True)
+    print(f"  seerr: {base}", flush=True)
+    print(f"  play base: {play_base or '(unset)'}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
