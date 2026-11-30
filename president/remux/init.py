@@ -220,6 +220,21 @@ def update_addon(token: str, addon_id: str, **fields):
     return request("POST", f"/addons/{addon_id}", fields, token=token)
 
 
+def disable_catalogs(token: str, addon_id: str) -> None:
+    """Turn every catalogue on the addon off, leaving its other resources."""
+    catalogs = load_catalogs(token, addon_id)
+    payload = [
+        {"catalogId": field(catalog, "catalogId", "catalog_id"), "enabled": False}
+        for catalog in catalogs
+    ]
+    if not payload:
+        return
+    status, body = request(
+        "POST", f"/addons/{addon_id}/catalogs", payload, token=token
+    )
+    log(f"catalogues disabled on the addon: {status} {body or ''}")
+
+
 def configure_pressplayz(token: str) -> bool:
     """Keep our addon for the two things the external candidates do not give.
 
@@ -238,7 +253,7 @@ def configure_pressplayz(token: str) -> bool:
             resources=wanted,
             priority=GATEWAY_PRIORITY,
         )
-        enable_catalogs(token, field(addon, "id", "Id"), {})
+        disable_catalogs(token, field(addon, "id", "Id"))
         return True
     addon_id = field(addon, "id", "Id")
     current = [str(resource).lower() for resource in field(addon, "resources") or []]
@@ -248,7 +263,7 @@ def configure_pressplayz(token: str) -> bool:
             token, addon_id, resources=wanted, priority=GATEWAY_PRIORITY
         )
         log(f"PressPlayZ is the fallback at {GATEWAY_PRIORITY}: {status} {body or ''}")
-    enable_catalogs(token, addon_id, {})
+    disable_catalogs(token, addon_id)
     return False
 
 
@@ -346,7 +361,10 @@ def enable_catalogs(token: str, addon_id: str, limits: dict) -> int:
     for catalog in catalogs:
         catalog_id = str(field(catalog, "catalogId", "catalog_id") or "")
         local = catalog_id.rsplit(":", 1)[-1]
-        enabled = local in limits or not limits
+        # an explicit limit enables a catalogue and caps its import; without one
+        # the catalogue stays off, which is what PressPlayZ wants now that TMDB
+        # is the source
+        enabled = local in limits
         payload.append(
             {
                 "catalogId": catalog_id,
