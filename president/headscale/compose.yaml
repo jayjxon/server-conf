@@ -130,9 +130,6 @@ configs:
                 scope: [openid, profile, email]
                 # authentik's email claim carries no email_verified flag
                 email_verified_required: false
-                # nodes do not expire: re-authenticating every node would mean a browser on
-                # each machine, which is not how a headless box should behave
-                expiry: 0
                 use_expiry_from_token: false
                 pkce:
                     enabled: true
