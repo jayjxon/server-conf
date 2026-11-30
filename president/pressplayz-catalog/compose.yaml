@@ -1,0 +1,29 @@
+services:
+    # Stremio addon that Remux imports its catalogue from. It is deliberately not
+    # routed through traefik: remux reaches it by container name, the only client
+    # is remux, and keeping it off the internet means the catalogue cannot be
+    # enumerated without a session. The stream URLs it hands out are the public
+    # gateway, capability segment included.
+    pressplayz-catalog:
+        build:
+            context: ../../catalog
+            dockerfile: Dockerfile
+        container_name: pressplayz-catalog
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        pids_limit: 100
+        environment:
+            TZ: ${TZ:-Etc/UTC}
+            SEERR_URL: ${SEERR_URL:-http://seerr:5055}
+            SEERR_API_KEY: ${SEERR_API_KEY:?set SEERR_API_KEY, see example.env}
+            # the stable gateway route; a stream carries the unguessable segment
+            # so a player can fetch manifests and segments without a session
+            PLAY_BASE: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}
+            # Seerr pages its discover endpoints 20 at a time; this caps how deep
+            # the initial catalogue import walks (250 pages = 5,000 titles)
+            CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}
+        expose:
+            - 8791
+        networks:
+            - traefik
