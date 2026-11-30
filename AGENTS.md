@@ -160,6 +160,18 @@ UI is not the source of truth and nothing is clicked.
 -   The pingvin OIDC client is in the same blueprint; its slug is the issuer path
     (`/application/o/pingvin/`), and only the plaintext client secret is in `.env`. The signing
     key is authentik's own generated keypair.
+-   The server is gunicorn with `web.workers` Django processes, and by default it retires a
+    worker after `web.max_requests` (1000) requests. A replacement answers **`503 authentik
+    starting`** for the ~20 s its app takes to boot, and every site gated by forward-auth is
+    unusable while it does: the symptom is "remux and the homepage are down" while every
+    container reports healthy and the access log shows only a handful of 503s. One browser tab
+    looping a login endpoint is enough to retire a worker a minute, which is what happened
+    (fixed 2026-11-30 by setting `AUTHENTIK_WEB__WORKERS: 4` and `AUTHENTIK_WEB__MAX_REQUESTS:
+    0`, since the pool never needs recycling on a 23 GB host). Check it with `docker compose logs
+    authentik-server | grep -c 'Worker exiting'` and read the 503 body — `authentik starting` is
+    this, not a proxy fault. The worker container's own periodic `outpost_send_update` can also
+    deadlock against a guardian write, so an authentik restart is the reliable way to clear a
+    stuck cycle.
 -   `authentik-postgresql` and `authentik-redis` are on a private `authentik` network; only the
     server and worker join `traefik`, and nothing but traefik publishes a port. Changing
     `AUTHENTIK_POSTGRESQL_PASSWORD` after first start fails with `password authentication failed
