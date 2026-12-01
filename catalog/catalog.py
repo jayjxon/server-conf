@@ -660,17 +660,15 @@ class Addon:
             height = variant.get("height") or 0
             source = variant.get("label") or variant.get("source") or "Gateway"
             quality = f"{height}p" if height else "Auto"
-            query = urlencode(
-                {
-                    "source": variant.get("source") or "",
-                    "height": height,
-                }
-            )
+            # the source and quality go in the path: remux dedupes a plain
+            # HTTP stream by its URL with the query removed, so four versions
+            # that differ only by ?height= collapse into one
+            code = variant.get("source") or "auto"
             streams.append(
                 {
                     "name": f"{quality} • {source}",
                     "title": f"{quality} • {source}\n{source} via the gateway",
-                    "url": f"{url}?{query}",
+                    "url": f"{url}/{code}/{height}",
                 }
             )
         if not streams:
