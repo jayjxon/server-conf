@@ -228,6 +228,11 @@ entries:
           signing_key: !Find [authentik_crypto.certificatekeypair, [name, 'authentik Self-signed Certificate']]
           sub_mode: 'hashed_user_id'
           include_claims_in_id_token: true
+          # same empty-array default as the headscale client: without it the authorize call
+          # fails before the login page is even reached
+          grant_types:
+              - authorization_code
+              - refresh_token
           redirect_uris:
               - matching_mode: 'strict'
                 url: !Format ['https://pingvin.%s/api/oauth/callback/oidc', !Env DOMAINNAME]
@@ -268,6 +273,12 @@ entries:
           signing_key: !Find [authentik_crypto.certificatekeypair, [name, 'authentik Self-signed Certificate']]
           sub_mode: 'hashed_user_id'
           include_claims_in_id_token: true
+          # without this the provider is created with an empty grant_types array and every
+          # /application/o/authorize/ call is rejected with invalid_request ("Invalid
+          # grant_type for provider"), which headscale shows as a 403 on its callback
+          grant_types:
+              - authorization_code
+              - refresh_token
           redirect_uris:
               - matching_mode: 'strict'
                 url: !Format ['https://connect.%s/oidc/callback', !Env DOMAINNAME]
@@ -410,6 +421,28 @@ entries:
           meta_launch_url: !Format ['https://watch.%s/admin', !Env DOMAINNAME]
           meta_description: 'Remux dashboard, behind authentik'
 
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-headplane
+      identifiers:
+          name: 'fwd-headplane'
+      attrs:
+          name: 'fwd-headplane'
+          mode: 'forward_single'
+          external_host: !Format ['https://headplane.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://headplane.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'headplane'
+      attrs:
+          name: 'Headscale admin (Headplane)'
+          slug: 'headplane'
+          provider: !KeyOf fwd-headplane
+          meta_launch_url: !Format ['https://headplane.%s/admin', !Env DOMAINNAME]
+          meta_description: 'Tailnet machines, keys and policy'
+
     # the embedded outpost is what answers the forward-auth endpoint. it has no
     # providers assigned until they are listed here, and without that every check
     # answers 404 and traefik turns that into a broken request
@@ -435,3 +468,4 @@ entries:
               - !KeyOf fwd-dispatcharr
               - !KeyOf fwd-scraper
               - !KeyOf fwd-remux
+              - !KeyOf fwd-headplane
