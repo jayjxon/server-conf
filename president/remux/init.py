@@ -63,9 +63,11 @@ ADDON_TIMEOUT_SECS = int(os.environ.get("REMUX_ADDON_TIMEOUT_SECS") or 30)
 # E-AC3 plus a private-data track). At the 20s default the first play after
 # idle dies with "stream probe failed - no usable streams"; 60s covers it
 PROBE_TIMEOUT_SECS = int(os.environ.get("REMUX_PROBE_TIMEOUT_SECS") or 60)
-# the addon orders its sources 1080p-first, and a play request probes whatever
-# comes first: "Best" ranked unprobed "Auto" sources ahead of everything else,
-# where one dead source cost the client's whole 10 s timeout
+# PlaybackInfo probes only the first source before it answers (playback/probe.rs:
+# `probe_candidates`), and a client gives up after 10 s. Every ranking mode reads
+# the probe cache before quality, so the source probed last keeps winning;
+# `Disabled` leaves the order the addon sent, which is 1080p-first, so the one
+# probe that runs is a cheap one
 SORT_MEDIA_SOURCES = os.environ.get("REMUX_SORT_MEDIA_SOURCES") or "Disabled"
 # the built-in TMDB addon ships fixed discover lists; a large max_items walks
 # the popularity pages instead of stopping at its 100-item default

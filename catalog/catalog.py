@@ -60,6 +60,11 @@ PENGUPLAY_MEDIA_BASE = (
     or PENGUPLAY_PROXY_BASE.replace("/penguplay", "/penguplay-media")
 ).rstrip("/")
 PENGUPLAY_PLAYLIST_URI_RE = re.compile(r'URI="([^"]+)"')
+# Remux probes only the first source before answering PlaybackInfo, and a
+# client abandons that request after 10 s (traefik logged 499 at 9993 ms). Its
+# own probe timeout is 60 s, so a stalled provider would hold the answer far
+# past the client's patience: give up sooner and let Remux try the next source.
+PROXY_TIMEOUT_SECS = 15
 # jellyfin-ffmpeg refuses an HLS segment whose URL extension is not on this
 # list (upstream names real fMP4 segments .jpg/.png), so rewritten segments
 # keep an allowed name
@@ -837,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             response = urlopen(
                 Request(url, headers=headers, method="HEAD" if head_only else "GET"),
-                timeout=60,
+                timeout=PROXY_TIMEOUT_SECS,
             )
         except HTTPError as exc:
             log(f"penguplay proxy {path} -> {exc.code}")
