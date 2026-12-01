@@ -563,6 +563,16 @@ streams from another.
 
 Gotchas worth remembering before editing any of it:
 
+-   A user's `policy.StreamFilter` is applied to the **item-details source list**
+    (`db::apply_stream_filter` in `db/stream_group.rs`, called from `api/items.rs`), not only to
+    playback — and a rule with an empty value list is *not* a no-op. `resolution in []` matches
+    nothing that parses a resolution, so every source whose name/`filename` carries one (`1080p •
+    CNO`, `The.Adam.Project.2022.1080p.NF.WEB-DL…`) is removed while the unparseable handful
+    stays: the list still looks populated, and one addon's entries are simply absent. That is
+    what hid every CNO source for one account on 2026-12-01, and neither playing nor refreshing
+    could fix it. Clear it with `POST /Users/{id}/policy` (admin session, whole policy object);
+    an existing session sees the new policy on its next request, no re-login.
+
 -   The wizard DTOs (`StartupConfiguration`, `StartupUser`) are **PascalCase**, and serde
     ignores unknown fields. A lowercase body reports success and completes the wizard with no
     account, so every later login is `not found`. `remux-init` sends `Name`/`Password`.
