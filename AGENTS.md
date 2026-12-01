@@ -588,7 +588,11 @@ Gotchas worth remembering before editing any of it:
 -   The gateway's streams are listed one per source and quality — `1080p • CNO`, `720p •
     CNO`, … — not as a single opaque entry. The library answers `GET /api/variants/<movie|tv>/…`
     with what its own resolution found (so the list cannot disagree with what plays) and a
-    pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>`. Two traps keep the
+    pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>`. The height in
+    that list is the standard tier a rendition belongs to (`_tier_height`), not the row count
+    CNO declares: a 2.39:1 4K encode arrives as `RESOLUTION=3840x1600` (and `3840x1608`,
+    `3840x2080` for other aspect ratios), and offering those as `1600p`/`2080p` read as broken
+    in a client and sorted outside the 4K tier. Two traps keep the
     extra renditions from disappearing: Remux dedupes a plain-HTTP stream by
     `behaviorHints.filename`/size/binge-group/service/addon **and**, when those are empty, by the
     URL with the query stripped — so each variant needs its own filename and its own path, not

@@ -282,6 +282,23 @@ def _playlist_qualities(text: str) -> list:
     return qualities
 
 
+# The heights a client recognises. Upstream encodes are letterboxed crops of one
+# of these (a 2.39:1 4K arrives as 3840x1600, its 1080 rung as 1920x800), so a
+# rendition is labelled with the tier it belongs to instead of the row count the
+# crop happens to have.
+HEIGHT_TIERS = (144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
+
+
+def _tier_height(height: int) -> int:
+    """The standard resolution a declared height belongs to (0 when unstated)."""
+    if not height:
+        return 0
+    for tier in HEIGHT_TIERS:
+        if height <= tier:
+            return tier
+    return HEIGHT_TIERS[-1]
+
+
 def _origin(url: str) -> str:
     parts = urlsplit(url)
     return (
@@ -1695,7 +1712,7 @@ class App:
                 {
                     "source": source,
                     "label": _source_label(source) if source else "Gateway",
-                    "height": height,
+                    "height": _tier_height(height),
                     "bandwidth": bandwidth,
                 }
             )
