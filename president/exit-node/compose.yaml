@@ -30,7 +30,8 @@ services:
         environment:
             # a headscale preauth key carrying tag:exit, minted inside the headscale container:
             #   docker compose exec headscale headscale preauthkeys create \
-            #       --user jayjxon --expiration 1h --tags tag:exit
+            #       --user 1 --expiration 1h --tags tag:exit
+            # `--user` takes the numeric id from `headscale users list`, not the name.
             # the tag rides on the key and NOT on the node: headscale 0.28+ refuses a
             # preauth-key registration that also sends --advertise-tags.
             TS_AUTHKEY: ${HEADSCALE_EXIT_NODE_AUTHKEY:-}

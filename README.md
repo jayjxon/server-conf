@@ -97,7 +97,7 @@ cd ../media && cp example.env .env
 | `CROWDSEC_BOUNCER_LAPI_KEY` | yes | bouncer key, see step 6 |
 | `PINGVIN_STORAGE_SIZE_MEGABITS` | only for `setup.sh` | see step 4 |
 | `UPTIME_KUMA_SLUG` | no | extra homepage widget |
-| `TAILSCALE_EXIT_NODE_AUTHKEY` | only for the exit node | tailscale auth key, see the exit node section |
+| `HEADSCALE_EXIT_NODE_AUTHKEY` | only for the exit node | headscale preauth key tagged `tag:exit`, see the exit node section |
 
 Generate the authentik secrets:
 
@@ -373,8 +373,10 @@ whose tag has no owner in `president/headscale/policy.hujson` is refused the sam
 
 ```bash
 cd ../president
-docker compose exec headscale headscale preauthkeys create --user jayjxon --expiration 1h --tags tag:internal
-docker compose exec headscale headscale preauthkeys create --user jayjxon --expiration 1h --tags tag:external
+docker compose exec headscale headscale users list                     # 1 | jayjxon
+# `--user` takes the numeric id from `users list`, not the name
+docker compose exec headscale headscale preauthkeys create --user 1 --expiration 1h --tags tag:internal
+docker compose exec headscale headscale preauthkeys create --user 1 --expiration 1h --tags tag:external
 ```
 
 Put the two keys in `media/.env` as `HEADSCALE_INTERNAL_AUTHKEY` and
@@ -435,7 +437,7 @@ Register a node:
 ```bash
 cd president
 docker compose exec headscale headscale users create jayjxon
-docker compose exec headscale headscale preauthkeys create --user jayjxon --expiration 1h
+docker compose exec headscale headscale preauthkeys create --user 1 --expiration 1h
 # on the node itself:
 tailscale up --login-server https://connect.DOMAINNAME --authkey <key>
 ```
@@ -514,7 +516,7 @@ something useful once it has a key:
 
     ```bash
     docker compose exec headscale headscale preauthkeys create \
-        --user jayjxon --expiration 1h --tags tag:exit
+        --user 1 --expiration 1h --tags tag:exit
     ```
 
     and put it in `president/.env` as `HEADSCALE_EXIT_NODE_AUTHKEY`;
