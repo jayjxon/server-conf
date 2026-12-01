@@ -84,7 +84,14 @@ def _stream_list_get(key: str, max_age: float):
         entry = _STREAM_LISTS.get(key)
     if not entry or time.time() - entry[0] > max_age:
         return None
+    if not entry[2] or entry[2] in EMPTY_STREAM_LISTS:
+        # An empty list is what the upstream returns when it is throttling us;
+        # caching that would hide the whole source for the life of the entry.
+        return None
     return entry[1], entry[2]
+
+
+EMPTY_STREAM_LISTS = (b'{"streams":[]}', b'{"streams": []}')
 
 
 def _stream_list_set(key: str, status: int, body: bytes) -> None:
@@ -1035,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
                 if streams:
                     payload["streams"] = sorted(streams, key=stream_rank)
                 body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-                if cache_key:
+                if cache_key and streams:
                     _stream_list_set(cache_key, response.status, body)
                 self._send_raw(response.status, "application/json", body, head_only)
                 return
