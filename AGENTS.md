@@ -220,6 +220,10 @@ UI is not the source of truth and nothing is clicked.
     `docker compose up -d --force-recreate internal-tailscale-node` on the media host.
 -   The CLI is `docker compose exec headscale headscale …` and talks over the unix socket in the
     data dir, so no API key and no port are involved.
+-   `preauthkeys create --user` takes the **numeric** id from `headscale users list` (the flag
+    is `uint` in 0.29), not the username — `--user jayjxon` fails with `strconv.ParseUint`.
+    `preauthkeys expire` takes `--id`, not `--identifier`, and `preauthkeys list` has no
+    `--user` filter.
 
 ## Headplane (headscale's admin UI)
 
