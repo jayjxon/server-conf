@@ -28,7 +28,7 @@ Only the Python standard library is used.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import base64
 import collections
 import gzip
@@ -905,43 +905,56 @@ class Source:
         wanted = [s for s in sources if not only_source or s == only_source]
         if wanted:
             # The mirrors answer the same question and each costs a round trip;
-            # asking them one after another made a title none of them carries
-            # take as long as the sum of their timeouts. Ask together and hand
-            # the answers back in preference order.
-            with ThreadPoolExecutor(max_workers=min(4, len(wanted))) as pool:
-                futures = [
-                    (
-                        source,
-                        pool.submit(
-                            self._from_source,
-                            media_type, tmdb_id, season, episode, source,
-                        ),
-                    )
-                    for source in wanted
-                ]
-                for source, future in futures:
+            # asking them one after another made a title wait for the sum of
+            # their timeouts. Ask together and hand back whichever answers
+            # first: the caller only needs one usable URL, and a slow mirror
+            # must not hold the play request.
+            pool = ThreadPoolExecutor(max_workers=min(4, len(wanted)))
+            futures = {
+                pool.submit(
+                    self._from_source,
+                    media_type, tmdb_id, season, episode, source,
+                    len(wanted) == 1,
+                ): source
+                for source in wanted
+            }
+            try:
+                for future in as_completed(futures):
+                    source = futures[future]
                     try:
                         value = future.result()
                     except (NoSource, PressError) as exc:
                         errors.append(f"{source}: {exc}")
                         continue
                     yield value, source
+            finally:
+                # the consumer stops as soon as it has a playable stream, and
+                # the lookups nobody needs should not keep running
+                pool.shutdown(wait=False, cancel_futures=True)
         self._last_errors = errors
 
-    def _from_source(self, media_type, tmdb_id, season, episode, source) -> str:
-        """One upstream's URL for a title, retrying only what can change."""
+    def _from_source(self, media_type, tmdb_id, season, episode, source,
+                     retry: bool = True) -> str:
+        """One upstream's URL for a title, retrying only what can change.
+
+        A retry is for the one-source case (a pinned quality): when the mirrors
+        are asked together, another one covers a stale URL faster than a retry.
+        """
         last: PressError | None = None
         started = time.time()
         try:
-            return self._source_url(media_type, tmdb_id, season, episode, source)
+            return self._source_url(
+                media_type, tmdb_id, season, episode, source, retry
+            )
         finally:
             elapsed = time.time() - started
             if elapsed > 0.8:
                 log(f"source {source} lookup {elapsed:.2f}s")
 
-    def _source_url(self, media_type, tmdb_id, season, episode, source) -> str:
+    def _source_url(self, media_type, tmdb_id, season, episode, source,
+                    retry: bool = True) -> str:
         last: PressError | None = None
-        for _attempt in (0, 1):
+        for _attempt in ((0, 1) if retry else (0,)):
             url = self._api_url(media_type, tmdb_id, season, episode, source)
             try:
                 data = self._json(url)
