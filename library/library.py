@@ -201,6 +201,36 @@ def _atomic_json(path: Path, payload) -> None:
     os.replace(temp, path)
 
 
+class Cache:
+    """Small TTL map: a resolved answer reused for a few minutes."""
+
+    def __init__(self, ttl: float, size: int = 1024):
+        self.ttl = ttl
+        self.size = size
+        self._items = {}
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        now = time.time()
+        with self._lock:
+            entry = self._items.get(key)
+            if not entry:
+                return None
+            stamp, value = entry
+            if now - stamp >= self.ttl:
+                self._items.pop(key, None)
+                return None
+            return value
+
+    def set(self, key, value) -> None:
+        with self._lock:
+            self._items[key] = (time.time(), value)
+            if len(self._items) > self.size:
+                oldest = sorted(self._items.items(), key=lambda pair: pair[1][0])
+                for stale, _ in oldest[: len(self._items) - self.size]:
+                    self._items.pop(stale, None)
+
+
 SOURCE_LABELS = {"cno": "CNO", "vidnest": "VidNest"}
 
 
@@ -303,6 +333,8 @@ class Source:
         # per-host Origin/Referer learned from a proxy wrapper's `data` blob
         self._upstream = {}
         self._upstream_lock = threading.Lock()
+        # which upstream the last resolution settled on, for the variant list
+        self.chosen_source = ""
         # hosts that want a particular Referer; CNO's CDN rejects VidNest's
         self._host_referers = {}
         self.gate_token = ""
@@ -798,6 +830,7 @@ class Source:
                 if not ok:
                     last_error = NoSource(f"{source}: {reason}: {url}")
                     continue
+                self.chosen_source = source
                 return base
 
             lines = text.splitlines()
@@ -861,6 +894,7 @@ class Source:
                     continue
                 # hand the player the master, not the one rendition we just
                 # tested: that is what lets it pick or switch quality itself
+                self.chosen_source = source
                 return base
         errors = "; ".join(getattr(self, "_last_errors", []) or [])
         raise NoSource(
@@ -1282,6 +1316,9 @@ class App:
         )
         self._resolve_lock = threading.Lock()
         self._resolve_cache = {}
+        self._variant_cache = Cache(
+            float(os.environ.get("PRESS_VARIANT_TTL", "300"))
+        )
         # resolved playlists are reused for a while; misses are cached too so a
         # title the source does not carry is not re-queried on every playback
         self._resolve_ttl = float(os.environ.get("PRESS_RESOLVE_TTL", "600"))
@@ -1388,38 +1425,48 @@ class App:
 
     def variants(self, media_type: str, tmdb_id: int, season=None,
                  episode=None) -> list:
-        """Every source and quality the gateway can offer for a title.
+        """The source and qualities behind the gateway's stream.
 
-        One entry per (source, height) so the player's version menu can name
-        the provider and the resolution instead of showing a single opaque
-        "Gateway" stream.
+        Resolved through the same path a play takes (`_resolve`), so the list
+        can never disagree with what actually plays: one entry per rendition of
+        the winning source, which is where CNO's extra rungs (1080p, 1604p)
+        and the provider's name come from.
         """
+        key = ("variants", media_type, int(tmdb_id), _int(season), _int(episode))
+        cached = self._variant_cache.get(key)
+        if cached is not None:
+            return cached
+        try:
+            variant, _referer = self._resolve(
+                media_type, tmdb_id, season, episode
+            )
+        except (NoSource, PressError) as exc:
+            self.log(f"variants: nothing to describe: {exc}")
+            return []
+        try:
+            text, _base = self.source._text(variant)
+        except (PressError, NoSource) as exc:
+            self.log(f"variants: playlist unreadable: {exc}")
+            return []
+        source = self.source.chosen_source or ""
         found = []
-        seen = set()
-        for url, source in self.source._candidates(
-            media_type, tmdb_id, season, episode
-        ):
-            try:
-                text, _base = self.source._text(url)
-            except (PressError, NoSource) as exc:
-                self.log(f"variants: {source} unusable: {exc}")
-                continue
-            qualities = _playlist_qualities(text)
-            self.log(f"variants: {source} -> {qualities or 'no qualities'}")
-            for height, bandwidth in qualities:
-                key = (source, height)
-                if key in seen:
-                    continue
-                seen.add(key)
-                found.append(
-                    {
-                        "source": source,
-                        "label": _source_label(source),
-                        "height": height,
-                        "bandwidth": bandwidth,
-                    }
-                )
+        for height, bandwidth in _playlist_qualities(text):
+            found.append(
+                {
+                    "source": source,
+                    "label": _source_label(source) if source else "Gateway",
+                    "height": height,
+                    "bandwidth": bandwidth,
+                }
+            )
         found.sort(key=lambda item: (-(item["height"] or 0), -item["bandwidth"]))
+        self.log(
+            f"variants: {media_type} {tmdb_id} -> "
+            + ", ".join(
+                f"{item['height']}p {item['label']}" for item in found
+            )
+        )
+        self._variant_cache.set(key, found)
         return found
 
     def _pin_variant(self, text: str, height: int) -> str:
