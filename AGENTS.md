@@ -445,6 +445,15 @@ places.
         itself is the fix. Verified: master → public variant (`200 application/vnd.apple.mpegurl`,
         892 KB), its `EXT-X-MAP` init segment `ftyp iso5` and segments `styp msdh` — real fMP4,
         still labelled `image/jpeg` upstream because the provider's paths carry fake extensions.
+    -   Two things are cached, and only two. The **stream listing** lives 120 s (with a 15 min
+        stale fallback), and an **empty** listing is never stored or served: a throttled mirror
+        answers with no streams, and caching that hid the whole source for two minutes —
+        including the fallback Remux needs when the gateway has nothing. The **master playlist**
+        lives 30 s, because `/play/<token>` is the source's slowest hop (0.5-1.1 s) and both the
+        probe and the player fetch it. A master lists rungs, not segments, so it can be reused;
+        media playlists and segments always go upstream, where a stale one would freeze a live
+        edge. Measured: master 1.11 s cold, 0.04 s cached; variant 0.07 s; a segment head 0.03 s
+        warm.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
         URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
         the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
