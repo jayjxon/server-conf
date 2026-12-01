@@ -1401,9 +1401,12 @@ class App:
         ):
             try:
                 text, _base = self.source._text(url)
-            except (PressError, NoSource):
+            except (PressError, NoSource) as exc:
+                self.log(f"variants: {source} unusable: {exc}")
                 continue
-            for height, bandwidth in _playlist_qualities(text):
+            qualities = _playlist_qualities(text)
+            self.log(f"variants: {source} -> {qualities or 'no qualities'}")
+            for height, bandwidth in qualities:
                 key = (source, height)
                 if key in seen:
                     continue
