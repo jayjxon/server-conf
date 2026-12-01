@@ -406,13 +406,17 @@ that resolves a stream only when something is played. It holds no media: `${APP_
 its SQLite database, logs and bundled web client. The catalogue comes from one place and the
 streams from another.
 
--   The image is a **fork**, `ghcr.io/jayjxon/remux:item-media-sources`, built by the fork's
-    `fork-image` workflow from [PR #797](https://github.com/lostb1t/remux/pull/797). The patch
-    adds `ResolveStreamsOnItemDetail` (default off): a single-item detail request resolves
-    streams even when `Fields` omits `MediaSources`, so a client that reads the version list
-    from the item (JellyRock, Infuse, SenPlayer) gets the real sources instead of Remux's two
-    listing stubs. `remux-init` turns it on. Go back to upstream once the PR is merged and a
-    release carries the setting.
+    -   The image is a **fork**, `ghcr.io/jayjxon/remux:item-media-sources`, built by the fork's
+    `fork-image` workflow. It carries five small patches, each an open upstream PR:
+    [#797](https://github.com/lostb1t/remux/pull/797) `ResolveStreamsOnItemDetail` (resolves
+    item-detail sources when `Fields` omits `MediaSources`; `remux-init` turns it on),
+    [#798](https://github.com/lostb1t/remux/pull/798) passes a stream's `requestHeaders` to
+    ffprobe, [#799](https://github.com/lostb1t/remux/pull/799) keeps header-bearing streams on
+    the relay instead of 302'ing them, [#800](https://github.com/lostb1t/remux/pull/800) honours
+    `behaviorHints.proxyHeaders`, and [#801](https://github.com/lostb1t/remux/pull/801) honours
+    `behaviorHints.notWebReady`. The fork also caches an addon's streams for 300 s instead of
+    60 s (fork-only; no PR), because item details resolve sources eagerly and PenguPlay
+    rate-limits. Go back to upstream once the PRs are merged and a release carries them.
 
 -   The library comes from Remux's **built-in TMDB addon**: `popular_*`, `top_rated_*` and
     `trending_*` for movies and series, enabled with `maxItems` (5,000 movies, 2,000 series)
