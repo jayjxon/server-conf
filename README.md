@@ -460,11 +460,12 @@ calls to headscale:
 
 ```bash
 cd president
-docker compose exec headscale headscale apikeys create --expiration 365d
-echo "HEADPLANE_HEADSCALE_API_KEY=<the key>" >> .env
 # 32 characters, signs the UI's cookie
 echo "HEADPLANE_COOKIE_SECRET=$(openssl rand -hex 16)" >> .env
-docker compose up -d --force-recreate headplane
+# the key is required by the compose file, so `docker compose` cannot render (or exec) until it
+# is in .env — mint it with plain `docker exec`, which does not read the compose file
+echo "HEADPLANE_HEADSCALE_API_KEY=$(docker exec headscale headscale apikeys create --expiration 365d | tr -d '\r')" >> .env
+docker compose up -d headplane
 ```
 
 Changing either value needs `--force-recreate headplane`: the config is a compose config

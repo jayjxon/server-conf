@@ -235,6 +235,10 @@ own. The docker image is pinned to `0.8.2` and needs headscale >= 0.27 (it reads
 -   proxy auth is a server-side identity, so every headplane call uses `headscale.api_key`.
     Mint one with `headscale apikeys create --expiration 365d`; it expires silently a year later
     and the UI then answers 500s until a new key is in `.env` and the container recreated.
+-   That key is a `${...:?}` in the compose file, so **every** compose command fails to
+    interpolate until it is in `.env` — including the `headscale apikeys create` that would
+    make one. Mint the first key with `docker exec headscale headscale apikeys create …`
+    (plain docker, no compose parsing), then write it to `.env`.
 -   The UI lives under `/admin` by design (`server.base_url` must not include the prefix). The
     bare host is a separate, ungated router that only redirects `/` to `/admin`.
 -   `server.data_path` is `${APP_ROOT}/headplane`, so the session cookie secret in `.env` must
