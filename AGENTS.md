@@ -530,6 +530,12 @@ Gotchas worth remembering before editing any of it:
     URL with the query stripped — so each variant needs its own filename and its own path, not
     a `?height=` query. The public gateway also matches an explicit path regex, which has to
     allow the `/<source>/<height>` tail or ffprobe gets a 404 from the gateway itself.
+-   The first stream request for a title **waits** for that resolution (`GATEWAY_VARIANT_WAIT`,
+    20 s) rather than answering the single `Auto • Gateway` fallback. Remux asks once per
+    title and keeps the answer, so an early fallback means the client shows `Auto • Gateway`
+    forever even though the list resolved a second later. Later requests get the last list and
+    refresh behind them, and a title that resolves nothing is remembered for
+    `GATEWAY_VARIANT_MISS_TTL` (60 s) so it does not pay the wait each time.
 -   `PlaybackInfo` probes **only the first ranked source** (`probe_candidates` in
     `services/stream_service.rs`); every other candidate is answered from its cached probe or
     the release filename. `ProbeTimeoutSecs` applies to that one probe and
