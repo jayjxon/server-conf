@@ -199,13 +199,15 @@ UI is not the source of truth and nothing is clicked.
 -   MagicDNS uses `ts.DOMAINNAME`, deliberately not a parent of `connect.DOMAINNAME`, which
     headscale refuses; nodes resolve as `<node>.ts.DOMAINNAME`.
 -   `policy.hujson` is bind-mounted read-only next to the config. It exists for `tagOwners`: a
-    node that joins with `--advertise-tags` is refused (`requested tags [tag:internal] are
-    invalid or not permitted`) unless the tag has an owner, and the two media ingress nodes join
-    that way. The ACL in the file is the default, accept-all.
+    preauth key minted with `--tags` is refused (`requested tags [tag:internal] are invalid or
+    not permitted`) unless the tag has an owner. The ACL in the file is the default, accept-all.
+-   A tag rides on the **key**, never on the node: since 0.28 headscale rejects any
+    preauth-key registration whose client also sends `--advertise-tags`, with the same
+    misleading tag error. `TS_EXTRA_ARGS` therefore carries only `--login-server`.
 -   The media ingress nodes (`media/traefik/compose.yaml`) log into
-    `https://connect.ROOT_DOMAINNAME` and advertise `tag:internal` / `tag:external`, so each
-    preauth key has to be minted with the matching `--tags`. Changing their `--login-server`
-    or `TS_AUTHKEY` needs `docker compose up -d --force-recreate internal-tailscale-node`.
+    `https://connect.ROOT_DOMAINNAME`, one with a `tag:internal` key and one with `tag:external`.
+    Changing their `--login-server` or `TS_AUTHKEY` needs
+    `docker compose up -d --force-recreate internal-tailscale-node` on the media host.
 -   The CLI is `docker compose exec headscale headscale …` and talks over the unix socket in the
     data dir, so no API key and no port are involved.
 
