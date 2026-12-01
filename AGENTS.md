@@ -381,6 +381,15 @@ Known gaps, currently deliberate rather than fixed:
     ~0.5x. Offering it is fine (that is what makes an ABR player step down on its own) but it
     means a client may stall once before it drops, and `PRESS_MAX_HEIGHT=720` is the way back
     to the old behaviour if the box cannot carry the bitrate.
+-   Two costs dominate a cold start, and both are avoidable. Validation probes **one**
+    rendition, so it is the default (1080p, or the pinned height) that is checked first, not the
+    4K rung — the master is what the player receives, so probing the top tier spent seconds and
+    megabytes to learn nothing extra; the rest of the ladder is only tried if the default fails.
+    And the VidNest mirrors are asked **together**, taking whichever answers first, because one
+    slow mirror used to hold a play request for the sum of four lookups. Measured on *The
+    Matrix*: cold `PlaybackInfo` 6.2 s before, 1.7 s after.
+-   The representation the resolver already fetched travels with the cached resolution
+    (`chosen_text`), so playback does not fetch the master a second time.
 -   Segments are fetched **ahead** of the player. Rewriting a rendition's playlist registers
     its segment order, and the adapter pulls the next `PRESS_PREFETCH_AHEAD` (6) with
     `PRESS_PREFETCH_WORKERS` (4) threads into a per-process LRU capped at `PRESS_PREFETCH_MB`
