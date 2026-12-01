@@ -12,7 +12,7 @@ services:
         environment:
             TZ: ${TZ:-Etc/UTC}
             ANIME_CATALOG_BASE: ${ANIME_CATALOG_BASE:?set the anime catalogue API origin}
-            # the same request tree the library and fulfiller write to
+            # the same request tree the library writes to
             ANIME_MEDIA_DIR: /data
             # carries PLAY_PATH; traefik strips it (anime-play-rtr) before this
             # service sees the path, so .strm and manifest URLs stay the same

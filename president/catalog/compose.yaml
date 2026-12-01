@@ -1,8 +1,9 @@
 services:
-    # Stremio addon that Remux imports its catalogue from. remux reaches it by
-    # container name, so the catalogue cannot be enumerated from the internet;
-    # the only public route is the media proxy below, which a player fetches
-    # itself because remux copies its URL verbatim into the HLS master.
+    # Stremio addon that supplies Remux's streams and subtitles; the catalogue
+    # and metadata come from Remux's built-in TMDB addon. remux reaches it by
+    # container name, so the addon cannot be enumerated from the internet; the
+    # only public route is the media proxy below, which a player fetches itself
+    # because remux copies its URL verbatim into the HLS master.
     catalog:
         build:
             context: ../../catalog
@@ -11,14 +12,11 @@ services:
         restart: unless-stopped
         security_opt:
             - no-new-privileges:true
-        # one process, one thread per open connection; remux imports a 5,000
-        # item catalogue with several hundred concurrent meta requests, so a
-        # small pid cap makes new connections fail and truncates the import
+        # one process, one thread per open connection; remux pools its
+        # connections, so a small pid cap makes new requests fail mid-play
         pids_limit: 400
         environment:
             TZ: ${TZ:-Etc/UTC}
-            SEERR_URL: ${SEERR_URL:-http://seerr:5055}
-            SEERR_API_KEY: ${SEERR_API_KEY:?set SEERR_API_KEY, see example.env}
             # the stable gateway route; a stream carries the unguessable segment
             # so a player can fetch manifests and segments without a session
             PLAY_BASE: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}
@@ -40,9 +38,6 @@ services:
             # takes), so an internal container name there is unplayable; traefik
             # strips PLAY_PATH before this service sees /penguplay-media
             PENGUPLAY_MEDIA_BASE: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}/penguplay-media
-            # Seerr pages its discover endpoints 20 at a time; this caps how deep
-            # the initial catalogue import walks (250 pages = 5,000 titles)
-            CATALOG_MAX_PAGES: ${CATALOG_MAX_PAGES:-250}
         expose:
             - 8791
         labels:

@@ -252,8 +252,8 @@ file exists, pingvin's admin UI is read-only for those keys — change the value
     One provider per host also scopes the session cookie to that host instead of handing every
     subdomain the same one.
 
-    `pingvin.` signs in through authentik's OIDC provider, `seerr.` keeps its own login, and
-    `watch.` (outside `/admin`), the `PLAY_PATH` player routes and `.well-known` are public.
+    `pingvin.` signs in through authentik's OIDC provider, and `watch.` (outside `/admin`),
+    the `PLAY_PATH` player routes and `.well-known` are public.
 
     Three things inside dispatcharr are public, because a player fetches them itself and cannot
     complete a login redirect: `/proxy/vod/…`, the XC endpoints (`player_api.php` and friends,

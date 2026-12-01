@@ -11,7 +11,7 @@ services:
         user: ${PUID}:${PGID}
         environment:
             TZ: ${TZ:-Etc/UTC}
-            # the request tree, shared with the fulfiller and bazarr; the writer
+            # the request tree, shared with bazarr; the writer
             # puts entries under requests/ so players pick them up
             PRESS_MEDIA_DIR: /data
             # both URLs carry PLAY_PATH: a player fetches manifests and segments

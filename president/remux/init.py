@@ -260,13 +260,13 @@ def disable_catalogs(token: str, addon_id: str) -> None:
 
 
 def configure_gateway(token: str) -> bool:
-    """Keep our addon for the two things the external candidates do not give.
+    """Register the gateway as the fallback stream source and subtitle proxy.
 
-    TMDB has the catalogues and the metadata, PenguPlay has the streams, so
-    ours stays as the gateway fallback and as the subtitle proxy. Its own
-    catalogues are switched off so they cannot import a second time.
+    TMDB has the catalogue and the metadata, PenguPlay has preferred streams,
+    so ours carries `stream` and `subtitles` only. Any catalogue it imported
+    before is switched off so it cannot import a second time.
     """
-    wanted = ["stream", "subtitles", "meta"]
+    wanted = ["stream", "subtitles"]
     addon = by_name(addons(token), "Gateway")
     if addon is None:
         addon = create_addon(

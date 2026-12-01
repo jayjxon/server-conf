@@ -2,7 +2,7 @@ services:
     # Remux answers the Jellyfin API but resolves every stream when it is played,
     # so it holds no media of its own: /data is its SQLite database, logs and the
     # bundled web client. It is public-facing on its own hostname and its own
-    # login is the gate, like seerr.
+    # login is the gate.
     remux:
         image: ghcr.io/lostb1t/remux:latest
         container_name: remux

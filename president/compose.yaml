@@ -14,12 +14,11 @@ include:
     - ./anime-library/compose.yaml
     - ./library/compose.yaml
     - ./stream-gateway/compose.yaml
-    # the on-demand server: a Stremio addon over the Seerr catalogue feeds it
+    # the on-demand server: its catalogue comes from the built-in TMDB addon,
+    # streams and subtitles from the gateway addon
     - ./catalog/compose.yaml
     - ./remux/compose.yaml
     - ./dispatcharr/compose.yaml
-    - ./seerr/compose.yaml
-    - ./fulfiller/compose.yaml
     - ./pingvin/compose.yaml
     - ./static/compose.yaml
 
