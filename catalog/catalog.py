@@ -65,6 +65,29 @@ PENGUPLAY_PLAYLIST_URI_RE = re.compile(r'URI="([^"]+)"')
 # own probe timeout is 60 s, so a stalled provider would hold the answer far
 # past the client's patience: give up sooner and let Remux try the next source.
 PROXY_TIMEOUT_SECS = 15
+# Remux refetches the addon's stream list inside every PlaybackInfo request, so
+# the provider's own latency is spent out of the client's 10 s. pengu.uk has
+# answered that list in 0.3 s and in 7.2 s on different calls; serve a recent
+# copy instead, and fall back to it when the refetch fails.
+STREAM_LIST_TTL = float(os.environ.get("PENGUPLAY_STREAM_TTL") or 120)
+STREAM_LIST_STALE_MAX = 900.0
+_STREAM_LISTS: dict[str, tuple[float, int, bytes]] = {}
+_STREAM_LISTS_LOCK = threading.Lock()
+
+
+def _stream_list_get(key: str, max_age: float):
+    with _STREAM_LISTS_LOCK:
+        entry = _STREAM_LISTS.get(key)
+    if not entry or time.time() - entry[0] > max_age:
+        return None
+    return entry[1], entry[2]
+
+
+def _stream_list_set(key: str, status: int, body: bytes) -> None:
+    with _STREAM_LISTS_LOCK:
+        if len(_STREAM_LISTS) > 512:
+            _STREAM_LISTS.clear()
+        _STREAM_LISTS[key] = (time.time(), status, body)
 # jellyfin-ffmpeg refuses an HLS segment whose URL extension is not on this
 # list (upstream names real fMP4 segments .jpg/.png), so rewritten segments
 # keep an allowed name
@@ -839,12 +862,26 @@ class Handler(BaseHTTPRequestHandler):
             wanted_range = None
         if wanted_range:
             headers["Range"] = wanted_range
+        # Only the stream listing is cached: playlists and segments are live
+        # bytes, and a stale segment would be worse than a slow one.
+        cache_key = url if not media and not wanted_range and "/stream/" in path else None
+        if cache_key:
+            fresh = _stream_list_get(cache_key, STREAM_LIST_TTL)
+            if fresh:
+                log(f"penguplay proxy {path} -> {fresh[0]} cached")
+                self._send_raw(fresh[0], "application/json", fresh[1], head_only)
+                return
         try:
             response = urlopen(
                 Request(url, headers=headers, method="HEAD" if head_only else "GET"),
                 timeout=PROXY_TIMEOUT_SECS,
             )
         except HTTPError as exc:
+            stale = _stream_list_get(cache_key, STREAM_LIST_STALE_MAX) if cache_key else None
+            if stale:
+                log(f"penguplay proxy {path} -> {exc.code}, serving cached list")
+                self._send_raw(stale[0], "application/json", stale[1], head_only)
+                return
             log(f"penguplay proxy {path} -> {exc.code}")
             self._send_raw(
                 exc.code,
@@ -854,6 +891,11 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         except (URLError, OSError) as exc:
+            stale = _stream_list_get(cache_key, STREAM_LIST_STALE_MAX) if cache_key else None
+            if stale:
+                log(f"penguplay proxy {path} failed, serving cached list: {exc}")
+                self._send_raw(stale[0], "application/json", stale[1], head_only)
+                return
             log(f"penguplay proxy failed for {path}: {type(exc).__name__}: {exc}")
             self._send(502, {"error": "penguplay unavailable"}, head_only)
             return
@@ -886,12 +928,10 @@ class Handler(BaseHTTPRequestHandler):
                         stream["url"] = self._rewrite_uri(stream["url"])
                 if streams:
                     payload["streams"] = sorted(streams, key=stream_rank)
-                self._send_raw(
-                    response.status,
-                    "application/json",
-                    json.dumps(payload, separators=(",", ":")).encode("utf-8"),
-                    head_only,
-                )
+                body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+                if cache_key:
+                    _stream_list_set(cache_key, response.status, body)
+                self._send_raw(response.status, "application/json", body, head_only)
                 return
             self._relay(response, head_only)
         finally:
