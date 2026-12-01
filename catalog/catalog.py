@@ -669,6 +669,13 @@ class Addon:
                     "name": f"{quality} • {source}",
                     "title": f"{quality} • {source}\n{source} via the gateway",
                     "url": f"{url}/{code}/{height}",
+                    # remux dedupes an HTTP stream by
+                    # (filename, size, binge group, service, addon): without a
+                    # filename the four renditions have identical keys and
+                    # only the first survives the sync
+                    "behaviorHints": {
+                        "filename": f"{tmdb}.{height}p.{code}.m3u8"
+                    },
                 }
             )
         if not streams:
