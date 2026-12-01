@@ -154,12 +154,21 @@ def encode_penguplay_token(url: str, headers: dict) -> str:
 
 
 def stream_rank(stream: dict) -> int:
-    """Where a source belongs in the order handed to Remux."""
+    """Where a source belongs in the order handed to Remux.
+
+    `/play/<token>` is pengu.uk's own relay: it gates on the referring page
+    (428 without one) and rate-limits a client that fetches a playlist and its
+    segments in a burst (429), so a source that carries its CDN URL directly is
+    worth a tier more than an otherwise equal one.
+    """
     name = (stream.get("name") or "").split("\n", 1)[0].lower()
-    for marker, rank in STREAM_TIERS:
+    rank = len(STREAM_TIERS)
+    for marker, tier in STREAM_TIERS:
         if marker in name:
-            return rank
-    return len(STREAM_TIERS)
+            rank = tier
+            break
+    relayed = "/play/" in str(stream.get("url") or "")
+    return rank * 2 + (1 if relayed else 0)
 
 
 def penguplay_resource(path: str) -> dict | None:
@@ -849,6 +858,11 @@ class Handler(BaseHTTPRequestHandler):
         if raw_query:
             url += "?" + raw_query
         headers = {"User-Agent": PROXY_UA, "Accept": "*/*"}
+        if media and addon.penguplay_origin:
+            # pengu.uk's /play/ relay answers 428 unless the request looks like
+            # it came from its own page; the CDN paths ignore these
+            headers["Referer"] = addon.penguplay_origin + "/"
+            headers["Origin"] = addon.penguplay_origin
         resource = penguplay_resource(path) if media else None
         if resource:
             # the token's target *is* the playlist or segment; the trailing
