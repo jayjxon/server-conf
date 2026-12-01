@@ -1,0 +1,20 @@
+// headscale ACL policy. The only thing this tailnet needs is the tag ownership: a node
+// that joins with `--advertise-tags` is rejected outright ("requested tags are invalid or
+// not permitted") unless the tag has an owner in the policy, and the media ingress nodes
+// (media/traefik/compose.yaml) both join that way.
+//
+// The ACL below is headscale's default behaviour made explicit: every node may reach every
+// other. Tighten it here if the two ingress tags should ever stop seeing each other.
+{
+    "tagOwners": {
+        "tag:internal": ["jayjxon@"],
+        "tag:external": ["jayjxon@"],
+    },
+    "acls": [
+        {
+            "action": "accept",
+            "src": ["*"],
+            "dst": ["*:*"],
+        },
+    ],
+}

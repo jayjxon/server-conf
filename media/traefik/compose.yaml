@@ -6,7 +6,7 @@ services:
         container_name: internal-tailscale-node
         environment:
             - TS_AUTHKEY=${HEADSCALE_INTERNAL_AUTHKEY:?needs headscale authkey}
-            - TS_EXTRA_ARGS=--advertise-tags=tag:internal --login-server https://headscale.${ROOT_DOMAINNAME}
+            - TS_EXTRA_ARGS=--advertise-tags=tag:internal --login-server https://connect.${ROOT_DOMAINNAME}
             - TS_HOSTNAME=internal-media-node
             - TS_STATE_DIR=/var/lib/tailscale
             - TS_USERSPACE=false
@@ -56,7 +56,7 @@ services:
         container_name: external-tailscale-node
         environment:
             - TS_AUTHKEY=${HEADSCALE_EXTERNAL_AUTHKEY:?needs headscale authkey}
-            - TS_EXTRA_ARGS=--advertise-tags=tag:external --login-server https://headscale.${ROOT_DOMAINNAME}
+            - TS_EXTRA_ARGS=--advertise-tags=tag:external --login-server https://connect.${ROOT_DOMAINNAME}
             - TS_HOSTNAME=external-media-node
             - TS_STATE_DIR=/var/lib/tailscale
             - TS_USERSPACE=false

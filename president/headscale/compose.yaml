@@ -16,6 +16,7 @@ services:
             TZ: ${TZ}
         volumes:
             - ${APP_ROOT}/headscale:/var/lib/headscale
+            - ./policy.hujson:/etc/headscale/policy.hujson:ro
         configs:
             - source: headscale-config
               target: /etc/headscale/config.yaml
@@ -86,10 +87,13 @@ configs:
                 level: info
                 format: text
 
-            # no ACL file: every node in this tailnet is one of mine
+            # the policy is here for `tagOwners`, not for the ACL: a node that joins with
+            # `--advertise-tags` is refused with "requested tags are invalid or not permitted"
+            # unless the tag has an owner, and both media ingress nodes advertise one. the ACL
+            # in the file is the default, accept-all — every node in this tailnet is mine
             policy:
                 mode: file
-                path: ''
+                path: /etc/headscale/policy.hujson
 
             dns:
                 magic_dns: true
