@@ -201,6 +201,36 @@ def _atomic_json(path: Path, payload) -> None:
     os.replace(temp, path)
 
 
+SOURCE_LABELS = {"cno": "CNO", "vidnest": "VidNest"}
+
+
+def _source_label(source: str) -> str:
+    """The provider's name as a viewer should read it."""
+    return SOURCE_LABELS.get(source.lower(), source.capitalize())
+
+
+def _playlist_qualities(text: str) -> list:
+    """Every (height, bandwidth) a playlist offers.
+
+    A master lists one #EXT-X-STREAM-INF per rendition; a media playlist is a
+    single quality whose height is only known once it is probed, so it is
+    reported as height 0 and the caller labels it "Auto".
+    """
+    if not text.lstrip().startswith("#EXTM3U"):
+        return []
+    qualities = []
+    for line in text.splitlines():
+        if not line.startswith("#EXT-X-STREAM-INF:"):
+            continue
+        resolution = _RESOLUTION_RE.search(line)
+        height = int(resolution.group(2)) if resolution else 0
+        bandwidth = _BANDWIDTH_RE.search(line)
+        qualities.append((height, int(bandwidth.group(1)) if bandwidth else 0))
+    if not qualities and "#EXTINF" in text:
+        qualities.append((0, 0))
+    return qualities
+
+
 def _origin(url: str) -> str:
     parts = urlsplit(url)
     return (
@@ -678,15 +708,17 @@ class Source:
             url += "?" + urlencode({"source": source})
         return url
 
-    def _candidates(self, media_type, tmdb_id, season, episode):
+    def _candidates(self, media_type, tmdb_id, season, episode, only_source=None):
         """Yield (url, source) for each upstream, retrying a rejected one once.
 
         VidNest hands out a freshly signed URL per API call, so a playlist that
         has gone stale or 404s can often be replaced by simply asking again.
+        `only_source` pins the walk to one upstream: a caller that wants that
+        source's quality must not silently get another one's.
         """
         errors = []
         sources = self.refresh_sources()
-        if self.cno_base:
+        if self.cno_base and only_source in (None, "cno"):
             # no gate token means CNO answers 403 "Open this from the site"
             gate = ""
             try:
@@ -707,6 +739,8 @@ class Source:
                         "cno",
                     )
         for source in sources:
+            if only_source and source != only_source:
+                continue
             for _attempt in range(2):
                 url = self._api_url(media_type, tmdb_id, season, episode, source)
                 try:
@@ -735,10 +769,13 @@ class Source:
                 yield value, source
         self._last_errors = errors
 
-    def choose_stream(self, media_type: str, tmdb_id: int, season=None, episode=None) -> str:
+    def choose_stream(self, media_type: str, tmdb_id: int, season=None, episode=None,
+                      only_source=None) -> str:
         """Return a playable HLS playlist URL, or raise NoSource."""
         last_error = None
-        for url, source in self._candidates(media_type, tmdb_id, season, episode):
+        for url, source in self._candidates(
+            media_type, tmdb_id, season, episode, only_source=only_source
+        ):
             try:
                 text, base = self._text(url)
             except PressError as exc:
@@ -1301,8 +1338,9 @@ class App:
                     if stamp - cached[0] < ttl
                 }
 
-    def _resolve(self, media_type: str, tmdb_id: int, season=None, episode=None):
-        key = (media_type, int(tmdb_id), _int(season), _int(episode))
+    def _resolve(self, media_type: str, tmdb_id: int, season=None, episode=None,
+                 only_source=None):
+        key = (media_type, int(tmdb_id), _int(season), _int(episode), only_source)
         now = time.time()
         with self._resolve_lock:
             cached = self._resolve_cache.get(key)
@@ -1318,7 +1356,8 @@ class App:
                     return value, referer
         try:
             variant = self.source.choose_stream(
-                media_type, tmdb_id, season=season, episode=episode
+                media_type, tmdb_id, season=season, episode=episode,
+                only_source=only_source,
             )
         except (NoSource, PressError) as exc:
             self._remember(key, now, exc, None)
@@ -1327,8 +1366,11 @@ class App:
         self._remember(key, now, variant, referer)
         return variant, referer
 
-    def manifest(self, media_type: str, tmdb_id: int, season=None, episode=None) -> str:
-        variant, referer = self._resolve(media_type, tmdb_id, season, episode)
+    def manifest(self, media_type: str, tmdb_id: int, season=None, episode=None,
+                 only_source=None, pin_height=None) -> str:
+        variant, referer = self._resolve(
+            media_type, tmdb_id, season, episode, only_source=only_source
+        )
         text, base = self.source._text(variant)
         if not text.lstrip().startswith("#EXTM3U"):
             raise PressError(f"not an HLS playlist: {variant}")
@@ -1338,7 +1380,85 @@ class App:
             and _origin(base) == self.source.cno_base + "/"
             else ""
         )
+        if pin_height:
+            # one entry in the player's version list is one rendition, so hand
+            # back a master holding just that rung
+            text = self._pin_variant(text, pin_height)
         return self.rewrite_manifest(text, base, referer, transport)
+
+    def variants(self, media_type: str, tmdb_id: int, season=None,
+                 episode=None) -> list:
+        """Every source and quality the gateway can offer for a title.
+
+        One entry per (source, height) so the player's version menu can name
+        the provider and the resolution instead of showing a single opaque
+        "Gateway" stream.
+        """
+        found = []
+        seen = set()
+        for url, source in self.source._candidates(
+            media_type, tmdb_id, season, episode
+        ):
+            try:
+                text, _base = self.source._text(url)
+            except (PressError, NoSource):
+                continue
+            for height, bandwidth in _playlist_qualities(text):
+                key = (source, height)
+                if key in seen:
+                    continue
+                seen.add(key)
+                found.append(
+                    {
+                        "source": source,
+                        "label": _source_label(source),
+                        "height": height,
+                        "bandwidth": bandwidth,
+                    }
+                )
+        found.sort(key=lambda item: (-(item["height"] or 0), -item["bandwidth"]))
+        return found
+
+    def _pin_variant(self, text: str, height: int) -> str:
+        """Keep only the rung closest to `height` (the highest one under it)."""
+        if "#EXT-X-STREAM-INF" not in text:
+            return text
+        lines = text.splitlines()
+        blocks = []
+        index = 0
+        while index < len(lines):
+            if not lines[index].startswith("#EXT-X-STREAM-INF:"):
+                index += 1
+                continue
+            end = index
+            scan = index + 1
+            while scan < len(lines):
+                stripped = lines[scan].strip()
+                if stripped and not stripped.startswith("#"):
+                    end = scan
+                    break
+                if lines[scan].startswith("#EXT-X-STREAM-INF:"):
+                    break
+                scan += 1
+            resolution = _RESOLUTION_RE.search(lines[index])
+            rung = int(resolution.group(2)) if resolution else 0
+            blocks.append((rung, index, end))
+            index = end + 1
+        if not blocks:
+            return text
+
+        def distance(entry):
+            rung = entry[0] or 10 ** 6
+            return (rung > height, abs(rung - height))
+
+        keep = min(blocks, key=distance)
+        dropped = set()
+        for _rung, start, end in blocks:
+            if start != keep[1]:
+                dropped.update(range(start, end + 1))
+        return "\n".join(
+            line for position, line in enumerate(lines) if position not in dropped
+        )
 
     def _cap_master(self, lines: list) -> list:
         """Drop renditions above PRESS_MAX_HEIGHT, keeping the smallest if none fit.
@@ -1556,8 +1676,10 @@ class Handler(BaseHTTPRequestHandler):
                         200,
                         {"selections": list(app.writer.state["selections"].values())},
                     )
+                if path.startswith("/api/variants/"):
+                    return self._variants(path)
                 if path.startswith("/play/"):
-                    return self._play(path)
+                    return self._play(path, parsed.query)
                 if path.startswith("/p/"):
                     return self._proxy(path[3:])
             if self.command == "POST" and path == "/api/select":
@@ -1581,8 +1703,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-    def _play(self, path: str):
+    def _variants(self, path: str):
         app = self.server.app
+        parts = [part for part in path.split("/") if part]
+        if len(parts) == 4 and parts[2] == "movie":
+            media_type, tmdb_id = "movie", _int(parts[3])
+            season = episode = None
+        elif len(parts) == 6 and parts[2] == "tv":
+            media_type, tmdb_id = "tv", _int(parts[3])
+            season, episode = _int(parts[4]), _int(parts[5])
+        else:
+            return self._error(400, "expected /api/variants/movie/<tmdb> or /api/variants/tv/<tmdb>/<season>/<episode>")
+        if not tmdb_id or (media_type == "tv" and (season is None or episode is None)):
+            return self._error(400, "invalid playback coordinates")
+        try:
+            variants = app.variants(media_type, tmdb_id, season, episode)
+        except (NoSource, PressError) as exc:
+            return self._error(404, str(exc))
+        return self._json(200, {"variants": variants})
+
+    def _play(self, path: str, query: str = ""):
+        app = self.server.app
+        params = {
+            key: values[0] for key, values in parse_qs(query).items()
+        }
         parts = [part for part in path.split("/") if part]
         if len(parts) == 3 and parts[1] == "movie":
             media_type, tmdb_id = "movie", _int(parts[2])
@@ -1594,7 +1738,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "expected /play/movie/<tmdb> or /play/tv/<tmdb>/<season>/<episode>")
         if not tmdb_id or (media_type == "tv" and (season is None or episode is None)):
             return self._error(400, "invalid playback coordinates")
-        text = app.manifest(media_type, tmdb_id, season=season, episode=episode)
+        text = app.manifest(
+            media_type, tmdb_id, season=season, episode=episode,
+            only_source=params.get("source") or None,
+            pin_height=_int(params.get("height")) or None,
+        )
         self._send_bytes(
             200,
             text.encode("utf-8"),
