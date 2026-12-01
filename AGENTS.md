@@ -187,6 +187,12 @@ UI is not the source of truth and nothing is clicked.
     client id `headscale`, redirect `https://connect.DOMAINNAME/oidc/callback`. The client is in
     the same blueprint as the rest, so there is no second place to configure it; there is one
     authentik user, so there is one tailnet user too.
+-   The blueprint has to set `grant_types` on that client (and on pingvin's). Omitted, the
+    provider is created with an **empty** array, and authentik rejects the authorize call with
+    `invalid_request` — the log line is `Invalid grant_type for provider` and headscale shows it
+    as `OIDC authentication failed code=403` on `/oidc/callback`. Re-apply with
+    `docker compose up -d authentik-init` after changing it; the blueprint updates the existing
+    row rather than creating a second one.
 -   `oidc.only_start_if_oidc_is_available` is **false**: headscale boots even when authentik is
     down and the discovery failure only shows on a login attempt.
 -   The config is a compose config, so `${...}` is interpolated at `up` time. A changed value
@@ -210,6 +216,27 @@ UI is not the source of truth and nothing is clicked.
     `docker compose up -d --force-recreate internal-tailscale-node` on the media host.
 -   The CLI is `docker compose exec headscale headscale …` and talks over the unix socket in the
     data dir, so no API key and no port are involved.
+
+## Headplane (headscale's admin UI)
+
+`president/headplane` serves `https://headplane.DOMAINNAME/admin`; headscale ships no UI of its
+own. The docker image is pinned to `0.8.2` and needs headscale >= 0.27 (it reads `/version`).
+
+-   The gate is the existing `middlewares-authentik@file` forward auth, and headplane is told to
+    trust what it produces: `server.proxy_auth` reads `X-authentik-username` and requires no
+    session of its own, so there is no second login and no API key pasted into a browser.
+    `allowed_cidrs` is the traefik network, the only source a request can arrive from; a sibling
+    container on that network could still assert the header, the same residual risk dispatcharr
+    documents. Traefik overwrites the header from the outpost's answer, so a client cannot.
+-   proxy auth is a server-side identity, so every headplane call uses `headscale.api_key`.
+    Mint one with `headscale apikeys create --expiration 365d`; it expires silently a year later
+    and the UI then answers 500s until a new key is in `.env` and the container recreated.
+-   The UI lives under `/admin` by design (`server.base_url` must not include the prefix). The
+    bare host is a separate, ungated router that only redirects `/` to `/admin`.
+-   `server.data_path` is `${APP_ROOT}/headplane`, so the session cookie secret in `.env` must
+    stay put across recreates or every browser is logged out.
+-   Config is a compose config: a changed `HEADPLANE_*` value needs
+    `docker compose up -d --force-recreate headplane`.
 
 ## Pingvin Share
 

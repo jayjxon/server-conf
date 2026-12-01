@@ -1,0 +1,79 @@
+services:
+    # Headplane is the admin UI for headscale: machines, users, preauth keys, routes and the
+    # policy file. headscale itself ships no web interface beyond a login page.
+    # https://headplane.net/
+    headplane:
+        image: ghcr.io/tale/headplane:0.8.2
+        container_name: headplane
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        pids_limit: 200
+        environment:
+            TZ: ${TZ}
+        volumes:
+            - ${APP_ROOT}/headplane:/var/lib/headplane
+        configs:
+            - source: headplane-config
+              target: /etc/headplane/config.yaml
+        expose:
+            - 3000
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+            traefik.http.routers.headplane-rtr.rule: Host(`headplane.${DOMAINNAME}`)
+            # the same forward auth every other admin host uses. headplane is told to trust the
+            # identity header it copies (server.proxy_auth in the config below), so there is no
+            # second login and no headscale API key to paste into a browser
+            traefik.http.routers.headplane-rtr.middlewares: middlewares-authentik@file
+            traefik.http.services.headplane-svc.loadbalancer.server.port: 3000
+
+            # headplane serves the UI under /admin (like Tailscale's own console), so the bare
+            # host would otherwise 404. this router outranks the one above and is not gated:
+            # it answers with a redirect, and /admin is where the forward auth happens
+            traefik.http.routers.headplane-root-rtr.rule: Host(`headplane.${DOMAINNAME}`) && Path(`/`)
+            traefik.http.routers.headplane-root-rtr.priority: 100
+            traefik.http.routers.headplane-root-rtr.middlewares: headplane-root-redirect@docker
+            traefik.http.routers.headplane-root-rtr.service: headplane-svc
+            traefik.http.middlewares.headplane-root-redirect.redirectregex.regex: ^https://headplane\.${DOMAINNAME}/$
+            traefik.http.middlewares.headplane-root-redirect.redirectregex.replacement: https://headplane.${DOMAINNAME}/admin
+
+            homepage.group: internal
+            homepage.name: Headscale admin
+            homepage.icon: si-tailscale
+            homepage.href: https://headplane.${DOMAINNAME}/admin
+
+configs:
+    headplane-config:
+        content: |
+            server:
+                host: 0.0.0.0
+                port: 3000
+                # deliberately without the /admin prefix: headplane adds it itself
+                base_url: https://headplane.${DOMAINNAME}
+                cookie_secret: ${HEADPLANE_COOKIE_SECRET:?generate one, see example.env}
+                cookie_secure: true
+                data_path: /var/lib/headplane
+
+                # authentik's forward auth is the gate (see the router labels above), and this is
+                # how headplane learns who passed it. allowed_cidrs is the traefik network, the
+                # only place a request can come from: nothing is published and the container is
+                # not reachable from outside it. traefik overwrites these headers on every
+                # request, so a client cannot assert an identity of its own.
+                proxy_auth:
+                    enabled: true
+                    user_header: X-authentik-username
+                    email_header: X-authentik-email
+                    name_header: X-authentik-name
+                    allowed_cidrs:
+                        - 10.120.0.0/24
+
+            headscale:
+                # in the stack, not through traefik: the API listens on plain HTTP inside the
+                # network, and nothing but tailscale clients ever sees connect.${DOMAINNAME}
+                url: http://headscale:8080
+                public_url: https://connect.${DOMAINNAME}
+                # proxy auth is a server-side identity, so every headplane call to headscale uses
+                # this key. mint it with `headscale apikeys create --expiration 365d`
+                api_key: ${HEADPLANE_HEADSCALE_API_KEY:?create one with headscale apikeys create}

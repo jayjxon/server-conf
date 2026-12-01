@@ -92,6 +92,8 @@ cd ../media && cp example.env .env
 | `AUTHENTIK_DISCORD_CLIENT_SECRET` | no | the same application's client secret |
 | `PINGVIN_OIDC_CLIENT_SECRET` | yes | client secret handed to pingvin, generated in step 3 |
 | `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 9) |
+| `HEADPLANE_COOKIE_SECRET` | yes | 32 chars, signs the admin UI's session (step 9) |
+| `HEADPLANE_HEADSCALE_API_KEY` | yes | `headscale apikeys create`, what the admin UI calls headscale with (step 9) |
 | `CROWDSEC_BOUNCER_LAPI_KEY` | yes | bouncer key, see step 6 |
 | `PINGVIN_STORAGE_SIZE_MEGABITS` | only for `setup.sh` | see step 4 |
 | `UPTIME_KUMA_SLUG` | no | extra homepage widget |
@@ -448,6 +450,26 @@ the container, so `docker compose exec headscale headscale …` needs no API key
 MagicDNS names nodes as `<node>.ts.DOMAINNAME`. `server_url` is baked into every node's
 registration: deleting `${APP_ROOT}/headscale` unregisters the whole tailnet.
 
+### 10. Headplane (the admin UI)
+
+`headplane` serves `https://headplane.DOMAINNAME/admin` and is the web UI for the tailnet:
+machines, users, preauth keys, routes, the policy file and headscale's settings. It is behind
+the same authentik forward auth as the other admin hosts and trusts the `X-authentik-username`
+header traefik copies, so there is no second login — but it still needs an API key for its own
+calls to headscale:
+
+```bash
+cd president
+docker compose exec headscale headscale apikeys create --expiration 365d
+echo "HEADPLANE_HEADSCALE_API_KEY=<the key>" >> .env
+# 32 characters, signs the UI's cookie
+echo "HEADPLANE_COOKIE_SECRET=$(openssl rand -hex 16)" >> .env
+docker compose up -d --force-recreate headplane
+```
+
+Changing either value needs `--force-recreate headplane`: the config is a compose config
+rendered at `up` time, and the container keeps the old one otherwise.
+
 ### The president stack stands alone
 
 Nothing in `president/` talks to the media host at runtime: no `depends_on` points at a
@@ -475,6 +497,7 @@ Two rules keep it that way when adding services:
 | `${APP_ROOT}/dispatcharr/data` | plain bind mount at `/data` | `docker compose restart dispatcharr` |
 | `${APP_ROOT}/dispatcharr/vods` | VOD `.strm` tree, read-only at `/VODS` in dispatcharr | `docker compose restart dispatcharr` |
 | `president/headscale/compose.yaml` (configs) | rendered to `/etc/headscale/config.yaml`, `${...}` from `.env` | `docker compose up -d --force-recreate headscale` |
+| `president/headplane/compose.yaml` (configs) | rendered to `/etc/headplane/config.yaml`, `proxy_auth` + headscale connection | `docker compose up -d --force-recreate headplane` |
 | `president/static/web/` | bind-mounted read-only, `{{env "DOMAINNAME"}}` expanded by caddy's `templates` directive | `docker compose restart static` |
 | `president/pingvin/compose.yaml` (configs) | rendered to `/opt/app/config.yaml`, oidc included | `docker compose up -d --force-recreate pingvin-share` |
 

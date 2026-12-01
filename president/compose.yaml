@@ -24,6 +24,8 @@ include:
 
     # the tailnet's control server: nodes log in through authentik
     - ./headscale/compose.yaml
+    # its admin UI, behind the same forward auth as the other admin hosts
+    - ./headplane/compose.yaml
 
     # abuse protection, reads the traefik access log.
     # disabled for now: its http-probing scenario banned the owner's own address over
