@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""Stremio addon over the Seerr catalogue, played by the stream gateway.
+"""Stream and subtitle addon for the gateway's HLS entry points.
 
-Remux (a Jellyfin-compatible server) imports catalogues from Stremio addons and
-resolves a stream only when something is played. This addon is that source: it
-answers `catalog`, `meta`, `stream` and `subtitles` for the same TMDB catalogue
-Seerr browses, and every stream URL is the gateway's HLS entry point.
+Remux takes its catalogue and metadata from its built-in TMDB addon; this addon
+supplies the streams. It answers `stream` and `subtitles` only, and every
+stream URL is the gateway's HLS entry point.
 
     GET /manifest.json
-    GET /catalog/{movie,series}/{id}.json[?skip=|search=]
-    GET /meta/{movie,series}/tmdb:{id}.json
     GET /stream/{movie,series}/tmdb:{id}[:{season}:{episode}].json
     GET /subtitles/{movie,series}/tt{id}[:{season}:{episode}].json
     GET /api/health
@@ -32,13 +29,12 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8791
 USER_AGENT = "catalog/1.0"
 SUBTITLE_ADDON = "https://opensubtitles-v3.strem.io"
-TMDB_IMAGE = "https://image.tmdb.org/t/p"
 # PenguPlay sits behind Cloudflare, which answers 403 to requests without a
 # browser-like User-Agent. Remux's own client has none, so its manifest fetch
 # came back 502; this proxy is what makes the addon reachable from inside the
@@ -238,41 +234,6 @@ SUBTITLE_LANGS = tuple(
     if lang.strip()
 )
 
-# Seerr's discover endpoints page at 20 items and stop at 500 pages per type,
-# so this bound only decides how deep the initial import goes.
-DEFAULT_MAX_PAGES = 250
-DEFAULT_CACHE_TTL = 900
-
-GENRES = {
-    12: "Adventure",
-    14: "Fantasy",
-    16: "Animation",
-    18: "Drama",
-    27: "Horror",
-    28: "Action",
-    35: "Comedy",
-    36: "History",
-    37: "Western",
-    53: "Thriller",
-    80: "Crime",
-    99: "Documentary",
-    878: "Science Fiction",
-    9648: "Mystery",
-    10402: "Music",
-    10749: "Romance",
-    10751: "Family",
-    10752: "War",
-    10759: "Action & Adventure",
-    10762: "Kids",
-    10763: "News",
-    10764: "Reality",
-    10765: "Sci-Fi & Fantasy",
-    10766: "Soap",
-    10767: "Talk",
-    10768: "War & Politics",
-    10770: "TV Movie",
-}
-
 ID_RE = re.compile(r"^tmdb:(\d+)(?::(\d+))?(?::(\d+))?$")
 IMDB_RE = re.compile(r"^(tt\d+)(?::(\d+))?(?::(\d+))?$")
 
@@ -311,198 +272,19 @@ class Cache:
                     self._items.pop(stale, None)
 
 
-class Snapshot:
-    """The whole Seerr catalogue, held in memory and rebuilt in the background.
-
-    Paging straight through to Seerr made every page as slow as its slowest
-    upstream call, and one slow page ends a Remux import: the pager stops at
-    the first error rather than retrying. A snapshot also keeps the pages in a
-    stable order while a refresh is running.
-    """
-
-    def __init__(self, loader, ttl: float = 1800):
-        self.loader = loader
-        self.ttl = ttl
-        self.items = None
-        self.stamp = 0.0
-        self.building = False
-        self.lock = threading.Lock()
-
-    def start(self) -> None:
-        with self.lock:
-            fresh = self.items is not None and time.time() - self.stamp < self.ttl
-            if fresh or self.building:
-                return
-            self.building = True
-        threading.Thread(target=self._build, daemon=True).start()
-
-    def _build(self) -> None:
-        try:
-            items = self.loader()
-            with self.lock:
-                self.items = items
-                self.stamp = time.time()
-        except Exception as exc:  # keep serving the previous snapshot
-            log(f"catalogue snapshot failed: {type(exc).__name__}: {exc}")
-        finally:
-            with self.lock:
-                self.building = False
-
-    def slice(self, start: int, count: int):
-        with self.lock:
-            if self.items is None:
-                return None
-            return self.items[start : start + count]
-
-
-class Seerr:
-    def __init__(self, base: str, key: str):
-        self.base = base.rstrip("/")
-        self.key = key
-        self.cache = Cache(float(os.environ.get("CATALOG_CACHE_TTL", DEFAULT_CACHE_TTL)))
-        self.timeout = 20
-
-    def get(self, path: str):
-        cached = self.cache.get(path)
-        if cached is not None:
-            return cached
-        request = Request(
-            self.base + path,
-            headers={
-                "X-Api-Key": self.key,
-                "Accept": "application/json",
-                "User-Agent": USER_AGENT,
-            },
-        )
-        with urlopen(request, timeout=self.timeout) as response:
-            payload = json.loads(response.read() or b"{}")
-        self.cache.set(path, payload)
-        return payload
-
-    def search(self, query: str, kind: str, page: int = 1):
-        data = self.get(f"/api/v1/search?query={quote(query)}&page={int(page)}")
-        results = []
-        for entry in data.get("results") or []:
-            if entry.get("mediaType") == kind:
-                results.append(entry)
-        return results
-
-    def discover(self, kind: str, page: int):
-        name = "movies" if kind == "movie" else "tv"
-        data = self.get(f"/api/v1/discover/{name}?page={int(page)}")
-        return data.get("results") or []
-
-    def detail(self, kind: str, tmdb: int):
-        name = "movie" if kind == "movie" else "tv"
-        return self.get(f"/api/v1/{name}/{int(tmdb)}")
-
-
-def image(path, size="w500") -> str:
-    return f"{TMDB_IMAGE}/{size}{path}" if path else ""
-
-
-def year(value) -> str:
-    return str(value)[:4] if value else ""
-
-
-def rating(value) -> str:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return ""
-    return f"{number:.1f}" if number else ""
-
-
-def runtime(minutes) -> str:
-    try:
-        minutes = int(minutes)
-    except (TypeError, ValueError):
-        return ""
-    if minutes <= 0:
-        return ""
-    hours, rest = divmod(minutes, 60)
-    return f"{hours}h {rest}min" if hours else f"{rest} min"
-
-
-def names(values) -> list:
-    output = []
-    for entry in values or []:
-        value = entry.get("name") if isinstance(entry, dict) else entry
-        if value:
-            output.append(str(value))
-    return output
-
-
-def preview(kind: str, entry) -> dict:
-    """A catalogue row: just enough for Remux to create the item."""
-    tmdb = entry.get("id")
-    name = entry.get("title") or entry.get("name") or f"TMDB {tmdb}"
-    date = entry.get("releaseDate") or entry.get("firstAirDate") or ""
-    meta = {
-        "id": f"tmdb:{tmdb}",
-        "type": kind,
-        "name": name,
-        "poster": image(entry.get("posterPath")),
-        "posterShape": "poster",
-        "background": image(entry.get("backdropPath"), "w1280"),
-        "description": entry.get("overview") or "",
-        "releaseInfo": year(date),
-        "imdbRating": rating(entry.get("voteAverage")),
-        "genres": genre_list(entry),
-    }
-    return {key: value for key, value in meta.items() if value != ""}
-
-
-def genre_list(entry, detail=None) -> list:
-    if detail:
-        return names(detail.get("genres"))
-    return [GENRES[gid] for gid in entry.get("genreIds") or [] if gid in GENRES]
-
-
-def videos(detail) -> list:
-    """Episodes as Stremio video objects, keyed the way the gateway plays them."""
-    tmdb = detail.get("id")
-    output = []
-    seasons = sorted(
-        detail.get("seasons") or [],
-        key=lambda entry: entry.get("seasonNumber") or 0,
-    )
-    for season in seasons:
-        number = season.get("seasonNumber")
-        if number is None:
-            continue
-        count = season.get("episodeCount") or 0
-        for episode in range(1, int(count) + 1):
-            output.append(
-                {
-                    "id": f"tmdb:{tmdb}:{int(number)}:{episode}",
-                    "title": f"Episode {episode}",
-                    "season": int(number),
-                    "episode": episode,
-                    "released": season.get("airDate") or None,
-                }
-            )
-            if len(output) >= 1500:
-                return output
-    return output
-
-
 class Addon:
     def __init__(
         self,
-        seerr: Seerr,
         play_base: str,
         penguplay_base: str = "",
         penguplay_origin: str = "",
     ):
-        self.seerr = seerr
         self.play_base = play_base.rstrip("/")
         self.library_url = (
             os.environ.get("LIBRARY_URL") or "http://library:8789"
         ).rstrip("/")
         self.penguplay_base = penguplay_base.rstrip("/")
         self.penguplay_origin = penguplay_origin.rstrip("/")
-        self.max_pages = int(os.environ.get("CATALOG_MAX_PAGES", DEFAULT_MAX_PAGES))
         self.subtitle_cache = Cache(1800)
         # the gateway's per-quality list costs a resolution pass, and it is
         # asked for inside PlaybackInfo: serve the last answer and refresh it
@@ -513,55 +295,15 @@ class Addon:
         self.variant_lock = threading.Lock()
         # key -> Event, set when that key's lookup has finished (either way)
         self.variant_pending = {}
-        self.snapshots = {
-            kind: Snapshot(lambda kind=kind: self.load_catalog(kind))
-            for kind in ("movie", "series")
-        }
-
-    def load_catalog(self, kind: str) -> list:
-        """Walk every discover page once, de-duplicated and order-stable."""
-        seen = set()
-        items = []
-        for page in range(1, self.max_pages + 1):
-            entries = self.seerr.discover(kind, page)
-            if not entries:
-                break
-            for entry in entries:
-                tmdb = entry.get("id")
-                if not tmdb or tmdb in seen:
-                    continue
-                seen.add(tmdb)
-                items.append(preview(kind, entry))
-            if len(entries) < 20:
-                break
-        log(f"catalogue snapshot {kind}: {len(items)} titles")
-        return items
-
-    def start_snapshots(self) -> None:
-        for snapshot in self.snapshots.values():
-            snapshot.start()
 
     def manifest(self) -> dict:
-        extra = [
-            {"name": "skip", "isRequired": False},
-            {"name": "search", "isRequired": False},
-        ]
         return {
             "id": "org.catalog.gateway",
             "version": "1.0.0",
             "name": "Gateway",
-            "description": (
-                "The Seerr TMDB catalogue, played on demand through the "
-                "Gateway HLS streams."
-            ),
+            "description": "On-demand HLS streams for the gateway's catalogue.",
             "types": ["movie", "series"],
             "resources": [
-                {"name": "catalog", "types": ["movie", "series"]},
-                {
-                    "name": "meta",
-                    "types": ["movie", "series"],
-                    "idPrefixes": ["tmdb:"],
-                },
                 {
                     "name": "stream",
                     "types": ["movie", "series"],
@@ -573,100 +315,9 @@ class Addon:
                     "idPrefixes": ["tt"],
                 },
             ],
-            "catalogs": [
-                {
-                    "type": "movie",
-                    "id": "gateway-movies",
-                    "name": "Gateway Movies",
-                    "extra": extra,
-                },
-                {
-                    "type": "series",
-                    "id": "gateway-series",
-                    "name": "Gateway Series",
-                    "extra": extra,
-                },
-            ],
             "idPrefixes": ["tmdb:", "tt"],
             "behaviorHints": {"configurable": False},
         }
-
-    def catalog(self, kind: str, catalog_id: str, extra: dict) -> dict:
-        page = 1
-        skip = extra.get("skip")
-        if skip:
-            try:
-                page = int(skip) // 20 + 1
-            except ValueError:
-                page = 1
-        if catalog_id not in ("gateway-movies", "gateway-series"):
-            return {"metas": []}
-        search = extra.get("search")
-        if search:
-            return {
-                "metas": [
-                    preview(kind, entry)
-                    for entry in self.seerr.search(search, kind, page=page)
-                    if entry.get("id")
-                ]
-            }
-        if page > self.max_pages:
-            return {"metas": []}
-        try:
-            skip = int(extra.get("skip") or 0)
-        except ValueError:
-            skip = 0
-        snapshot = self.snapshots.get(kind)
-        metas = snapshot.slice(skip, 20) if snapshot else None
-        if metas is None:
-            # still building: answer this page live and let the thread finish
-            if snapshot:
-                snapshot.start()
-            metas = [
-                preview(kind, entry)
-                for entry in self.seerr.discover(kind, page)
-                if entry.get("id")
-            ]
-        return {"metas": metas}
-
-    def meta(self, kind: str, raw_id: str) -> dict | None:
-        match = ID_RE.match(raw_id)
-        if not match or match.group(2) or match.group(3):
-            return None
-        tmdb = int(match.group(1))
-        try:
-            detail = self.seerr.detail(kind, tmdb)
-        except HTTPError:
-            return None
-        name = detail.get("title") or detail.get("name") or f"TMDB {tmdb}"
-        date = detail.get("releaseDate") or detail.get("firstAirDate") or ""
-        meta = {
-            "id": f"tmdb:{tmdb}",
-            "type": kind,
-            "name": name,
-            "poster": image(detail.get("posterPath")),
-            "posterShape": "poster",
-            "background": image(detail.get("backdropPath"), "w1280"),
-            "description": detail.get("overview") or detail.get("tagline") or "",
-            "releaseInfo": year(date),
-            "imdbRating": rating(detail.get("voteAverage")),
-            "runtime": runtime(detail.get("runtime") or detail.get("episodeRunTime")),
-            "genres": genre_list(None, detail),
-            "cast": names((detail.get("credits") or {}).get("cast")),
-            "director": [
-                person.get("name")
-                for person in (detail.get("credits") or {}).get("crew") or []
-                if person.get("job") == "Director" and person.get("name")
-            ],
-        }
-        if kind == "series":
-            meta["videos"] = videos(detail)
-        if detail.get("imdbId"):
-            meta["imdb_id"] = detail["imdbId"]
-        elif (detail.get("externalIds") or {}).get("imdbId"):
-            meta["imdb_id"] = detail["externalIds"]["imdbId"]
-        meta = {key: value for key, value in meta.items() if value not in ("", None, [])}
-        return {"meta": meta}
 
     def streams(self, kind: str, raw_id: str) -> dict:
         match = ID_RE.match(raw_id)
@@ -829,21 +480,8 @@ class Addon:
         identifier = unquote(parts[2])
         if identifier.endswith(".json"):
             identifier = identifier[:-5]
-        if len(parts) >= 4:
-            # Stremio puts extras in a path segment: skip=100, search=alien
-            extra = unquote(parts[3])
-            if extra.endswith(".json"):
-                extra = extra[:-5]
-            if "=" in extra:
-                name, value = extra.split("=", 1)
-                query.setdefault(name, value)
         if kind not in ("movie", "series"):
             return 404, {"error": "unknown type"}
-        if resource == "catalog":
-            return 200, self.catalog(kind, identifier, query)
-        if resource == "meta":
-            meta = self.meta(kind, identifier)
-            return (200, meta) if meta else (404, {"error": "not found"})
         if resource == "stream":
             return 200, self.streams(kind, identifier)
         if resource == "subtitles":
@@ -1146,8 +784,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             status, payload = self.server.addon.handle(unquote(parsed.path), query)
         except HTTPError as exc:
-            log(f"seerr answered {exc.code} for {parsed.path}")
-            status, payload = 502, {"error": f"seerr: {exc.code}"}
+            log(f"upstream answered {exc.code} for {parsed.path}")
+            status, payload = 502, {"error": f"upstream: {exc.code}"}
         except (URLError, OSError, ValueError) as exc:
             log(f"request failed for {parsed.path}: {type(exc).__name__}: {exc}")
             status, payload = 502, {"error": "catalogue unavailable"}
@@ -1184,12 +822,7 @@ class AddonServer(ThreadingHTTPServer):
 
 
 def main() -> int:
-    base = (os.environ.get("SEERR_URL") or "").rstrip("/")
-    key = os.environ.get("SEERR_API_KEY") or ""
     play_base = os.environ.get("PLAY_BASE") or ""
-    if not base or not key:
-        log("SEERR_URL and SEERR_API_KEY are required")
-        return 1
     if not play_base:
         log("PLAY_BASE is empty: stream requests will return no streams")
     port = int(os.environ.get("ADDON_PORT", DEFAULT_PORT))
@@ -1201,15 +834,12 @@ def main() -> int:
         parts = urlsplit(penguplay)
         penguplay_origin = f"{parts.scheme}://{parts.netloc}"
     addon = Addon(
-        Seerr(base, key),
         play_base,
         penguplay_base=penguplay,
         penguplay_origin=penguplay_origin,
     )
-    addon.start_snapshots()
     server = AddonServer(("0.0.0.0", port), addon)
     print(f"catalog addon on :{port}", flush=True)
-    print(f"  seerr: {base}", flush=True)
     print(f"  play base: {play_base or '(unset)'}", flush=True)
     try:
         server.serve_forever()

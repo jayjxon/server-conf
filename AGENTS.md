@@ -271,8 +271,6 @@ reachable except through a router. Everything the internet can reach without a s
     callback, the flow endpoints and `/outpost.goauthentik.io/*`. There is no password to guess
     (GitHub is the only source) so the usual credential-stuffing surface does not exist, but the
     page is the one thing that must answer without a session;
--   `seerr.DOMAINNAME` — **no** forward-auth middleware: seerr's own local login is the
-    gate, and its `/api/v1/auth/*` endpoints carry a per-IP throttle;
 -   `watch.DOMAINNAME` — **no** forward-auth middleware outside `/admin`: remux has its own
     accounts, so the login endpoint is throttled per IP; the Jellyfin-compatible API on that
     host is the whole product, so anything that needed a session would need a client change;
@@ -315,7 +313,7 @@ Known gaps, currently deliberate rather than fixed:
     blueprint. A `PolicyBinding` restricting the forward-auth applications to the group would be
     defence in depth only, and the proxy serializer has no `policies` field, so it is not there.
 -   CrowdSec is disabled (above), so nothing bans abusive IPs at the edge. authentik has its own
-    brute-force protection and the portal has no password to guess; remux and seerr rely on
+    brute-force protection and the portal has no password to guess; remux relies on
     `middlewares-login-guard` (5/min per IP, `429`, no ban) for the same job. Re-enabling
     CrowdSec needs a whitelist for your own address and an exclusion for dispatcharr's artwork
     404s.
@@ -405,18 +403,18 @@ Known gaps, currently deliberate rather than fixed:
 
 `president/remux` runs [Remux](https://github.com/lostb1t/remux), a Jellyfin-compatible server
 that resolves a stream only when something is played. It holds no media: `${APP_ROOT}/remux` is
-its SQLite database, logs and bundled web client. The catalogue and the streams come from two
-places.
+its SQLite database, logs and bundled web client. The catalogue comes from one place and the
+streams from another.
 
 -   The library comes from Remux's **built-in TMDB addon**: `popular_*`, `top_rated_*` and
     `trending_*` for movies and series, enabled with `maxItems` (5,000 movies, 2,000 series)
     rather than its 100-item default. Items are `tmdb:<id>`. Its *catalogues* are the only ones
     enabled, so there is exactly one importer.
--   `catalog/` (service `catalog`) is no longer the catalogue. It is a Stremio addon
-    registered at **priority 20** with `stream`, `subtitles` and `meta` only, so it answers as
-    the gateway fallback: `https://scraper.DOMAINNAME/PLAY_PATH/play/movie/<tmdb>` (or
-    `/play/tv/<tmdb>/<s>/<e>`), a gateway URL rather than a file. Its own catalogues are
-    switched off explicitly.
+-   `catalog/` (service `catalog`) supplies the streams. It is a Stremio addon registered at
+    **priority 20** with `stream` and `subtitles` only, so it answers as the gateway fallback:
+    `https://scraper.DOMAINNAME/PLAY_PATH/play/movie/<tmdb>` (or
+    `/play/tv/<tmdb>/<s>/<e>`), a gateway URL rather than a file. It carries no catalogue or
+    metadata; those come from the TMDB addon.
 -   **PenguPlay** (`pengu.uk`) is the preferred stream source, registered at **priority 0**
     from the personal addon URL in `PENGUPLAY_URL`. It is a Stremio addon with no public
     instance: the URL carries a per-account `auth_token` you get by signing in, so it is a
@@ -478,20 +476,15 @@ places.
         mid-header to ffprobe no matter what UA asks, so Remux reports 500 when nothing in the
         list probes. The proxy cannot fix that; movies sampled 6/6 and series with live
         providers (e.g. *12 Monkeys*, *1923*) play normally.
--   The addon's catalogue and metadata now exist only as a fallback, and are still served from
-    an in-memory snapshot of Seerr's discover endpoints built in the background. That was not
-    cosmetic while it was the importer: Remux's pager **stops at the first page that errors**,
-    so one slow Seerr call truncated an import at 2,520 movies and 280 series.
 -   Subtitles come from the addon's `subtitles` resource, which proxies
-    `opensubtitles-v3.strem.io` by **IMDb id** (Remux keys subtitle lookups on IMDb, so `meta`
-    carries `imdb_id`). English and Spanish only: the addon filters its own answers, and Remux
+    `opensubtitles-v3.strem.io` by **IMDb id**, which Remux takes from the TMDB addon's
+    metadata. English and Spanish only: the addon filters its own answers, and Remux
     is given `SubtitleLanguages: ["en","es"]` through `/system/configuration`, which is an
     **allow-list applied to every addon's tracks**, not a ranking hint. Verified through
     `/items/{id}/remotesearch/subtitles/{eng,spa,fre}`: 3 eng, 6 spa, **0 fre**.
 -   `remux-init` (`president/remux/init.py`, one-shot, idempotent) completes the wizard,
-    creates the admin, registers both addons, enables our catalogues and disables the bundled
-    TMDB addon's **catalogues** (the addon stays for metadata and IMDb resolution — its import
-    would duplicate ours and compete for TMDB's rate limit). It then runs the refresh tasks.
+    creates the admin, registers the gateway and PenguPlay addons, and enables the built-in
+    TMDB addon's catalogues, which are the only importer. It then runs the refresh tasks.
 -   Live TV comes from Dispatcharr's Xtream API. `dispatcharr-init` creates the `remux` user
     with `user_level = 10` and `custom_properties.xc_password`; XC auth compares that property,
     **not** the Django password, and the playlist routes refuse a non-admin. Measured:
@@ -505,8 +498,8 @@ Gotchas worth remembering before editing any of it:
 -   `/scheduledtasks` returns a bare JSON **list**, not Jellyfin's `{Items: …}` envelope; the
     task run endpoint is `POST /scheduledtasks/running/{id}`.
 -   The addon container serves one thread per pooled connection. `pids_limit` is 400 for that
-    reason and idle connections time out after 60 s; at 100, connections were refused mid-import
-    (`error sending request`) and the catalogue ended at 538 items.
+    reason and idle connections time out after 60 s; at 100, connections were refused under
+    load (`error sending request`).
 -   An import is incremental and resumable: run **Refresh Library** again from the dashboard
     (or `POST /scheduledtasks/running/RefreshLibrary` with an admin token) and it fills in what
     is missing. Counts at the time of writing: 2,851 movies, 463 series, 278k episodes.
@@ -518,9 +511,9 @@ Gotchas worth remembering before editing any of it:
     doing so used to double the latency of every miss.
 -   Remux calls TMDB for every imported item, so a cold import is paced by TMDB's rate limit
     and takes a while.
--   `AddonFetchTimeoutSecs` defaults to **5 s**. During an import every metadata request costs
-    a Seerr round trip, and Remux cut our replies off mid-body (`premature end of input` at
-    column 5927). `remux-init` raises it to 30 s.
+-   `AddonFetchTimeoutSecs` defaults to **5 s**, which was short enough for our stream and
+    subtitle replies during an import (`premature end of input` at column 5927).
+    `remux-init` raises it to 30 s.
 -   The gateway's streams are listed one per source and quality — `1080p • CNO`, `720p •
     CNO`, … — not as a single opaque entry. The library answers `GET /api/variants/<movie|tv>/…`
     with what its own resolution found (so the list cannot disagree with what plays) and a

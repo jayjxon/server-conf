@@ -1,7 +1,7 @@
 http:
     middlewares:
-        # Password endpoints on the hosts that have no authentik in front (seerr,
-        # remux). Traefik groups requests by client address by default, so
+        # Password endpoints on the hosts that have no authentik in front
+        # (remux). Traefik groups requests by client address by default, so
         # this is per-IP: 10 attempts immediately, then 5/min, answered with
         # 429 while the bucket refills. Nothing is written down and nothing is
         # banned, so there is no ban list to tune or whitelist.

@@ -293,7 +293,7 @@ entries:
     #   - that is the mode the outpost resolves per host (domain mode answered 404
     #     for every hostname in 2026.8.7);
     #   - the session cookie is scoped to that host, instead of one cookie shared
-    #     across DOMAINNAME that the public apps (seerr, watch, pingvin) would also
+    #     across DOMAINNAME that the public apps (watch, pingvin) would also
     #     receive on every request.
     #
     # Each provider needs an application: the outpost answers for the host from the
