@@ -144,7 +144,7 @@ president:
 
 ```bash
 cd president && . ./.env
-mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authentik/{media,certs,postgres,redis},crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},headscale,tailscale/{data,cache}}
+mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authentik/{media,certs,blueprint-state,postgres,redis},crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},headscale,headplane,tailscale/{data,cache}}
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
@@ -491,7 +491,7 @@ Two rules keep it that way when adding services:
 | Config | How it gets in | To apply a change |
 | --- | --- | --- |
 | `president/homepage/config/` | mounted straight onto `/app/config` | `docker compose restart homepage` |
-| `president/authentik/blueprints/10-stack.yaml` | bind-mounted read-only at `/blueprints/custom`, applied by authentik on start and again by `authentik-init` | `docker compose up -d authentik-init` |
+| `president/authentik/blueprints/10-stack.yaml` | bind-mounted read-only at `/blueprints/custom`, applied by authentik on start and again by `authentik-init` when the file's hash changed | `docker compose up -d authentik-init` |
 | `AUTHENTIK_*` in `.env` | authentik's own environment (secret key, postgres password, GitHub client) and the blueprint's `!Env` values | `docker compose up -d --force-recreate authentik-server authentik-worker && docker compose up -d authentik-init` |
 | `president/crowdsec/config/` | mounted as-is (acquis + whitelist) | `docker compose restart crowdsec` |
 | `${APP_ROOT}/dispatcharr/data` | plain bind mount at `/data` | `docker compose restart dispatcharr` |

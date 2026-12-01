@@ -156,6 +156,9 @@ services:
         volumes:
             - ${APP_ROOT}/authentik/media:/media
             - ${APP_ROOT}/authentik/certs:/certs
+            # writable, and the only thing written here is the hash of the blueprint that
+            # was applied last. /blueprints-init is read-only on purpose (see below)
+            - ${APP_ROOT}/authentik/blueprint-state:/blueprint-state
             # **not** under /blueprints: every `ak` call boots the app, whose discovery
             # pass applies whatever is in /blueprints — so a file mounted there is
             # applied twice at once, and the two transactions deadlock in postgres on
@@ -189,6 +192,12 @@ services:
                 if [ -n "$$AUTHENTIK_DISCORD_CLIENT_ID" ] && [ -n "$$AUTHENTIK_DISCORD_CLIENT_SECRET" ]; then
                     want=2
                 fi
+                # the stage check below says nothing about the blueprint's content, so a
+                # changed file would never be applied on a host that is already set up —
+                # the edit would sit in the repo looking deployed. remember the hash of
+                # what was applied instead: no marker means one apply, a matching marker
+                # means there is nothing to do, and any edit re-runs the apply.
+                blueprint_hash=$$(cat /blueprints-init/*.yaml | sha256sum | cut -d" " -f1)
                 # every apply touches the guardian permission tables, and the worker's
                 # periodic outpost update writes the same rows: run the two at once and
                 # postgres picks one as a deadlock victim and rolls that transaction
@@ -197,7 +206,7 @@ services:
                 # retried until it lands.
                 for attempt in $$(seq 1 30); do
                     state=$$(ak shell -c "from authentik.brands.models import Brand; from authentik.stages.identification.models import IdentificationStage as S; from authentik.core.apps import Setup; import os; Setup.set(True); s = S.objects.get(name='default-authentication-identification'); b = Brand.objects.get(domain=os.environ['DOMAINNAME']); print('STAGE=' + ('ok' if not s.user_fields else 'overwritten') + ':' + str(s.sources.count()) + ':' + ('brand' if str(b.branding_logo).endswith('mark.svg') else 'stale'))" 2>&1 | sed -n 's/.*STAGE=//p')
-                    if [ "$$state" = "ok:$$want:brand" ]; then
+                    if [ "$$state" = "ok:$$want:brand" ] && [ "$$(cat /blueprint-state/applied 2>/dev/null)" = "$$blueprint_hash" ]; then
                         echo "authentik-init: blueprint already in place, setup flag set, $$want source(s)"
                         exit 0
                     fi
@@ -221,6 +230,7 @@ services:
                             continue
                         fi
                     fi
+                    printf %s "$$blueprint_hash" > /blueprint-state/applied
                     echo "authentik-init: applied ($$attempt, was $$state)"
                     sleep 2
                 done
