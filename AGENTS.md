@@ -406,17 +406,16 @@ that resolves a stream only when something is played. It holds no media: `${APP_
 its SQLite database, logs and bundled web client. The catalogue comes from one place and the
 streams from another.
 
-    -   The image is a **fork**, `ghcr.io/jayjxon/remux:item-media-sources`, built by the fork's
-    `fork-image` workflow. It carries five small patches, each an open upstream PR:
-    [#797](https://github.com/lostb1t/remux/pull/797) `ResolveStreamsOnItemDetail` (resolves
-    item-detail sources when `Fields` omits `MediaSources`; `remux-init` turns it on),
-    [#798](https://github.com/lostb1t/remux/pull/798) passes a stream's `requestHeaders` to
-    ffprobe, [#799](https://github.com/lostb1t/remux/pull/799) keeps header-bearing streams on
-    the relay instead of 302'ing them, [#800](https://github.com/lostb1t/remux/pull/800) honours
-    `behaviorHints.proxyHeaders`, and [#801](https://github.com/lostb1t/remux/pull/801) honours
-    `behaviorHints.notWebReady`. The fork also caches an addon's streams for 300 s instead of
-    60 s (fork-only; no PR), because item details resolve sources eagerly and PenguPlay
-    rate-limits. Go back to upstream once the PRs are merged and a release carries them.
+-   The image is a **fork**, `ghcr.io/jayjxon/remux:item-media-sources`, built by the fork's
+    `fork-image` workflow from upstream `main` plus two changes: the still-open
+    [#799](https://github.com/lostb1t/remux/pull/799), which keeps a stream that needs request
+    headers on the relay instead of 302'ing the client at it, and a 300 s addon-stream cache
+    instead of the 60 s default (fork-only; no PR) because PenguPlay rate-limits. Everything
+    the first build carried is upstream now: #798 (`requestHeaders` to ffprobe), #800
+    (`behaviorHints.proxyHeaders`), #801 (`behaviorHints.notWebReady`) and #797's detail
+    sources, which upstream replaced with "single-item routes ignore `Fields`"
+    (`bc7c4ecf`) and no setting at all. Go back to upstream once #799 is merged and a release
+    carries it.
 
 -   The library comes from Remux's **built-in TMDB addon**: `popular_*`, `top_rated_*` and
     `trending_*` for movies and series, enabled with `maxItems` (5,000 movies, 2,000 series)
