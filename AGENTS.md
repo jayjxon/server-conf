@@ -411,6 +411,17 @@ Known gaps, currently deliberate rather than fixed:
     it under `node`'s `vm` module, which is why the image installs `nodejs`. The token is
     `base36(<expiry unix>).<12 chars>.<16 chars>`, lives ~48 h, and is cached until it is 2
     minutes from lapsing; `/api/config` reports `cno_gate` and `cno_gate_error`.
+-   CNO's **renditions moved to the apex host** (2026-12-01, caught 2026-12-01). A master
+    lists them as `/api/v/<token>` URIs, and `beta.cno.to` answers each with
+    `301 Moved to /api/v/<token>` — the same path — followed by `404`. Every title whose
+    master splits audio into an `#EXT-X-MEDIA` group (all anime: Chainsaw Man `114410`,
+    AoT `127532`) therefore failed while movies, which use `/screen/pl/…` and never moved,
+    kept playing — the symptom reads as "CNO is down". `https://cno.to/api/v/<token>`
+    serves the playlist, but only over **HTTP/2**; HTTP/1.1 gets Cloudflare's
+    `403 Attention Required` page, which is what a pinned `cno` play used to report.
+    `PRESS_CNO_MEDIA_BASE` (default `https://cno.to`) is where `_cno_home` sends those URIs,
+    `cno_transport` puts every CNO playlist fetch through `curl --http2`, and the referer
+    stays CNO's own: `cno.to` still answers `403` to a `vidnest.pro` one.
 -   CNO's CDN (`v.lumenbox.top`, `v.sparkwick.top`) answers **403** to a `vidnest.pro`
     referer and plain `200 video/mp2t` to CNO's own or to none, so a CNO manifest's segments
     are proxied with `https://beta.cno.to/` (`_host_referers`, learned per host). Segment URLs

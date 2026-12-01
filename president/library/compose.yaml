@@ -30,6 +30,9 @@ services:
             PRESS_SOURCES: ${PRESS_SOURCES:-}
             # CNO is tried first; empty disables it and leaves VidNest only
             PRESS_CNO_BASE: ${PRESS_CNO_BASE:-https://beta.cno.to}
+            # renditions (`/api/v/...`) moved to the apex host; beta answers
+            # them with a redirect to themselves and then a 404
+            PRESS_CNO_MEDIA_BASE: ${PRESS_CNO_MEDIA_BASE:-https://cno.to}
             # the upstream player key; the code falls back to its built-in default
             # when this is unset or empty, and reads it once at start, so a new
             # value needs `docker compose up -d library`.
