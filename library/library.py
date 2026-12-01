@@ -878,9 +878,12 @@ class Source:
         if self.cno_base and only_source in (None, "cno"):
             # no gate token means CNO answers 403 "Open this from the site"
             gate = ""
+            started = time.time()
             try:
                 gate = self.gate()
+                self.log(f"cno gate {time.time() - started:.2f}s")
             except PressError as exc:
+                self.log(f"cno gate failed after {time.time() - started:.2f}s: {exc}")
                 errors.append(f"cno: {exc}")
             if gate:
                 suffix = "?" + urlencode({"g": gate})
@@ -923,6 +926,16 @@ class Source:
 
     def _from_source(self, media_type, tmdb_id, season, episode, source) -> str:
         """One upstream's URL for a title, retrying only what can change."""
+        last: PressError | None = None
+        started = time.time()
+        try:
+            return self._source_url(media_type, tmdb_id, season, episode, source)
+        finally:
+            elapsed = time.time() - started
+            if elapsed > 0.8:
+                self.log(f"source {source} lookup {elapsed:.2f}s")
+
+    def _source_url(self, media_type, tmdb_id, season, episode, source) -> str:
         last: PressError | None = None
         for _attempt in (0, 1):
             url = self._api_url(media_type, tmdb_id, season, episode, source)
