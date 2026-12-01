@@ -32,7 +32,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8791
@@ -70,6 +70,10 @@ PROXY_TIMEOUT_SECS = 15
 # answered that list in 0.3 s and in 7.2 s on different calls; serve a recent
 # copy instead, and fall back to it when the refetch fails.
 STREAM_LIST_TTL = float(os.environ.get("PENGUPLAY_STREAM_TTL") or 120)
+# the gateway's variant list is a resolution pass behind a cache: short enough
+# that a new episode is picked up quickly, long enough to stay off the hot path
+VARIANT_TTL = float(os.environ.get("GATEWAY_VARIANT_TTL") or 300)
+VARIANT_TIMEOUT = float(os.environ.get("GATEWAY_VARIANT_TIMEOUT") or 20)
 STREAM_LIST_STALE_MAX = 900.0
 _STREAM_LISTS: dict[str, tuple[float, int, bytes]] = {}
 _STREAM_LISTS_LOCK = threading.Lock()
@@ -461,6 +465,13 @@ class Addon:
         self.penguplay_origin = penguplay_origin.rstrip("/")
         self.max_pages = int(os.environ.get("CATALOG_MAX_PAGES", DEFAULT_MAX_PAGES))
         self.subtitle_cache = Cache(1800)
+        # the gateway's per-quality list costs a resolution pass, and it is
+        # asked for inside PlaybackInfo: serve the last answer and refresh it
+        # behind the request rather than making the client wait
+        self.variant_cache = Cache(VARIANT_TTL)
+        self.variant_last = {}
+        self.variant_lock = threading.Lock()
+        self.variant_pending = set()
         self.snapshots = {
             kind: Snapshot(lambda kind=kind: self.load_catalog(kind))
             for kind in ("movie", "series")
@@ -625,19 +636,92 @@ class Addon:
             if season:
                 return {"streams": []}
             url = f"{self.play_base}/play/movie/{tmdb}"
+            variants = self.gateway_variants(("movie", tmdb, None, None))
         else:
             if not season or not episode:
                 return {"streams": []}
             url = f"{self.play_base}/play/tv/{tmdb}/{int(season)}/{int(episode)}"
-        return {
-            "streams": [
+            variants = self.gateway_variants(
+                ("tv", tmdb, int(season), int(episode))
+            )
+        def order(variant: dict) -> tuple:
+            # 1080p is the default the stack is tuned for, 4K stays offered but
+            # after it, and an unlabelled rendition is the last resort
+            height = variant.get("height") or 0
+            if not height:
+                return (2, 0)
+            return (1 if height > 1080 else 0, -height)
+
+        streams = []
+        for variant in sorted(variants, key=order):
+            height = variant.get("height") or 0
+            source = variant.get("label") or variant.get("source") or "Gateway"
+            quality = f"{height}p" if height else "Auto"
+            query = urlencode(
                 {
-                    "name": "Gateway",
+                    "source": variant.get("source") or "",
+                    "height": height,
+                }
+            )
+            streams.append(
+                {
+                    "name": f"{quality} • {source}",
+                    "title": f"{quality} • {source}\n{source} via the gateway",
+                    "url": f"{url}?{query}",
+                }
+            )
+        if not streams:
+            # nothing resolved yet (the first request only starts the lookup):
+            # the adaptive stream still plays, and the list fills in next call
+            streams.append(
+                {
+                    "name": "Auto • Gateway",
                     "title": "Adaptive HLS\nH.264 + AAC",
                     "url": url,
                 }
-            ]
-        }
+            )
+        return {"streams": streams}
+
+    def gateway_variants(self, key: tuple) -> list:
+        """The gateway's (source, quality) list, refreshed behind the request."""
+        if not self.play_base:
+            return []
+        fresh = self.variant_cache.get(key) is not None
+        with self.variant_lock:
+            pending = key in self.variant_pending
+            if not fresh and not pending:
+                self.variant_pending.add(key)
+        if not fresh and not pending:
+            threading.Thread(
+                target=self._refresh_variants, args=(key,), daemon=True
+            ).start()
+        return list(self.variant_last.get(key) or [])
+
+    def _refresh_variants(self, key: tuple) -> None:
+        kind, tmdb, season, episode = key
+        if kind == "movie":
+            path = f"/api/variants/movie/{tmdb}"
+        else:
+            path = f"/api/variants/tv/{tmdb}/{season}/{episode}"
+        try:
+            request = Request(
+                self.play_base + path,
+                headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+            )
+            with urlopen(request, timeout=VARIANT_TIMEOUT) as response:
+                payload = json.loads(response.read() or b"{}")
+            variants = payload.get("variants") or []
+        except (HTTPError, URLError, OSError, ValueError) as exc:
+            log(f"variant lookup failed for {key}: {type(exc).__name__}: {exc}")
+            variants = None
+        finally:
+            with self.variant_lock:
+                self.variant_pending.discard(key)
+        if not isinstance(variants, list) or not variants:
+            return
+        self.variant_last[key] = variants
+        self.variant_cache.set(key, True)
+        log(f"gateway variants for {key}: {len(variants)}")
 
     def subtitles(self, kind: str, raw_id: str) -> dict:
         match = IMDB_RE.match(raw_id)
