@@ -74,6 +74,15 @@ STREAM_LIST_TTL = float(os.environ.get("PENGUPLAY_STREAM_TTL") or 120)
 # that a new episode is picked up quickly, long enough to stay off the hot path
 VARIANT_TTL = float(os.environ.get("GATEWAY_VARIANT_TTL") or 300)
 VARIANT_TIMEOUT = float(os.environ.get("GATEWAY_VARIANT_TIMEOUT") or 20)
+# Remux asks for a title's stream list once per PlaybackInfo and keeps what it
+# gets, so answering the fallback while the first lookup runs means the client
+# never sees the variants at all. Wait for that lookup instead (a lookup costs
+# 0.2-0.5 s when a mirror answers, at most a few seconds when none does); the
+# wait stays under Remux's 30 s AddonFetchTimeoutSecs.
+VARIANT_WAIT = float(os.environ.get("GATEWAY_VARIANT_WAIT") or 20)
+# a title with no rendition at all is remembered briefly, so it does not pay the
+# wait on every request
+VARIANT_MISS_TTL = float(os.environ.get("GATEWAY_VARIANT_MISS_TTL") or 60)
 STREAM_LIST_STALE_MAX = 900.0
 _STREAM_LISTS: dict[str, tuple[float, int, bytes]] = {}
 _STREAM_LISTS_LOCK = threading.Lock()
@@ -499,9 +508,11 @@ class Addon:
         # asked for inside PlaybackInfo: serve the last answer and refresh it
         # behind the request rather than making the client wait
         self.variant_cache = Cache(VARIANT_TTL)
+        self.variant_miss = Cache(VARIANT_MISS_TTL)
         self.variant_last = {}
         self.variant_lock = threading.Lock()
-        self.variant_pending = set()
+        # key -> Event, set when that key's lookup has finished (either way)
+        self.variant_pending = {}
         self.snapshots = {
             kind: Snapshot(lambda kind=kind: self.load_catalog(kind))
             for kind in ("movie", "series")
@@ -706,8 +717,8 @@ class Addon:
                 }
             )
         if not streams:
-            # nothing resolved yet (the first request only starts the lookup):
-            # the adaptive stream still plays, and the list fills in next call
+            # the lookup waited and still found no rendition: the adaptive
+            # stream is the only thing left to offer
             streams.append(
                 {
                     "name": "Auto • Gateway",
@@ -718,26 +729,41 @@ class Addon:
         return {"streams": streams}
 
     def gateway_variants(self, key: tuple) -> list:
-        """The gateway's (source, quality) list, refreshed behind the request."""
+        """The gateway's (source, quality) list for a title.
+
+        A known list is returned at once and refreshed behind the request. A
+        title seen for the first time is worth waiting for: the fallback stream
+        is a single "Auto" entry, and Remux keeps the first answer it gets, so
+        answering early means the variants never reach the client.
+        """
         if not self.play_base:
             return []
-        fresh = self.variant_cache.get(key) is not None
+        known = self.variant_last.get(key)
+        if known and self.variant_cache.get(key) is not None:
+            return list(known)
+        if not known and self.variant_miss.get(key):
+            return []
         with self.variant_lock:
-            pending = key in self.variant_pending
-            if not fresh and not pending:
-                self.variant_pending.add(key)
-        if not fresh and not pending:
-            threading.Thread(
-                target=self._refresh_variants, args=(key,), daemon=True
-            ).start()
+            event = self.variant_pending.get(key)
+            if event is None:
+                event = threading.Event()
+                self.variant_pending[key] = event
+                threading.Thread(
+                    target=self._refresh_variants, args=(key, event), daemon=True
+                ).start()
+        if known:
+            # stale, but playable: hand it over and let the refresh finish late
+            return list(known)
+        event.wait(VARIANT_WAIT)
         return list(self.variant_last.get(key) or [])
 
-    def _refresh_variants(self, key: tuple) -> None:
+    def _refresh_variants(self, key: tuple, event: threading.Event) -> None:
         kind, tmdb, season, episode = key
         if kind == "movie":
             path = f"/api/variants/movie/{tmdb}"
         else:
             path = f"/api/variants/tv/{tmdb}/{season}/{episode}"
+        variants = None
         try:
             request = Request(
                 self.library_url + path,
@@ -746,17 +772,19 @@ class Addon:
             with urlopen(request, timeout=VARIANT_TIMEOUT) as response:
                 payload = json.loads(response.read() or b"{}")
             variants = payload.get("variants") or []
-        except (HTTPError, URLError, OSError, ValueError) as exc:
+        except (HTTPError, URLError, OSError, ValueError, AttributeError) as exc:
             log(f"variant lookup failed for {key}: {type(exc).__name__}: {exc}")
-            variants = None
-        finally:
-            with self.variant_lock:
-                self.variant_pending.discard(key)
-        if not isinstance(variants, list) or not variants:
-            return
-        self.variant_last[key] = variants
-        self.variant_cache.set(key, True)
-        log(f"gateway variants for {key}: {len(variants)}")
+        # store the answer before releasing the waiters, so a caller that wakes
+        # up sees the list rather than the fallback
+        if isinstance(variants, list) and variants:
+            self.variant_last[key] = variants
+            self.variant_cache.set(key, True)
+            log(f"gateway variants for {key}: {len(variants)}")
+        else:
+            self.variant_miss.set(key, True)
+        with self.variant_lock:
+            self.variant_pending.pop(key, None)
+        event.set()
 
     def subtitles(self, kind: str, raw_id: str) -> dict:
         match = IMDB_RE.match(raw_id)
