@@ -38,9 +38,13 @@ CATALOG_MANIFEST = (
 )
 CATALOG_MAX_MOVIES = int(os.environ.get("CATALOG_MAX_MOVIES") or 5000)
 CATALOG_MAX_SERIES = int(os.environ.get("CATALOG_MAX_SERIES") or 2000)
-# addons are tried in ascending priority, so PenguPlay is the source and the
-# gateway answers only when it has nothing
-PENGUPLAY_PRIORITY = int(os.environ.get("PENGUPLAY_PRIORITY") or 0)
+# Addons are tried in ascending priority, and the first source in the list is
+# the one PlaybackInfo probes. PenguPlay used to lead; its streams are now
+# pengu.uk `/play/<token>` relays that answer 428 without a referring page and
+# 429 when a probe asks for a playlist and its segments in a burst, so the
+# probe failed and the client hit its 10 s limit. The gateway answers first
+# and PenguPlay's sources stay in the list, after it, for a manual pick.
+PENGUPLAY_PRIORITY = int(os.environ.get("PENGUPLAY_PRIORITY") or 30)
 GATEWAY_PRIORITY = int(os.environ.get("REMUX_GATEWAY_PRIORITY") or 20)
 PENGUPLAY_URL = (os.environ.get("PENGUPLAY_URL") or "").strip()
 PENGUPLAY_NAME = os.environ.get("PENGUPLAY_NAME") or "PenguPlay"
