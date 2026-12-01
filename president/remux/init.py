@@ -58,6 +58,15 @@ SUBTITLE_LANGS = [
 # the default is 5s, which cuts our own metadata replies mid-body while the
 # catalogue imports and every meta request costs a Seerr round trip
 ADDON_TIMEOUT_SECS = int(os.environ.get("REMUX_ADDON_TIMEOUT_SECS") or 30)
+# 24/7 IPTV channels answer slowly before ffprobe can read stream info (the
+# provider takes ~8s to connect and the analysis another ~12s, typically
+# E-AC3 plus a private-data track). At the 20s default the first play after
+# idle dies with "stream probe failed - no usable streams"; 60s covers it
+PROBE_TIMEOUT_SECS = int(os.environ.get("REMUX_PROBE_TIMEOUT_SECS") or 60)
+# the addon orders its sources 1080p-first, and a play request probes whatever
+# comes first: "Best" ranked unprobed "Auto" sources ahead of everything else,
+# where one dead source cost the client's whole 10 s timeout
+SORT_MEDIA_SOURCES = os.environ.get("REMUX_SORT_MEDIA_SOURCES") or "Disabled"
 # the built-in TMDB addon ships fixed discover lists; a large max_items walks
 # the popularity pages instead of stopping at its 100-item default
 TMDB_CATALOG_ITEMS = {
@@ -370,14 +379,29 @@ def configure_server(token: str) -> None:
     if timeout < ADDON_TIMEOUT_SECS:
         config["AddonFetchTimeoutSecs"] = ADDON_TIMEOUT_SECS
         changed = True
+    probe_timeout = int(field(config, "probeTimeoutSecs", "ProbeTimeoutSecs") or 0)
+    if probe_timeout < PROBE_TIMEOUT_SECS:
+        config["ProbeTimeoutSecs"] = PROBE_TIMEOUT_SECS
+        changed = True
+    sort_mode = str(field(config, "sortMediaSources", "SortMediaSources") or "")
+    if sort_mode != SORT_MEDIA_SOURCES:
+        config["SortMediaSources"] = SORT_MEDIA_SOURCES
+        changed = True
     if not changed:
-        log(f"server settings already {SUBTITLE_LANGS}, {timeout}s addon timeout")
+        log(
+            f"server settings already {SUBTITLE_LANGS}, {timeout}s addon timeout, "
+            f"{probe_timeout}s probe timeout, {sort_mode} source order"
+        )
         return
     status, body = request("POST", "/system/configuration", config, token=token)
     if status not in (200, 204):
         log(f"could not update server settings: {status} {body}")
         return
-    log(f"server settings -> subtitles {SUBTITLE_LANGS}, addon timeout {ADDON_TIMEOUT_SECS}s")
+    log(
+        f"server settings -> subtitles {SUBTITLE_LANGS}, addon timeout "
+        f"{ADDON_TIMEOUT_SECS}s, probe timeout {PROBE_TIMEOUT_SECS}s, "
+        f"source order {SORT_MEDIA_SOURCES}"
+    )
 
 
 def load_catalogs(token: str, addon_id: str) -> list:

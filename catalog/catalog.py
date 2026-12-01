@@ -70,6 +70,13 @@ PENGUPLAY_DIRECT_RE = re.compile(
 # provider resource routes carry the real CDN URL and the headers it demands
 # inside the token: <origin>/hls/<provider>/resource/<token>/<name>
 PENGUPLAY_RESOURCE_RE = re.compile(r"^/hls/[^/]+/resource/([A-Za-z0-9_-]+)/")
+# The order a player tries sources in. Remux keeps this order when
+# SortMediaSources is Disabled, and a play request has to probe the first
+# entry before it can answer; "Best" put unprobed "Auto" sources first, and a
+# single dead one there used up the client's whole 10 s timeout. 1080p leads
+# because that is the default the stack is tuned for; 4K follows rather than
+# leading, since a 4K probe is the slowest one and most clients transcode it.
+STREAM_TIERS = (("1080p", 0), ("4k", 1), ("2160p", 1), ("720p", 2), ("480p", 3), ("360p", 4))
 
 
 def unwrap_penguplay_direct(url: str) -> str | None:
@@ -116,6 +123,15 @@ def decode_penguplay_token(token: str) -> dict | None:
 def encode_penguplay_token(url: str, headers: dict) -> str:
     payload = json.dumps({"url": url, "headers": headers}, separators=(",", ":"))
     return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def stream_rank(stream: dict) -> int:
+    """Where a source belongs in the order handed to Remux."""
+    name = (stream.get("name") or "").split("\n", 1)[0].lower()
+    for marker, rank in STREAM_TIERS:
+        if marker in name:
+            return rank
+    return len(STREAM_TIERS)
 
 
 def penguplay_resource(path: str) -> dict | None:
@@ -863,6 +879,8 @@ class Handler(BaseHTTPRequestHandler):
                 for stream in streams or []:
                     if stream.get("url"):
                         stream["url"] = self._rewrite_uri(stream["url"])
+                if streams:
+                    payload["streams"] = sorted(streams, key=stream_rank)
                 self._send_raw(
                     response.status,
                     "application/json",
