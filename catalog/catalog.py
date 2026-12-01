@@ -92,6 +92,26 @@ def _stream_list_get(key: str, max_age: float):
 
 
 EMPTY_STREAM_LISTS = (b'{"streams":[]}', b'{"streams": []}')
+# a master playlist is a list of rungs, not of segments: it does not go stale
+# the way a live media playlist does, and a probe and the player both fetch it
+_PLAYLISTS: dict[str, tuple[float, bytes]] = {}
+_PLAYLISTS_LOCK = threading.Lock()
+PLAYLIST_TTL = float(os.environ.get("PENGUPLAY_PLAYLIST_TTL") or 30)
+
+
+def _playlist_get(key: str):
+    with _PLAYLISTS_LOCK:
+        entry = _PLAYLISTS.get(key)
+    if not entry or time.time() - entry[0] > PLAYLIST_TTL:
+        return None
+    return entry[1]
+
+
+def _playlist_set(key: str, body: bytes) -> None:
+    with _PLAYLISTS_LOCK:
+        if len(_PLAYLISTS) > 256:
+            _PLAYLISTS.clear()
+        _PLAYLISTS[key] = (time.time(), body)
 
 
 def _stream_list_set(key: str, status: int, body: bytes) -> None:
@@ -984,6 +1004,18 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"penguplay proxy {path} -> {fresh[0]} cached")
                 self._send_raw(fresh[0], "application/json", fresh[1], head_only)
                 return
+        master_key = None
+        if not head_only and not wanted_range and (
+            path.endswith(".m3u8") or "/play/" in path
+        ):
+            master_key = url
+            cached_master = _playlist_get(url)
+            if cached_master:
+                log(f"penguplay proxy {path} -> cached master")
+                self._send_raw(
+                    200, "application/vnd.apple.mpegurl", cached_master, head_only
+                )
+                return
         try:
             response = urlopen(
                 Request(url, headers=headers, method="HEAD" if head_only else "GET"),
@@ -1021,6 +1053,13 @@ class Handler(BaseHTTPRequestHandler):
             if "mpegurl" in content_type or path.endswith(".m3u8"):
                 text = response.read().decode("utf-8", "replace")
                 body = self._rewrite_playlist(text, resource).encode("utf-8")
+                if (
+                    master_key
+                    and response.status == 200
+                    and "#EXT-X-STREAM-INF" in text
+                    and "#EXTINF" not in text
+                ):
+                    _playlist_set(master_key, body)
                 self._send_raw(
                     response.status, "application/vnd.apple.mpegurl", body, head_only
                 )
