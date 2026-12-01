@@ -97,7 +97,11 @@ UI is not the source of truth and nothing is clicked.
     no `./blueprints` mount, the init mounts its copy at `/blueprints-init` (anything under
     `/blueprints` is also applied by the discovery pass of every `ak` boot), and the init
     **reads the database first** and only applies when it differs — an unchanged stack writes
-    nothing, a change is retried until it lands. A half-applied file is easy to recognise: the
+    nothing, a change is retried until it lands. Those database checks say nothing about the
+    blueprint's content, so the hash of the applied files is kept in
+    `${APP_ROOT}/authentik/blueprint-state/applied` and compared too: an edit forces an apply
+    even on a host whose flows already read back right, which is what makes
+    `up -d authentik-init` the honest way to ship a blueprint change. A half-applied file is easy to recognise: the
     identification stage loses its second source and the portal then jumps straight into GitHub
     (authentik auto-redirects when a stage has exactly one source).
 -   The login card's heading is the **flow title**, so "Welcome to authentik!" is removed by
