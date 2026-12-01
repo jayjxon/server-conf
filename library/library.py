@@ -241,6 +241,10 @@ class Cache:
                     self._items.pop(stale, None)
 
 
+def log(message: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
+
+
 SOURCE_LABELS = {"cno": "CNO", "vidnest": "VidNest"}
 
 
@@ -881,9 +885,9 @@ class Source:
             started = time.time()
             try:
                 gate = self.gate()
-                self.log(f"cno gate {time.time() - started:.2f}s")
+                log(f"cno gate {time.time() - started:.2f}s")
             except PressError as exc:
-                self.log(f"cno gate failed after {time.time() - started:.2f}s: {exc}")
+                log(f"cno gate failed after {time.time() - started:.2f}s: {exc}")
                 errors.append(f"cno: {exc}")
             if gate:
                 suffix = "?" + urlencode({"g": gate})
@@ -933,7 +937,7 @@ class Source:
         finally:
             elapsed = time.time() - started
             if elapsed > 0.8:
-                self.log(f"source {source} lookup {elapsed:.2f}s")
+                log(f"source {source} lookup {elapsed:.2f}s")
 
     def _source_url(self, media_type, tmdb_id, season, episode, source) -> str:
         last: PressError | None = None
