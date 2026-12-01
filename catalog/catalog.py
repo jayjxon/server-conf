@@ -461,6 +461,9 @@ class Addon:
     ):
         self.seerr = seerr
         self.play_base = play_base.rstrip("/")
+        self.library_url = (
+            os.environ.get("LIBRARY_URL") or "http://library:8789"
+        ).rstrip("/")
         self.penguplay_base = penguplay_base.rstrip("/")
         self.penguplay_origin = penguplay_origin.rstrip("/")
         self.max_pages = int(os.environ.get("CATALOG_MAX_PAGES", DEFAULT_MAX_PAGES))
@@ -705,7 +708,7 @@ class Addon:
             path = f"/api/variants/tv/{tmdb}/{season}/{episode}"
         try:
             request = Request(
-                self.play_base + path,
+                self.library_url + path,
                 headers={"Accept": "application/json", "User-Agent": USER_AGENT},
             )
             with urlopen(request, timeout=VARIANT_TIMEOUT) as response:

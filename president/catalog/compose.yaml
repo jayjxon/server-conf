@@ -22,6 +22,9 @@ services:
             # the stable gateway route; a stream carries the unguessable segment
             # so a player can fetch manifests and segments without a session
             PLAY_BASE: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}
+            # the gateway's own API is not routed publicly; the addon asks the
+            # library directly, which also skips a TLS round trip
+            LIBRARY_URL: ${LIBRARY_URL:-http://library:8789}
             # remux drops anything outside its own allow-list as well; this is
             # what the addon offers directly to any other client
             SUBTITLE_LANGS: ${REMUX_SUBTITLE_LANGS:-en,es}
