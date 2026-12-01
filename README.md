@@ -362,14 +362,20 @@ Things to know:
 
 ### 7. Start the media stack
 
-**Read this first:** `media/traefik/compose.yaml` still starts both tailscale nodes with
-`--login-server https://headscale.${ROOT_DOMAINNAME}` and hello `HEADSCALE_INTERNAL_AUTHKEY` /
-`HEADSCALE_EXTERNAL_AUTHKEY`. The headscale service was removed from this repository, so the
-media ingress will not come up as-is. Pick one before starting:
+**Read this first:** both tailscale nodes in `media/traefik/compose.yaml` log into this
+repository's headscale (`--login-server https://connect.ROOT_DOMAINNAME`), so mint their keys
+before starting the stack — without them the ingress cannot join the tailnet. The `--tags` are
+required, not optional: the nodes advertise `tag:internal` / `tag:external`, and headscale
+refuses a tagged registration whose tag has no owner in `president/headscale/policy.hujson`.
 
--   drop `--login-server ...` from both `TS_EXTRA_ARGS` lines to use Tailscale's control plane
-    (get the auth keys from the Tailscale admin console instead), or
--   restore a control server and point the `--login-server` flag at it.
+```bash
+cd ../president
+docker compose exec headscale headscale preauthkeys create --user jayjxon --expiration 1h --tags tag:internal
+docker compose exec headscale headscale preauthkeys create --user jayjxon --expiration 1h --tags tag:external
+```
+
+Put the two keys in `media/.env` as `HEADSCALE_INTERNAL_AUTHKEY` and
+`HEADSCALE_EXTERNAL_AUTHKEY` before the step below.
 
 Then:
 
@@ -396,7 +402,7 @@ curl -sI https://watch.DOMAINNAME/admin | grep -i ^location # the same
 curl -s -o /dev/null -w '%{http_code}\n' https://open.DOMAINNAME/-/health/live/   # 204
 curl -sI https://pingvin.DOMAINNAME | head -1             # 302 to its own login, not the portal
 curl -sI https://dispatcharr.DOMAINNAME | grep -i ^location # the same as the others
-curl -sI https://connect.DOMAINNAME/-/health | head -1      # 200, no portal redirect
+curl -sI https://connect.DOMAINNAME/health | head -1        # 200, no portal redirect
 curl -s  https://open.DOMAINNAME/application/o/headscale/.well-known/openid-configuration | head -c 60; echo
 ```
 
@@ -428,8 +434,11 @@ docker compose exec headscale headscale preauthkeys create --user jayjxon --expi
 tailscale up --login-server https://connect.DOMAINNAME --authkey <key>
 ```
 
-Without `--authkey`, `tailscale up --login-server https://connect.DOMAINNAME` prints a URL that
-opens the OIDC login and needs a browser on that machine. The CLI talks over a unix socket in
+A node that advertises tags needs a key minted with those tags
+(`preauthkeys create --tags tag:internal`), because headscale only accepts a tag listed under
+`tagOwners` in `president/headscale/policy.hujson`. Without `--authkey`, `tailscale up
+--login-server https://connect.DOMAINNAME` prints a URL that opens the OIDC login and needs a
+browser on that machine. The CLI talks over a unix socket in
 the container, so `docker compose exec headscale headscale …` needs no API key and no port.
 
 MagicDNS names nodes as `<node>.ts.DOMAINNAME`. `server_url` is baked into every node's

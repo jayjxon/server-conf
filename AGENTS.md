@@ -198,6 +198,14 @@ UI is not the source of truth and nothing is clicked.
     needs no extra UDP port. That is the trade for not exposing 3478.
 -   MagicDNS uses `ts.DOMAINNAME`, deliberately not a parent of `connect.DOMAINNAME`, which
     headscale refuses; nodes resolve as `<node>.ts.DOMAINNAME`.
+-   `policy.hujson` is bind-mounted read-only next to the config. It exists for `tagOwners`: a
+    node that joins with `--advertise-tags` is refused (`requested tags [tag:internal] are
+    invalid or not permitted`) unless the tag has an owner, and the two media ingress nodes join
+    that way. The ACL in the file is the default, accept-all.
+-   The media ingress nodes (`media/traefik/compose.yaml`) log into
+    `https://connect.ROOT_DOMAINNAME` and advertise `tag:internal` / `tag:external`, so each
+    preauth key has to be minted with the matching `--tags`. Changing their `--login-server`
+    or `TS_AUTHKEY` needs `docker compose up -d --force-recreate internal-tailscale-node`.
 -   The CLI is `docker compose exec headscale headscale …` and talks over the unix socket in the
     data dir, so no API key and no port are involved.
 
@@ -278,7 +286,7 @@ reachable except through a router. Everything the internet can reach without a s
     (share registration and unauthenticated shares are both off in its config);
 -   `connect.DOMAINNAME` — headscale, no forward-auth middleware: the Tailscale protocol cannot
     complete a portal redirect, and nodes authenticate with OIDC through authentik instead;
-    `/-/health` and `/key` answer without a session, everything else needs a node key;
+    `/health` and `/key` answer without a session, everything else needs a node key;
 -   `dispatcharr.DOMAINNAME/proxy/vod/**`, the XC endpoints (`get|player_api|panel_api|xmltv.php`,
     `/live|movie|series|timeshift/`) and the VOD artwork proxies
     (`/api/vod/{movies,series,episodes}/<id>/image`, `/api/vod/vodlogos/<id>/cache`) — on a
@@ -707,7 +715,7 @@ no longer existed), while `config -q` and the recreate both look successful.
 docker compose ps --format '{{.Name}}|{{.Status}}'
 curl -sI https://<host> --resolve <host>:443:127.0.0.1    # no -k: a bad cert must fail
 curl -s -o /dev/null -w '%{http_code}\n' https://open.<domain>/-/health/live/   # 204
-curl -sI https://connect.<domain>/-/health                # 200 (headscale, not forward-auth)
+curl -sI https://connect.<domain>/health                  # 200 (headscale, not forward-auth)
 docker compose exec crowdsec cscli bouncers list
 docker compose logs --tail=50 <service>
 ```
