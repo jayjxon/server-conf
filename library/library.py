@@ -895,41 +895,58 @@ class Source:
                         f"/{int(season)}/{int(episode)}{suffix}",
                         "cno",
                     )
-        for source in sources:
-            if only_source and source != only_source:
-                continue
-            attempt = 0
-            while attempt < 2:
-                attempt += 1
-                url = self._api_url(media_type, tmdb_id, season, episode, source)
-                try:
-                    data = self._json(url)
-                except NoSource as exc:
-                    # the title is not there; asking again cannot change that
-                    errors.append(f"{source}: {exc}")
-                    break
-                except PressError as exc:
-                    errors.append(f"{source}: {exc}")
-                    if not exc.transient:
-                        break
-                    continue
-                if not isinstance(data, dict) or not data.get("result"):
-                    detail = data.get("message") if isinstance(data, dict) else ""
-                    errors.append(f"{source}: {detail or 'no result'}")
-                    continue
-                value = ""
-                for entry in data.get("sources") or []:
-                    if not isinstance(entry, dict):
+        wanted = [s for s in sources if not only_source or s == only_source]
+        if wanted:
+            # The mirrors answer the same question and each costs a round trip;
+            # asking them one after another made a title none of them carries
+            # take as long as the sum of their timeouts. Ask together and hand
+            # the answers back in preference order.
+            with ThreadPoolExecutor(max_workers=min(4, len(wanted))) as pool:
+                futures = [
+                    (
+                        source,
+                        pool.submit(
+                            self._from_source,
+                            media_type, tmdb_id, season, episode, source,
+                        ),
+                    )
+                    for source in wanted
+                ]
+                for source, future in futures:
+                    try:
+                        value = future.result()
+                    except (NoSource, PressError) as exc:
+                        errors.append(f"{source}: {exc}")
                         continue
-                    candidate = str(entry.get("url") or "").strip()
-                    if candidate.startswith("https://"):
-                        value = candidate
-                        break
-                if not value:
-                    errors.append(f"{source}: no usable URL")
-                    continue
-                yield value, source
+                    yield value, source
         self._last_errors = errors
+
+    def _from_source(self, media_type, tmdb_id, season, episode, source) -> str:
+        """One upstream's URL for a title, retrying only what can change."""
+        last: PressError | None = None
+        for _attempt in (0, 1):
+            url = self._api_url(media_type, tmdb_id, season, episode, source)
+            try:
+                data = self._json(url)
+            except NoSource:
+                # the title is not there; asking again cannot change that
+                raise
+            except PressError as exc:
+                last = exc
+                if not exc.transient:
+                    raise
+                continue
+            if not isinstance(data, dict) or not data.get("result"):
+                detail = data.get("message") if isinstance(data, dict) else ""
+                raise NoSource(detail or "no result")
+            for entry in data.get("sources") or []:
+                if not isinstance(entry, dict):
+                    continue
+                candidate = str(entry.get("url") or "").strip()
+                if candidate.startswith("https://"):
+                    return candidate
+            raise NoSource("no usable URL")
+        raise last or NoSource("no result")
 
     def choose_stream(self, media_type: str, tmdb_id: int, season=None, episode=None,
                       only_source=None, probe_height=None) -> str:
