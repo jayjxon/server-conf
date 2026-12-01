@@ -364,9 +364,10 @@ Things to know:
 
 **Read this first:** both tailscale nodes in `media/traefik/compose.yaml` log into this
 repository's headscale (`--login-server https://connect.ROOT_DOMAINNAME`), so mint their keys
-before starting the stack — without them the ingress cannot join the tailnet. The `--tags` are
-required, not optional: the nodes advertise `tag:internal` / `tag:external`, and headscale
-refuses a tagged registration whose tag has no owner in `president/headscale/policy.hujson`.
+before starting the stack — without them the ingress cannot join the tailnet. The tag rides on
+the **key**, not on the node: headscale 0.28+ rejects any preauth-key registration that also
+passes `--advertise-tags` (`requested tags … are invalid or not permitted`), and a tagged key
+whose tag has no owner in `president/headscale/policy.hujson` is refused the same way.
 
 ```bash
 cd ../president
@@ -434,9 +435,9 @@ docker compose exec headscale headscale preauthkeys create --user jayjxon --expi
 tailscale up --login-server https://connect.DOMAINNAME --authkey <key>
 ```
 
-A node that advertises tags needs a key minted with those tags
-(`preauthkeys create --tags tag:internal`), because headscale only accepts a tag listed under
-`tagOwners` in `president/headscale/policy.hujson`. Without `--authkey`, `tailscale up
+A tagged node gets its tag from the key (`preauthkeys create --tags tag:internal`) and must
+**not** also pass `--advertise-tags`: headscale 0.28+ refuses that combination outright, and the
+tag itself needs an owner under `tagOwners` in `president/headscale/policy.hujson`. Without `--authkey`, `tailscale up
 --login-server https://connect.DOMAINNAME` prints a URL that opens the OIDC login and needs a
 browser on that machine. The CLI talks over a unix socket in
 the container, so `docker compose exec headscale headscale …` needs no API key and no port.
