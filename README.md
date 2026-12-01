@@ -376,7 +376,10 @@ docker compose exec headscale headscale preauthkeys create --user jayjxon --expi
 ```
 
 Put the two keys in `media/.env` as `HEADSCALE_INTERNAL_AUTHKEY` and
-`HEADSCALE_EXTERNAL_AUTHKEY` before the step below.
+`HEADSCALE_EXTERNAL_AUTHKEY` before the step below. If the media host has joined a different
+control server before, delete `${APP_ROOT}/tailscale-internal/state` and
+`${APP_ROOT}/tailscale-external/state` on it first: `TS_AUTH_ONCE=true` will not re-authenticate
+a node whose stored state names another login server.
 
 Then:
 
