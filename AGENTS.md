@@ -712,14 +712,27 @@ The instance has a global IPv6 address and serves the stack over it; traefik nee
 
 ## Exit node
 
-The exit node runs with `network_mode: host` and `TS_USERSPACE=false`: userspace networking
-cannot forward packets, so it cannot act as an exit node. It needs `NET_ADMIN`, `NET_RAW`,
-`/dev/net/tun` and the host's `/lib/modules` (tailscaled creates its own iptables chains for
-forwarding, and without the modules it logs `modprobe: can't change directory` and every
-packet is dropped), plus a Tailscale auth key. Advertising is not enough — the machine has to
-be approved in the tailnet, and the exit-node route enabled, before clients can select it.
-Until the machine is approved the container exits and restarts in a loop; that is the image's
-auth flow, not a crash.
+The exit node (`president/exit-node`, hostname `outside`) is a node of **this** headscale, not
+of Tailscale's cloud: `TS_EXTRA_ARGS` carries `--advertise-exit-node --login-server
+https://connect.DOMAINNAME` and the key is a headscale preauth key minted with `--tags
+tag:exit`. It used to log into `controlplane.tailscale.com`; a node's stored state names one
+login server and is never re-authenticated against another, so switching either way means
+clearing `${APP_ROOT}/tailscale/data` (and removing the stale machine in whichever control
+plane is left behind).
+
+Approval of the advertised `0.0.0.0/0` + `::/0` comes from `autoApprovers.exitNode: [tag:exit]`
+in `policy.hujson`, so it survives a re-registration; a hand-run `headscale nodes
+approve-routes -i <id> -r 0.0.0.0/0` would not. Verify with `headscale nodes list` (tags
+`tag:exit`) and `headscale nodes list-routes` (both families approved). Headscale then offers
+the node to every client in the tailnet; the file's legacy `acls` accept-all covers
+`autogroup:internet`, so no extra grant is needed to *use* it — if that ever stops working, an
+`autogroup:internet` entry in the policy's `grants` is the switch.
+
+It runs with `network_mode: host` and `TS_USERSPACE=false`: userspace networking cannot forward
+packets, so it cannot act as an exit node. It needs `NET_ADMIN`, `NET_RAW`, `/dev/net/tun` and
+the host's `/lib/modules` (tailscaled creates its own iptables chains for forwarding, and
+without the modules it logs `modprobe: can't change directory` and every packet is dropped).
+Clients select it with `tailscale set --exit-node=outside`.
 
 Forwarding is a host sysctl, not a container setting: `/proc/sys` is read-only inside the
 container, and the node shares the host's netns, so `net.ipv4.ip_forward` and

@@ -1,6 +1,8 @@
 services:
-    # advertises this host as a regular tailscale exit node, using tailscale's
-    # own control plane (no headscale, no --login-server)
+    # advertises this host as the tailnet's exit node. it is a normal node of this
+    # repository's headscale (president/headscale) like the media ingress nodes, so its key
+    # is a headscale preauth key. policy.hujson auto-approves the exit route for tag:exit,
+    # which spares the manual `headscale nodes approve-routes` a re-registration would undo.
     tailscale-exit-node:
         image: tailscale/tailscale:stable
         container_name: tailscale-exit-node
@@ -26,10 +28,13 @@ services:
             - NET_RAW
 
         environment:
-            # auth key from the tailscale admin console, Settings -> Keys.
-            # without it the node starts but stays unauthenticated.
-            TS_AUTHKEY: ${TAILSCALE_EXIT_NODE_AUTHKEY:-}
-            TS_EXTRA_ARGS: --advertise-exit-node
+            # a headscale preauth key carrying tag:exit, minted inside the headscale container:
+            #   docker compose exec headscale headscale preauthkeys create \
+            #       --user jayjxon --expiration 1h --tags tag:exit
+            # the tag rides on the key and NOT on the node: headscale 0.28+ refuses a
+            # preauth-key registration that also sends --advertise-tags.
+            TS_AUTHKEY: ${HEADSCALE_EXIT_NODE_AUTHKEY:-}
+            TS_EXTRA_ARGS: --advertise-exit-node --login-server https://connect.${DOMAINNAME}
             TS_HOSTNAME: outside
             TS_STATE_DIR: /var/lib/tailscale
             TS_USERSPACE: false

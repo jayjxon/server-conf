@@ -504,25 +504,52 @@ Two rules keep it that way when adding services:
 
 ## Exit node
 
-`president/exit-node/` advertises the VPS as a regular Tailscale exit node, on Tailscale's own
-control plane. It is included by `president/compose.yaml`, so it starts with the rest of the
-stack; it only does something useful once it has a key:
+`president/exit-node/` advertises the VPS as the tailnet's exit node. It is a normal node of
+this stack's headscale (`--login-server https://connect.DOMAINNAME`), not of Tailscale's cloud,
+so every machine joined to `connect.DOMAINNAME` can route its traffic through it. It is
+included by `president/compose.yaml`, so it starts with the rest of the stack; it only does
+something useful once it has a key:
 
-1.  create an auth key in the Tailscale admin console (`Settings` → `Keys`) and put it in
-    `president/.env` as `TAILSCALE_EXIT_NODE_AUTHKEY`;
+1.  mint a preauth key that carries `tag:exit`:
+
+    ```bash
+    docker compose exec headscale headscale preauthkeys create \
+        --user jayjxon --expiration 1h --tags tag:exit
+    ```
+
+    and put it in `president/.env` as `HEADSCALE_EXIT_NODE_AUTHKEY`;
 2.  `docker compose up -d tailscale-exit-node`;
-3.  approve it as an exit node: `Machines` → `outside` → `Edit route settings` → *Use as exit
-    node*.
+3.  check it registered and the route was approved:
+
+    ```bash
+    docker compose exec headscale headscale nodes list               # outside, tags tag:exit
+    docker compose exec headscale headscale nodes list-routes        # 0.0.0.0/0 and ::/0 approved
+    ```
+
+`tag:exit` is owned by the same user as `tag:internal`/`tag:external` in
+`president/headscale/policy.hujson`, whose `autoApprovers.exitNode` approves the advertised
+`0.0.0.0/0` and `::/0` routes on join. Without it the routes stay unapproved and clients never
+see the node — approve them by hand with
+`headscale nodes approve-routes -i <node id> -r 0.0.0.0/0` (either family is enough; the other
+follows). Unlike a tag, that manual approval is lost when the node re-registers.
 
 Clients then use `tailscale set --exit-node=outside` (add `--exit-node-allow-lan-access` if
-they should still reach their LAN).
+they should still reach their LAN) and `tailscale exit-node list` to see it. On iOS/Android it
+appears in the app's exit-node picker; headscale >= 0.29.4 is needed for the Apple apps to
+list exit nodes at all, and this stack pins 0.29.8.
+
+A node that was previously registered with Tailscale's cloud keeps that registration in
+`${APP_ROOT}/tailscale/data` and will not re-authenticate against a different login server:
+delete that directory (`docker compose stop tailscale-exit-node`, `rm -rf`, `up -d`) and remove
+the stale `outside` machine from the Tailscale admin console.
 
 The container runs with `TS_USERSPACE=false` and `network_mode: host`: userspace networking
 cannot forward packets, so it cannot serve as an exit node, and host networking keeps the tun
 device and forwarding rules where the traffic leaves the machine. On Oracle Cloud, if clients
 get no connectivity through the node, check that the host forwards (`net.ipv4.ip_forward=1`)
 and that the VCN security list allows the outbound traffic — inbound 80/443 has nothing to do
-with it.
+with it. Headscale serves no embedded DERP, so client-to-node traffic uses Tailscale's public
+DERP map when a direct path fails.
 
 ## Not deployed
 
