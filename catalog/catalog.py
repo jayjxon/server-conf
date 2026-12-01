@@ -79,6 +79,11 @@ VARIANT_WAIT = float(os.environ.get("GATEWAY_VARIANT_WAIT") or 20)
 # a title with no rendition at all is remembered briefly, so it does not pay the
 # wait on every request
 VARIANT_MISS_TTL = float(os.environ.get("GATEWAY_VARIANT_MISS_TTL") or 60)
+# A lookup that *answered* "nothing" is a different case: the gateway has no
+# rendition for that coordinate, so its /play 404s too and offering a stream
+# only makes Remux spend its probe on a dead source. Nothing in the upstream
+# changes inside a quarter of an hour, so remember it that long.
+VARIANT_EMPTY_TTL = float(os.environ.get("GATEWAY_VARIANT_EMPTY_TTL") or 900)
 STREAM_LIST_STALE_MAX = 900.0
 _STREAM_LISTS: dict[str, tuple[float, int, bytes]] = {}
 _STREAM_LISTS_LOCK = threading.Lock()
@@ -291,6 +296,7 @@ class Addon:
         # behind the request rather than making the client wait
         self.variant_cache = Cache(VARIANT_TTL)
         self.variant_miss = Cache(VARIANT_MISS_TTL)
+        self.variant_empty = Cache(VARIANT_EMPTY_TTL)
         self.variant_last = {}
         self.variant_lock = threading.Lock()
         # key -> Event, set when that key's lookup has finished (either way)
@@ -327,15 +333,14 @@ class Addon:
         if kind == "movie":
             if season:
                 return {"streams": []}
+            key = ("movie", tmdb, None, None)
             url = f"{self.play_base}/play/movie/{tmdb}"
-            variants = self.gateway_variants(("movie", tmdb, None, None))
         else:
             if not season or not episode:
                 return {"streams": []}
+            key = ("tv", tmdb, int(season), int(episode))
             url = f"{self.play_base}/play/tv/{tmdb}/{int(season)}/{int(episode)}"
-            variants = self.gateway_variants(
-                ("tv", tmdb, int(season), int(episode))
-            )
+        variants = self.gateway_variants(key)
         def order(variant: dict) -> tuple:
             # 1080p is the default the stack is tuned for, 4K stays offered but
             # after it, and an unlabelled rendition is the last resort
@@ -367,9 +372,13 @@ class Addon:
                     },
                 }
             )
-        if not streams:
-            # the lookup waited and still found no rendition: the adaptive
-            # stream is the only thing left to offer
+        if not streams and not self.variant_empty.get(key):
+            # The lookup failed to answer at all (a timeout, a restart), so the
+            # adaptive entry is still a guess worth making. When it *did* answer
+            # "nothing" the gateway has no rendition for this coordinate and
+            # /play 404s for it too, which is not worth offering: Remux probes
+            # the first stream and spent 25-30 s on that dead URL before it
+            # fell through to the next addon (Chainsaw Man, 2026-12-01).
             streams.append(
                 {
                     "name": "Auto • Gateway",
@@ -385,13 +394,19 @@ class Addon:
         A known list is returned at once and refreshed behind the request. A
         title seen for the first time is worth waiting for: the fallback stream
         is a single "Auto" entry, and Remux keeps the first answer it gets, so
-        answering early means the variants never reach the client.
+        answering early means the variants never reach the client. A title the
+        gateway has already answered for and cannot serve returns no list at
+        all, since there is nothing to wait for.
         """
         if not self.play_base:
             return []
         known = self.variant_last.get(key)
         if known and self.variant_cache.get(key) is not None:
             return list(known)
+        # answered, and the answer was "nothing": waiting for the same walk
+        # again only spends the play request's time
+        if self.variant_empty.get(key):
+            return []
         if not known and self.variant_miss.get(key):
             return []
         with self.variant_lock:
@@ -415,6 +430,7 @@ class Addon:
         else:
             path = f"/api/variants/tv/{tmdb}/{season}/{episode}"
         variants = None
+        answered = False
         try:
             request = Request(
                 self.library_url + path,
@@ -422,15 +438,23 @@ class Addon:
             )
             with urlopen(request, timeout=VARIANT_TIMEOUT) as response:
                 payload = json.loads(response.read() or b"{}")
-            variants = payload.get("variants") or []
+            found = payload.get("variants") or []
+            if isinstance(found, list):
+                variants = found
+                answered = True
         except (HTTPError, URLError, OSError, ValueError, AttributeError) as exc:
             log(f"variant lookup failed for {key}: {type(exc).__name__}: {exc}")
         # store the answer before releasing the waiters, so a caller that wakes
         # up sees the list rather than the fallback
-        if isinstance(variants, list) and variants:
+        if variants:
             self.variant_last[key] = variants
             self.variant_cache.set(key, True)
             log(f"gateway variants for {key}: {len(variants)}")
+        elif answered:
+            # the library resolved the title and found no HLS rendition, which
+            # its /play answers 404 for as well: stop offering the gateway there
+            self.variant_empty.set(key, True)
+            log(f"gateway has no rendition for {key}")
         else:
             self.variant_miss.set(key, True)
         with self.variant_lock:
