@@ -361,13 +361,15 @@ def configure_tmdb(token: str) -> bool:
 
 
 def configure_server(token: str) -> None:
-    """Set the two server settings this stack needs.
+    """Set the server settings this stack needs.
 
     `subtitle_languages` is an allow-list: a track whose language is not in it
     is dropped, from every addon, before the client sees it. The dashboard
     writes the same field. `addon_fetch_timeout_secs` defaults to 5 s, which is
     short enough that our own metadata replies were truncated mid-body during
-    an import; 30 s covers a Seerr round trip per item.
+    an import; 30 s covers a metadata addon round trip per item.
+    `resolve_streams_on_item_detail` makes a single item's detail response carry
+    the resolved sources even when the client does not ask for `MediaSources`.
     """
     status, config = request("GET", "/system/configuration", token=token)
     if status != 200 or not isinstance(config, dict):
@@ -393,10 +395,17 @@ def configure_server(token: str) -> None:
     if sort_mode != SORT_MEDIA_SOURCES:
         config["SortMediaSources"] = SORT_MEDIA_SOURCES
         changed = True
+    eager_sources = bool(
+        field(config, "resolveStreamsOnItemDetail", "ResolveStreamsOnItemDetail")
+    )
+    if not eager_sources:
+        config["ResolveStreamsOnItemDetail"] = True
+        changed = True
     if not changed:
         log(
             f"server settings already {SUBTITLE_LANGS}, {timeout}s addon timeout, "
-            f"{probe_timeout}s probe timeout, {sort_mode} source order"
+            f"{probe_timeout}s probe timeout, {sort_mode} source order, "
+            "eager item sources"
         )
         return
     status, body = request("POST", "/system/configuration", config, token=token)
@@ -406,7 +415,7 @@ def configure_server(token: str) -> None:
     log(
         f"server settings -> subtitles {SUBTITLE_LANGS}, addon timeout "
         f"{ADDON_TIMEOUT_SECS}s, probe timeout {PROBE_TIMEOUT_SECS}s, "
-        f"source order {SORT_MEDIA_SOURCES}"
+        f"source order {SORT_MEDIA_SOURCES}, eager item sources"
     )
 
 
