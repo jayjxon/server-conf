@@ -32,7 +32,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8791
@@ -60,9 +60,16 @@ PENGUPLAY_MEDIA_BASE = (
     or PENGUPLAY_PROXY_BASE.replace("/penguplay", "/penguplay-media")
 ).rstrip("/")
 PENGUPLAY_PLAYLIST_URI_RE = re.compile(r'URI="([^"]+)"')
+# jellyfin-ffmpeg refuses an HLS segment whose URL extension is not on this
+# list (upstream names real fMP4 segments .jpg/.png), so rewritten segments
+# keep an allowed name
+SEGMENT_EXTENSIONS = {"mp4", "m4s", "m4v", "m4a", "ts", "aac", "mp3", "vtt", "webvtt"}
 PENGUPLAY_DIRECT_RE = re.compile(
     r"^https?://pengu\.uk/direct/external/resource/([A-Za-z0-9_\-=]+)"
 )
+# provider resource routes carry the real CDN URL and the headers it demands
+# inside the token: <origin>/hls/<provider>/resource/<token>/<name>
+PENGUPLAY_RESOURCE_RE = re.compile(r"^/hls/[^/]+/resource/([A-Za-z0-9_-]+)/")
 
 
 def unwrap_penguplay_direct(url: str) -> str | None:
@@ -84,6 +91,42 @@ def unwrap_penguplay_direct(url: str) -> str | None:
     if isinstance(inner, str) and inner.startswith(("http://", "https://")):
         return inner
     return None
+
+
+def decode_penguplay_token(token: str) -> dict | None:
+    """Decode a penguplay token into the CDN URL and headers it asks for."""
+    token += "=" * (-len(token) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(token))
+    except (ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    url = payload.get("url")
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return None
+    headers = {
+        name: value
+        for name, value in (payload.get("headers") or {}).items()
+        if isinstance(value, str)
+    }
+    return {"url": url, "headers": headers}
+
+
+def encode_penguplay_token(url: str, headers: dict) -> str:
+    payload = json.dumps({"url": url, "headers": headers}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def penguplay_resource(path: str) -> dict | None:
+    """The CDN target a provider resource URL stands for, if it is one.
+
+    pengu.uk's own relay of these answers 404 for every segment -- and can
+    spend 45 s doing it -- while the CDN named in the token serves the same
+    bytes in milliseconds once the Referer/Origin it names are sent.
+    """
+    match = PENGUPLAY_RESOURCE_RE.match(path)
+    return decode_penguplay_token(match.group(1)) if match else None
 
 # Only these languages are offered at all. Three-letter codes are what the
 # provider returns (eng/spa), while the setting is written in the two-letter
@@ -639,30 +682,44 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     @staticmethod
-    def _rewrite_uri(uri: str) -> str:
-        """Point a playlist URI at the proxy, or straight at the CDN."""
-        if not uri.startswith(("http://", "https://")):
-            return uri
-        parts = urlsplit(uri)
-        if parts.netloc != "pengu.uk":
-            return uri
-        inner = unwrap_penguplay_direct(uri)
-        if inner:
-            return inner
-        return f"{PENGUPLAY_MEDIA_BASE}/{uri[len('https://pengu.uk/'):]}"
+    def _direct_uri(url: str, headers: dict) -> str:
+        """A capability URL that makes this proxy fetch the CDN directly."""
+        token = encode_penguplay_token(url, headers)
+        name = urlsplit(url).path.rsplit("/", 1)[-1] or "segment"
+        stem, _, extension = name.rpartition(".")
+        if not stem or extension.lower() not in SEGMENT_EXTENSIONS:
+            name = f"{stem or name}.mp4"
+        return f"{PENGUPLAY_MEDIA_BASE}/hls/direct/resource/{token}/{name}"
 
-    def _rewrite_playlist(self, text: str) -> str:
+    def _rewrite_uri(self, uri: str, base: dict | None = None) -> str:
+        """Point a playlist URI at the proxy, or straight at the CDN."""
+        if uri.startswith(("http://", "https://")):
+            parts = urlsplit(uri)
+            if parts.netloc != "pengu.uk":
+                return uri
+            inner = unwrap_penguplay_direct(uri)
+            if inner:
+                return inner
+            return f"{PENGUPLAY_MEDIA_BASE}/{uri[len('https://pengu.uk/'):]}"
+        if base:
+            # a relative URI inside a provider playlist resolves against the
+            # CDN address in the token, not against this proxy's own path
+            resolved = urljoin(base["url"], uri)
+            return self._direct_uri(resolved, base.get("headers") or {})
+        return uri
+
+    def _rewrite_playlist(self, text: str, base: dict | None = None) -> str:
         lines = []
         for line in text.splitlines():
             if line.startswith("#"):
                 lines.append(
                     PENGUPLAY_PLAYLIST_URI_RE.sub(
-                        lambda match: f'URI="{self._rewrite_uri(match.group(1))}"',
+                        lambda match: f'URI="{self._rewrite_uri(match.group(1), base)}"',
                         line,
                     )
                 )
             elif line.strip():
-                lines.append(self._rewrite_uri(line.strip()))
+                lines.append(self._rewrite_uri(line.strip(), base))
             else:
                 lines.append(line)
         return "\n".join(lines) + "\n"
@@ -673,6 +730,12 @@ class Handler(BaseHTTPRequestHandler):
         The 4K sources are tens of gigabytes, so this has to stream and keep
         Range/Content-Range intact for seeking and for ffprobe.
         """
+        # A relayed body can end short: the provider stalls, or the player goes
+        # away mid-download. The connection must never be reused after one, or
+        # the bytes still owed are read as the head of the next response -- that
+        # is how a dead 4K stream surfaced as truncated JSON on unrelated addon
+        # requests to this same host:port.
+        self.close_connection = True
         self.connection.settimeout(300)
         self.send_response(response.status)
         for name in (
@@ -687,22 +750,41 @@ class Handler(BaseHTTPRequestHandler):
             if value:
                 self.send_header(name, value)
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Connection", "close")
         chunked = response.headers.get("Content-Length") is None and not head_only
         if chunked:
             self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         if head_only:
             return
+        remaining = None
+        declared = response.headers.get("Content-Length")
+        if declared and declared.isdigit():
+            remaining = int(declared)
         while True:
-            chunk = response.read(65536)
+            try:
+                chunk = response.read(65536)
+            except (TimeoutError, OSError) as exc:
+                log(f"relay read failed for {self.path}: {type(exc).__name__}")
+                return
             if not chunk:
                 break
-            if chunked:
-                self.wfile.write(b"%x\r\n" % len(chunk))
-                self.wfile.write(chunk)
-                self.wfile.write(b"\r\n")
-            else:
-                self.wfile.write(chunk)
+            if remaining is not None:
+                remaining -= len(chunk)
+            try:
+                if chunked:
+                    self.wfile.write(b"%x\r\n" % len(chunk))
+                    self.wfile.write(chunk)
+                    self.wfile.write(b"\r\n")
+                else:
+                    self.wfile.write(chunk)
+            except OSError:
+                return
+        if remaining:
+            # Short of the promised length: close rather than let the client
+            # wait forever for bytes that will never come.
+            log(f"relay ended {remaining} bytes short for {self.path}")
+            return
         if chunked:
             self.wfile.write(b"0\r\n\r\n")
 
@@ -723,7 +805,17 @@ class Handler(BaseHTTPRequestHandler):
         if raw_query:
             url += "?" + raw_query
         headers = {"User-Agent": PROXY_UA, "Accept": "*/*"}
+        resource = penguplay_resource(path) if media else None
+        if resource:
+            # the token's target *is* the playlist or segment; the trailing
+            # name is only what pengu.uk calls it
+            url = resource["url"]
+            headers.update(resource["headers"])
         wanted_range = self.headers.get("Range")
+        if wanted_range and path.endswith(".m3u8"):
+            # a playlist has to be read whole to be rewritten, and ffmpeg asks
+            # for a byte range even when it wants all of it
+            wanted_range = None
         if wanted_range:
             headers["Range"] = wanted_range
         try:
@@ -732,6 +824,7 @@ class Handler(BaseHTTPRequestHandler):
                 timeout=60,
             )
         except HTTPError as exc:
+            log(f"penguplay proxy {path} -> {exc.code}")
             self._send_raw(
                 exc.code,
                 exc.headers.get_content_type() if exc.headers else "application/json",
@@ -751,14 +844,23 @@ class Handler(BaseHTTPRequestHandler):
             )
             if "mpegurl" in content_type or path.endswith(".m3u8"):
                 text = response.read().decode("utf-8", "replace")
-                body = self._rewrite_playlist(text).encode("utf-8")
+                body = self._rewrite_playlist(text, resource).encode("utf-8")
                 self._send_raw(
                     response.status, "application/vnd.apple.mpegurl", body, head_only
                 )
                 return
-            if "json" in content_type and "/stream/" in path:
-                payload = json.loads(response.read() or b"{}")
-                for stream in payload.get("streams") or []:
+            if "json" in content_type:
+                # Buffered, so a body the provider cut short is a 502 here
+                # instead of a 200 carrying half a document.
+                raw = response.read()
+                try:
+                    payload = json.loads(raw or b"{}")
+                except ValueError:
+                    log(f"penguplay proxy truncated json for {path}")
+                    self._send(502, {"error": "penguplay truncated json"}, head_only)
+                    return
+                streams = payload.get("streams") if isinstance(payload, dict) else None
+                for stream in streams or []:
                     if stream.get("url"):
                         stream["url"] = self._rewrite_uri(stream["url"])
                 self._send_raw(

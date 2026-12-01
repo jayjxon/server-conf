@@ -439,6 +439,17 @@ places.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
         URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
         the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
+    -   Provider **resource** URLs (`/hls/<provider>/resource/<token>/…`) put the CDN address
+        and the `Referer`/`Origin` it demands inside the token too, and pengu.uk's own relay of
+        them answers **404** for every segment — sometimes after 45 s. The proxy therefore
+        decodes the token and fetches the CDN itself with those headers, and rewrites a
+        playlist's relative URIs to `/hls/direct/resource/<token>/<name>` under
+        `PENGUPLAY_MEDIA_BASE`. Those names are forced to an extension jellyfin-ffmpeg allows
+        (`mp4`): the provider labels real fMP4 `.jpg`/`.png`, and ffmpeg refuses an HLS segment
+        URL whose extension is not on its list (`not in allowed_segment_extensions`). Before
+        this, Silo S01E08's Cinejoy source 404'd after ~6 s, Remux kept probing, the Roku
+        client's 10 s `playbackinfo` timeout fired (traefik logged `499 … 9993ms`) and
+        JellyRock showed an error; the same source now probes in ~1 s.
     -   `httpRedirectStream` stays **off**. Remux relays the bytes itself (`serve_stream`)
         rather than redirecting: the playlist-proxy URL (`/penguplay/*`, the manifest side) is
         still a container name, and a redirect to it is unresolvable for any client. Verified: 16 sources for Fury, `playbackinfo` and
