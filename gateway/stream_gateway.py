@@ -31,7 +31,10 @@ from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8790
 USER_AGENT = "gateway/1.0"
-MEDIA_PATH_RE = re.compile(r"^/play/(?:movie/\d+|tv/\d+/\d+/\d+)/?$")
+# an item, plus the optional /<source>/<height> that pins one rendition
+MEDIA_PATH_RE = re.compile(
+    r"^/play/(?:movie/\d+|tv/\d+/\d+/\d+)(?:/[A-Za-z0-9_-]+/\d+)?/?$"
+)
 SOURCES = (
     (
         "library",
