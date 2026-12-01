@@ -497,6 +497,21 @@ Gotchas worth remembering before editing any of it:
 -   `AddonFetchTimeoutSecs` defaults to **5 s**. During an import every metadata request costs
     a Seerr round trip, and Remux cut our replies off mid-body (`premature end of input` at
     column 5927). `remux-init` raises it to 30 s.
+-   `PlaybackInfo` probes **only the first ranked source** (`probe_candidates` in
+    `services/stream_service.rs`); every other candidate is answered from its cached probe or
+    the release filename. `ProbeTimeoutSecs` applies to that one probe and
+    `MaxProbeFallbackStreams` retries follow it, so a stalled first source can hold the
+    response for a minute — past the 10 s a client waits. The ranking key
+    (`device_profile.rs`) puts the probe-cache hit above resolution and transcode cost, so
+    whatever was probed last tends to stay first. `SortMediaSources: Disabled` skips ranking
+    entirely and keeps the addon's order (`idx` from the stream list), which is what makes the
+    addon's 1080p-first ordering actually decide the default. The proxy gives up on an
+    upstream after `PROXY_TIMEOUT_SECS` (15 s) so a dead provider falls through to the next.
+-   The "title" / "title (2)" pair in a client's version picker is Remux's `stub_sources()`,
+    not two real sources: whenever a response has no loaded stream rows it fabricates exactly
+    those two. The real list (22 rows for an episode, all `Protocol: file`) comes from a
+    request that carries `Fields=MediaSources`, e.g. `/Items/<id>?Fields=MediaSources` or
+    `/Users/<id>/Items/<id>`.
 -   A probed addon source still shows **no subtitle tracks** in `PlaybackInfo` even though
     remote search returns them and the allow-list is applied. Subtitles are fetched per probe
     candidate inside `StreamService`, so this is a Remux-side attachment issue, not the addon:
