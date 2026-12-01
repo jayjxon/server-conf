@@ -1910,19 +1910,32 @@ class Handler(BaseHTTPRequestHandler):
             key: values[0] for key, values in parse_qs(query).items()
         }
         parts = [part for part in path.split("/") if part]
-        if len(parts) == 3 and parts[1] == "movie":
+        if len(parts) >= 3 and parts[1] == "movie":
             media_type, tmdb_id = "movie", _int(parts[2])
             season = episode = None
-        elif len(parts) == 5 and parts[1] == "tv":
+            rest = parts[3:]
+        elif len(parts) >= 5 and parts[1] == "tv":
             media_type, tmdb_id = "tv", _int(parts[2])
             season, episode = _int(parts[3]), _int(parts[4])
+            rest = parts[5:]
         else:
             return self._error(400, "expected /play/movie/<tmdb> or /play/tv/<tmdb>/<season>/<episode>")
         if not tmdb_id or (media_type == "tv" and (season is None or episode is None)):
             return self._error(400, "invalid playback coordinates")
+        if rest:
+            # a version entry carries its source and quality in the path, not
+            # the query: remux keys plain-HTTP streams by the URL with the
+            # query stripped, so query-only versions collapse into one
+            if len(rest) != 2:
+                return self._error(400, "expected /play/.../<source>/<height>")
+            params.setdefault("source", rest[0])
+            params.setdefault("height", rest[1])
+        only_source = params.get("source") or None
+        if only_source == "auto":
+            only_source = None
         text = app.manifest(
             media_type, tmdb_id, season=season, episode=episode,
-            only_source=params.get("source") or None,
+            only_source=only_source,
             pin_height=_int(params.get("height")) or None,
         )
         self._send_bytes(
