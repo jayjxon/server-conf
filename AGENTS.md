@@ -406,6 +406,14 @@ that resolves a stream only when something is played. It holds no media: `${APP_
 its SQLite database, logs and bundled web client. The catalogue comes from one place and the
 streams from another.
 
+-   The image is a **fork**, `ghcr.io/jayjxon/remux:item-media-sources`, built by the fork's
+    `fork-image` workflow from [PR #797](https://github.com/lostb1t/remux/pull/797). The patch
+    adds `ResolveStreamsOnItemDetail` (default off): a single-item detail request resolves
+    streams even when `Fields` omits `MediaSources`, so a client that reads the version list
+    from the item (JellyRock, Infuse, SenPlayer) gets the real sources instead of Remux's two
+    listing stubs. `remux-init` turns it on. Go back to upstream once the PR is merged and a
+    release carries the setting.
+
 -   The library comes from Remux's **built-in TMDB addon**: `popular_*`, `top_rated_*` and
     `trending_*` for movies and series, enabled with `maxItems` (5,000 movies, 2,000 series)
     rather than its 100-item default. Items are `tmdb:<id>`. Its *catalogues* are the only ones
