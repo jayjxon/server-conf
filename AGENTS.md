@@ -588,7 +588,10 @@ Gotchas worth remembering before editing any of it:
 -   The gateway's streams are listed one per source and quality — `1080p • CNO`, `720p •
     CNO`, … — not as a single opaque entry. The library answers `GET /api/variants/<movie|tv>/…`
     with what its own resolution found (so the list cannot disagree with what plays) and a
-    pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>`. The height in
+    pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>`. CNO only lists
+    its 720p-and-up rungs (`CNO_MIN_HEIGHT`); its ladder reaches 144p for the same title and a
+    player steps down on its own, so the low ones only padded the list. A title whose only CNO
+    rung is below that keeps it rather than losing the source. The height in
     that list is the standard tier a rendition belongs to (`_tier_height`), not the row count
     CNO declares: a 2.39:1 4K encode arrives as `RESOLUTION=3840x1600` (and `3840x1608`,
     `3840x2080` for other aspect ratios), and offering those as `1600p`/`2080p` read as broken

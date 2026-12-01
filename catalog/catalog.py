@@ -146,6 +146,31 @@ PENGUPLAY_RESOURCE_RE = re.compile(r"^/hls/[^/]+/resource/([A-Za-z0-9_-]+)/")
 # because that is the default the stack is tuned for; 4K follows rather than
 # leading, since a 4K probe is the slowest one and most clients transcode it.
 STREAM_TIERS = (("1080p", 0), ("4k", 1), ("2160p", 1), ("720p", 2), ("480p", 3), ("360p", 4))
+# CNO's ladder runs all the way down to 144p for the same title, which only
+# makes the source list longer: an HLS player steps below the rendition it
+# starts on by itself. 720p is the floor offered; a title whose only CNO rung
+# is lower keeps that one rather than losing the source altogether.
+CNO_MIN_HEIGHT = 720
+
+
+def drop_low_cno(variants: list) -> list:
+    """Keep CNO renditions at CNO_MIN_HEIGHT or above (never none of them)."""
+    cno = [
+        index
+        for index, variant in enumerate(variants)
+        if str(variant.get("source", "")).lower() == "cno"
+    ]
+    if not cno:
+        return variants
+    keep = [
+        index
+        for index in cno
+        if (variants[index].get("height") or 0) >= CNO_MIN_HEIGHT
+    ]
+    if not keep:
+        keep = [max(cno, key=lambda index: variants[index].get("height") or 0)]
+    drop = set(cno) - set(keep)
+    return [variant for index, variant in enumerate(variants) if index not in drop]
 
 
 def unwrap_penguplay_direct(url: str) -> str | None:
@@ -340,7 +365,7 @@ class Addon:
                 return {"streams": []}
             key = ("tv", tmdb, int(season), int(episode))
             url = f"{self.play_base}/play/tv/{tmdb}/{int(season)}/{int(episode)}"
-        variants = self.gateway_variants(key)
+        variants = drop_low_cno(self.gateway_variants(key))
         def order(variant: dict) -> tuple:
             # 1080p is the default the stack is tuned for, 4K stays offered but
             # after it, and an unlabelled rendition is the last resort
