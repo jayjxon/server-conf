@@ -34,6 +34,7 @@ import collections
 import gzip
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import os
@@ -154,7 +155,16 @@ _BANDWIDTH_RE = re.compile(r"\bBANDWIDTH=(\d+)\b", re.I)
 
 
 class PressError(RuntimeError):
-    """VidNest answered, but not with something this adapter can use."""
+    """VidNest answered, but not with something this adapter can use.
+
+    `transient` marks a failure worth retrying (a 5xx, a timeout, a dropped
+    connection); a 404 or a "no result" payload is not, and retrying it just
+    doubles the latency of every miss.
+    """
+
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
 
 
 class NoSource(PressError):
@@ -304,6 +314,114 @@ def _looks_like_media(head: bytes) -> bool:
     return False
 
 
+class UpstreamStatus(Exception):
+    """An upstream answered with a 4xx/5xx instead of a body."""
+
+    def __init__(self, status: int, headers, body: bytes, url: str):
+        super().__init__(f"HTTP {status} for {url}")
+        self.status = status
+        self.headers = headers
+        self.body = body
+        self.url = url
+
+
+class UpstreamPool:
+    """Keep-alive connections for upstream GETs that are read in full.
+
+    A player fetches a segment every few seconds, and a fresh urllib call pays
+    a TCP and TLS handshake each time. Connections are only put back when the
+    body was consumed completely; a partial read closes instead, so a half-read
+    response can never be mistaken for the head of the next one.
+    """
+
+    def __init__(self, max_idle_per_host: int = 8, max_hosts: int = 64):
+        self._lock = threading.Lock()
+        self._idle: dict = {}
+        self._max_per_host = max_idle_per_host
+        self._max_hosts = max_hosts
+
+    @staticmethod
+    def _key(parts):
+        return (parts.scheme, parts.netloc.lower())
+
+    def _connect(self, parts, timeout: float):
+        if parts.scheme == "https":
+            return http.client.HTTPSConnection(
+                parts.hostname, parts.port, timeout=timeout
+            )
+        return http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+
+    def _take(self, key):
+        with self._lock:
+            bucket = self._idle.get(key)
+            if bucket:
+                return bucket.pop()
+        return None
+
+    def _give_back(self, key, conn) -> None:
+        with self._lock:
+            if key not in self._idle and len(self._idle) >= self._max_hosts:
+                conn.close()
+                return
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) < self._max_per_host:
+                bucket.append(conn)
+                return
+        conn.close()
+
+    def _request(self, parts, headers, timeout: float):
+        key = self._key(parts)
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        error = None
+        # one retry: an idle connection the server has closed fails on send,
+        # and a fresh one has to be tried before the request is lost
+        for _attempt in (0, 1):
+            conn = self._take(key)
+            if conn is None:
+                conn = self._connect(parts, timeout)
+            try:
+                conn.request("GET", target, headers=headers)
+                return key, conn, conn.getresponse()
+            except (http.client.HTTPException, OSError) as exc:
+                error = exc
+                conn.close()
+        raise error
+
+    def fetch(self, url: str, headers: dict, timeout: float,
+              limit: int = 0, redirects: int = 5):
+        """GET a URL, following redirects; returns (status, headers, body, url)."""
+        parts = urlsplit(url)
+        key, conn, response = self._request(parts, headers, timeout)
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.getheader("Location")
+            response.read()
+            conn.close()
+            if not location or not redirects:
+                raise PressError(f"redirect without a target from {url}")
+            return self.fetch(
+                urljoin(url, location), headers, timeout, limit, redirects - 1
+            )
+        if response.status >= 400:
+            body = response.read(65536)
+            response.close()
+            conn.close()
+            raise UpstreamStatus(response.status, response.headers, body, url)
+        try:
+            body = response.read(limit) if limit else response.read()
+        except Exception:
+            conn.close()
+            raise
+        reusable = not response.will_close and (not limit or len(body) == limit)
+        response.close()
+        if reusable:
+            self._give_back(key, conn)
+        else:
+            conn.close()
+        return response.status, response.headers, body, url
+
+
 class Source:
     """The VidNest stream lookup used by the catalogue's watch pages."""
 
@@ -345,6 +463,7 @@ class Source:
         self.cno_base = (cno_base or "").rstrip("/")
         self.cno_referer = (self.cno_base + "/") if self.cno_base else ""
         self.timeout = float(timeout)
+        self._pool = UpstreamPool()
         # the player only accepts requests carrying its own page as the referer
         self.referer = self.api_base + "/"
 
@@ -460,17 +579,21 @@ class Source:
         url = self._unwrap(url)
         if not self._allowed_url(url):
             raise PressError(f"blocked untrusted upstream URL: {url}")
-        request = Request(url, headers=self._headers(accept, url))
         try:
-            with urlopen(request, timeout=self.timeout) as response:
-                body = response.read(limit) if limit else response.read()
-                return response.status, response.headers, body
-        except HTTPError as exc:
-            if exc.code == 404:
+            status, headers, body, _final = self._pool.fetch(
+                url, self._headers(accept, url), self.timeout, limit
+            )
+        except UpstreamStatus as exc:
+            if exc.status == 404:
                 raise NoSource(f"HTTP 404 for {url}") from exc
-            raise PressError(f"HTTP {exc.code} for {url}") from exc
-        except (URLError, OSError, ValueError) as exc:
-            raise PressError(f"{type(exc).__name__} for {url}: {exc}") from exc
+            raise PressError(
+                f"HTTP {exc.status} for {url}", transient=exc.status >= 500
+            ) from exc
+        except (URLError, OSError, ValueError, http.client.HTTPException) as exc:
+            raise PressError(
+                f"{type(exc).__name__} for {url}: {exc}", transient=True
+            ) from exc
+        return status, headers, body
 
     def _json(self, url: str):
         _, _, body = self._fetch(url)
@@ -637,9 +760,10 @@ class Source:
         for name, value in (self.upstream_headers(url) or {}).items():
             if name in DEFAULT_UPSTREAM_HEADERS and value:
                 headers[name] = value
-        request = Request(url, headers=headers, method="GET")
-        with urlopen(request, timeout=self.timeout) as response:
-            return response.read()
+        _status, _headers, body, _final = self._pool.fetch(
+            url, headers, self.timeout
+        )
+        return body
 
     def _curl_bytes(self, url: str, referer: str = "", byte_range: str = "") -> bytes:
         """Fetch with curl: CNO's CDN answers 403 to HTTP/1.1 (Python's only mode)."""
@@ -773,15 +897,20 @@ class Source:
         for source in sources:
             if only_source and source != only_source:
                 continue
-            for _attempt in range(2):
+            attempt = 0
+            while attempt < 2:
+                attempt += 1
                 url = self._api_url(media_type, tmdb_id, season, episode, source)
                 try:
                     data = self._json(url)
                 except NoSource as exc:
+                    # the title is not there; asking again cannot change that
                     errors.append(f"{source}: {exc}")
-                    continue
+                    break
                 except PressError as exc:
                     errors.append(f"{source}: {exc}")
+                    if not exc.transient:
+                        break
                     continue
                 if not isinstance(data, dict) or not data.get("result"):
                     detail = data.get("message") if isinstance(data, dict) else ""
@@ -1635,6 +1764,9 @@ class AppServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "Library/1.0"
+    # a player keeps connections open; without a timeout an abandoned one
+    # holds its thread for the life of the process
+    timeout = 65
 
     def log_message(self, fmt, *args):
         if getattr(self.server.app, "verbose", False):

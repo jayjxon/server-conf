@@ -1092,6 +1092,17 @@ class AddonServer(ThreadingHTTPServer):
         self.addon = addon
         super().__init__(address, Handler)
 
+    def handle_error(self, request, client_address):
+        # a player abandoning a segment is normal; a traceback per aborted
+        # request buries the lines that matter
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return
+        log(
+            f"request from {client_address[0]} failed: "
+            f"{type(exc).__name__}: {exc}"
+        )
+
 
 def main() -> int:
     base = (os.environ.get("SEERR_URL") or "").rstrip("/")

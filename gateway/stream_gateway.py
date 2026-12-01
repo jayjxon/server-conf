@@ -58,6 +58,10 @@ class Gateway:
         self.cache_max = int(os.environ.get("GATEWAY_CACHE_MAX", "512"))
         self._cache = {}
         self._cache_lock = threading.Lock()
+        # one resolution per path at a time: a player that opens a title twice
+        # must not make two upstream lookups for the same manifest
+        self._flight_lock = threading.Lock()
+        self._flights = {}
 
     def _remember(self, path: str, body, source: str, stamp: float) -> None:
         with self._cache_lock:
@@ -72,6 +76,24 @@ class Gateway:
 
     def resolve(self, path: str):
         """Return (status, body, source) for the first usable source."""
+        with self._flight_lock:
+            flight = self._flights.get(path)
+            if flight is None:
+                flight = threading.Lock()
+                self._flights[path] = flight
+        try:
+            with flight:
+                return self._resolve_once(path)
+        finally:
+            with self._flight_lock:
+                if len(self._flights) > 512:
+                    self._flights = {
+                        key: value
+                        for key, value in self._flights.items()
+                        if value.locked()
+                    }
+
+    def _resolve_once(self, path: str):
         now = time.time()
         with self._cache_lock:
             cached = self._cache.get(path)
@@ -110,6 +132,7 @@ class Gateway:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "StreamGateway/1.0"
+    timeout = 65
 
     def log_message(self, fmt, *args):
         return
@@ -155,6 +178,12 @@ class GatewayServer(ThreadingHTTPServer):
     def __init__(self, address, app: Gateway):
         self.app = app
         super().__init__(address, Handler)
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
 
 
 def main() -> int:
