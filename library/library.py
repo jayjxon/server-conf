@@ -50,7 +50,9 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit
+from urllib.parse import (
+    parse_qs, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit,
+)
 from urllib.request import Request, urlopen
 from xml.sax.saxutils import escape as xml_escape
 
@@ -58,6 +60,11 @@ DEFAULT_PORT = 8789
 DEFAULT_API_BASE = "https://vidnest.pro"
 DEFAULT_SITE_URL = "https://pressplayz.top"
 DEFAULT_CNO_BASE = "https://beta.cno.to"
+# CNO moved its renditions to the apex host: a multi-audio master (every anime
+# title) hands out `/api/v/<token>` URIs, and beta.cno.to answers those with a
+# redirect to the same path and then a 404. cno.to serves the playlist, but only
+# over HTTP/2 — HTTP/1.1 gets Cloudflare's 403 challenge page.
+DEFAULT_CNO_MEDIA_BASE = "https://cno.to"
 # the key the VidNest web player sends; it is public in the site's JS bundle
 DEFAULT_PLAYER_KEY = "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910aa6b13"
 # The upstream list is read from the player's own JS bundle on first use, so a
@@ -437,6 +444,7 @@ class Source:
         sources: str = "",
         max_height: int = DEFAULT_MAX_HEIGHT,
         cno_base: str = DEFAULT_CNO_BASE,
+        cno_media_base: str = DEFAULT_CNO_MEDIA_BASE,
         timeout: float = 20.0,
     ):
         self.api_base = api_base.rstrip("/")
@@ -466,6 +474,7 @@ class Source:
         self._gate_lock = threading.Lock()
         self.max_height = _int(max_height, DEFAULT_MAX_HEIGHT) or 0
         self.cno_base = (cno_base or "").rstrip("/")
+        self.cno_media_base = (cno_media_base or "").rstrip("/")
         self.cno_referer = (self.cno_base + "/") if self.cno_base else ""
         self.timeout = float(timeout)
         self._pool = UpstreamPool()
@@ -489,12 +498,46 @@ class Source:
             learned = self._host_referers.get(urlsplit(url).netloc.lower())
         if learned:
             return learned
-        if self.cno_base:
-            cno = urlsplit(self.cno_base)
-            target = urlsplit(url)
-            if cno.netloc and target.netloc == cno.netloc:
-                return f"{cno.scheme}://{cno.netloc}/"
+        target = urlsplit(url).netloc.lower()
+        for base in (self.cno_base, self.cno_media_base):
+            origin = urlsplit(base) if base else None
+            if origin and origin.netloc and target == origin.netloc.lower():
+                return f"{origin.scheme}://{origin.netloc}/"
         return self.referer
+
+    def _cno_home(self, url: str) -> str:
+        """Point a CNO rendition URI at the host that still serves it.
+
+        A master lists its renditions as `/api/v/<token>`; beta.cno.to answers
+        those with a redirect to themselves and then a 404, while cno.to serves
+        the playlist. Anything else is passed through untouched.
+        """
+        if not self.cno_media_base:
+            return url
+        parts = urlsplit(url)
+        media = urlsplit(self.cno_media_base)
+        if not parts.netloc or not media.netloc:
+            return url
+        if not parts.path.startswith("/api/v/"):
+            return url
+        if parts.netloc.lower() == media.netloc.lower():
+            return url
+        return urlunsplit((media.scheme, media.netloc, parts.path, parts.query, ""))
+
+    def cno_transport(self, url: str) -> bool:
+        """True when a URL belongs to CNO, whose playlists need HTTP/2.
+
+        urllib speaks HTTP/1.1 only, and Cloudflare answers that with a 403
+        challenge page instead of the playlist.
+        """
+        if not self.cno_base or not url:
+            return False
+        host = urlsplit(url).netloc.lower()
+        for base in (self.cno_base, self.cno_media_base):
+            origin = urlsplit(base) if base else None
+            if origin and origin.netloc and host == origin.netloc.lower():
+                return True
+        return False
 
     def _headers(self, accept: str = "application/json", url: str = "") -> dict:
         headers = {
@@ -611,6 +654,10 @@ class Source:
     def _text(self, url: str):
         """Return (playlist text, the URL it was finally fetched from)."""
         url = self._unwrap(url)
+        if self.cno_transport(url):
+            # CNO's playlists need HTTP/2, which is why they go through curl
+            body = self._curl_bytes(url, self.cno_referer or self.referer)
+            return body.decode("utf-8", "replace"), url
         _, _, body = self._fetch(
             url, "application/vnd.apple.mpegurl,*/*", limit=5_000_000
         )
@@ -1007,7 +1054,7 @@ class Source:
                     last_error = NoSource(f"{source} playlist has no segments: {url}")
                     continue
                 ok, reason = self._playable(
-                    text, base, use_curl=(source == "cno"),
+                    text, base, use_curl=self.cno_transport(base),
                     referer=self.cno_referer if source == "cno" else "",
                 )
                 if not ok:
@@ -1038,7 +1085,7 @@ class Source:
                     (
                         height,
                         int(bandwidth.group(1)) if bandwidth else 0,
-                        urljoin(base, variant),
+                        self._cno_home(urljoin(base, variant)),
                     )
                 )
             if not candidates:
@@ -1075,7 +1122,8 @@ class Source:
                 if source == "cno":
                     self._learn_referer(variant_base, self.cno_referer)
                 ok, reason = self._playable(
-                    playlist, variant_base, use_curl=(source == "cno"),
+                    playlist, variant_base,
+                    use_curl=self.cno_transport(variant_url),
                     referer=self.cno_referer if source == "cno" else "",
                 )
                 if not ok:
@@ -1607,12 +1655,7 @@ class App:
             text, base = self.source._text(variant)
         if not text.lstrip().startswith("#EXTM3U"):
             raise PressError(f"not an HLS playlist: {variant}")
-        transport = (
-            "curl"
-            if self.source.cno_base
-            and _origin(base) == self.source.cno_base + "/"
-            else ""
-        )
+        transport = "curl" if self.source.cno_transport(base) else ""
         if pin_height:
             # one entry in the player's version list is one rendition, so hand
             # back a master holding just that rung
@@ -1752,7 +1795,7 @@ class App:
         public = self.writer.public_url.rstrip("/")
 
         def proxy_url(value: str, suffix: str = "") -> str:
-            absolute = urljoin(base_url, value)
+            absolute = self.source._cno_home(urljoin(base_url, value))
             # a CNO manifest's segments sit on CNO's own CDN, which answers 403
             # to anything carrying the VidNest referer
             origin_referer = self.source.cno_referer if transport == "curl" else ""
@@ -2243,6 +2286,10 @@ def parse_args(argv=None):
         default=_env("PRESS_CNO_BASE", default=DEFAULT_CNO_BASE),
     )
     parser.add_argument(
+        "--cno-media-base",
+        default=_env("PRESS_CNO_MEDIA_BASE", default=DEFAULT_CNO_MEDIA_BASE),
+    )
+    parser.add_argument(
         "--max-height",
         type=int,
         default=int(_env("PRESS_MAX_HEIGHT", default=DEFAULT_MAX_HEIGHT)),
@@ -2270,6 +2317,7 @@ def main(argv=None) -> int:
         sources=args.sources,
         max_height=args.max_height,
         cno_base=args.cno_base,
+        cno_media_base=args.cno_media_base,
         timeout=args.timeout,
     )
     writer = LibraryWriter(
@@ -2288,6 +2336,7 @@ def main(argv=None) -> int:
         + (" (configured)" if source.configured_sources else " (read from the player)")
     )
     print(f"  cno base:  {source.cno_base or 'disabled'}")
+    print(f"  cno media: {source.cno_media_base or 'disabled'}")
     print(f"  max height: {source.max_height or 'unlimited'}")
     print(f"  media:     {writer.root}")
     print(f"  public:    {public_url}")
