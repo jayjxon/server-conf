@@ -492,11 +492,26 @@ Gotchas worth remembering before editing any of it:
 -   An import is incremental and resumable: run **Refresh Library** again from the dashboard
     (or `POST /scheduledtasks/running/RefreshLibrary` with an admin token) and it fills in what
     is missing. Counts at the time of writing: 2,851 movies, 463 series, 278k episodes.
+-   Upstream fetches in `library/` go through a keep-alive pool (`UpstreamPool`), because a
+    segment every few seconds otherwise pays a fresh TLS handshake each time. A response is
+    only returned to the pool when it was read whole; a `limit`ed or failed read closes it, so
+    a short body can never be mistaken for the head of the next response. Retries are limited
+    to failures that can change (5xx, timeout): VidNest's `404`/`no result` is not retried, and
+    doing so used to double the latency of every miss.
 -   Remux calls TMDB for every imported item, so a cold import is paced by TMDB's rate limit
     and takes a while.
 -   `AddonFetchTimeoutSecs` defaults to **5 s**. During an import every metadata request costs
     a Seerr round trip, and Remux cut our replies off mid-body (`premature end of input` at
     column 5927). `remux-init` raises it to 30 s.
+-   The gateway's streams are listed one per source and quality — `1080p • CNO`, `720p •
+    CNO`, … — not as a single opaque entry. The library answers `GET /api/variants/<movie|tv>/…`
+    with what its own resolution found (so the list cannot disagree with what plays) and a
+    pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>`. Two traps keep the
+    extra renditions from disappearing: Remux dedupes a plain-HTTP stream by
+    `behaviorHints.filename`/size/binge-group/service/addon **and**, when those are empty, by the
+    URL with the query stripped — so each variant needs its own filename and its own path, not
+    a `?height=` query. The public gateway also matches an explicit path regex, which has to
+    allow the `/<source>/<height>` tail or ffprobe gets a 404 from the gateway itself.
 -   `PlaybackInfo` probes **only the first ranked source** (`probe_candidates` in
     `services/stream_service.rs`); every other candidate is answered from its cached probe or
     the release filename. `ProbeTimeoutSecs` applies to that one probe and
