@@ -453,6 +453,7 @@ class Source:
         self._upstream_lock = threading.Lock()
         # which upstream the last resolution settled on, for the variant list
         self.chosen_source = ""
+        self.chosen_text = ""
         # hosts that want a particular Referer; CNO's CDN rejects VidNest's
         self._host_referers = {}
         self.gate_token = ""
@@ -931,9 +932,15 @@ class Source:
         self._last_errors = errors
 
     def choose_stream(self, media_type: str, tmdb_id: int, season=None, episode=None,
-                      only_source=None) -> str:
-        """Return a playable HLS playlist URL, or raise NoSource."""
+                      only_source=None, probe_height=None) -> str:
+        """Return a playable HLS playlist URL, or raise NoSource.
+
+        `probe_height` is the rendition to try first: validating a title costs
+        one playlist plus one segment, so probing the 4K rung when the default
+        is 1080p spends seconds (and megabytes) to learn the same thing.
+        """
         last_error = None
+        preferred = probe_height or 1080
         for url, source in self._candidates(
             media_type, tmdb_id, season, episode, only_source=only_source
         ):
@@ -960,6 +967,7 @@ class Source:
                     last_error = NoSource(f"{source}: {reason}: {url}")
                     continue
                 self.chosen_source = source
+                self.chosen_text = text
                 return base
 
             lines = text.splitlines()
@@ -997,11 +1005,16 @@ class Source:
                     # CNO sometimes only offers 1080p and 1604p; take the
                     # smaller of those instead of the 15 Mbps top variant
                     candidates = [min(candidates, key=lambda item: item[0] or 10**6)]
-            # probe from the top down: the player is offered every rendition, so
-            # one broken rung (a 4K tier that 404s, say) must not lose the title
-            for _height, _bandwidth, variant_url in sorted(
-                candidates, key=lambda item: (item[0], item[1]), reverse=True
-            ):
+            # Probe the default rendition first, then the rest from the top
+            # down: the player is offered every rung, so one broken one (a 4K
+            # tier that 404s, say) must not lose the title, but checking it
+            # first costs the most time and the most bytes for the least value.
+            def probe_order(item):
+                height = item[0] or 0
+                under = 0 < height <= preferred
+                return (0 if under else 1, abs(height - preferred) if under else -height)
+
+            for _height, _bandwidth, variant_url in sorted(candidates, key=probe_order):
                 try:
                     playlist, variant_base = self._text(variant_url)
                 except PressError as exc:
@@ -1024,6 +1037,7 @@ class Source:
                 # hand the player the master, not the one rendition we just
                 # tested: that is what lets it pick or switch quality itself
                 self.chosen_source = source
+                self.chosen_text = text
                 return base
         errors = "; ".join(getattr(self, "_last_errors", []) or [])
         raise NoSource(
@@ -1493,9 +1507,9 @@ class App:
         }
         return self.writer.write(fields, self.source)
 
-    def _remember(self, key, stamp: float, value, referer) -> None:
+    def _remember(self, key, stamp: float, value, referer, text: str = "") -> None:
         with self._resolve_lock:
-            self._resolve_cache[key] = (stamp, value, referer)
+            self._resolve_cache[key] = (stamp, value, referer, text)
             if len(self._resolve_cache) > 1024:
                 ttl = max(self._resolve_ttl, self._resolve_miss_ttl)
                 self._resolve_cache = {
@@ -1505,13 +1519,13 @@ class App:
                 }
 
     def _resolve(self, media_type: str, tmdb_id: int, season=None, episode=None,
-                 only_source=None):
+                 only_source=None, probe_height=None):
         key = (media_type, int(tmdb_id), _int(season), _int(episode), only_source)
         now = time.time()
         with self._resolve_lock:
             cached = self._resolve_cache.get(key)
             if cached:
-                stamp, value, referer = cached
+                stamp, value, referer, text = cached
                 ttl = (
                     self._resolve_ttl if referer is not None
                     else self._resolve_miss_ttl
@@ -1519,25 +1533,31 @@ class App:
                 if now - stamp < ttl:
                     if referer is None:
                         raise value
-                    return value, referer
+                    return value, referer, text
         try:
             variant = self.source.choose_stream(
                 media_type, tmdb_id, season=season, episode=episode,
-                only_source=only_source,
+                only_source=only_source, probe_height=probe_height,
             )
         except (NoSource, PressError) as exc:
             self._remember(key, now, exc, None)
             raise
         referer = self.source.referer_for(variant)
-        self._remember(key, now, variant, referer)
-        return variant, referer
+        # the master the resolver already read is the same one playback would
+        # fetch next; carrying it saves a round trip on every cold play
+        self._remember(key, now, variant, referer, self.source.chosen_text)
+        return variant, referer, self.source.chosen_text
 
     def manifest(self, media_type: str, tmdb_id: int, season=None, episode=None,
                  only_source=None, pin_height=None) -> str:
-        variant, referer = self._resolve(
-            media_type, tmdb_id, season, episode, only_source=only_source
+        variant, referer, cached_text = self._resolve(
+            media_type, tmdb_id, season, episode, only_source=only_source,
+            probe_height=pin_height,
         )
-        text, base = self.source._text(variant)
+        if cached_text:
+            text, base = cached_text, variant
+        else:
+            text, base = self.source._text(variant)
         if not text.lstrip().startswith("#EXTM3U"):
             raise PressError(f"not an HLS playlist: {variant}")
         transport = (
@@ -1566,17 +1586,18 @@ class App:
         if cached is not None:
             return cached
         try:
-            variant, _referer = self._resolve(
+            variant, _referer, text = self._resolve(
                 media_type, tmdb_id, season, episode
             )
         except (NoSource, PressError) as exc:
             self.log(f"variants: nothing to describe: {exc}")
             return []
-        try:
-            text, _base = self.source._text(variant)
-        except (PressError, NoSource) as exc:
-            self.log(f"variants: playlist unreadable: {exc}")
-            return []
+        if not text:
+            try:
+                text, _base = self.source._text(variant)
+            except (PressError, NoSource) as exc:
+                self.log(f"variants: playlist unreadable: {exc}")
+                return []
         source = self.source.chosen_source or ""
         found = []
         for height, bandwidth in _playlist_qualities(text):
