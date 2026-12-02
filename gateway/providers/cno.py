@@ -173,233 +173,13 @@ def _float(value, default=None):
     except (TypeError, ValueError):
         return default
 
-def safe_name(value, limit: int = 120) -> str:
-    text = FILENAME_BAD_RE.sub(" ", str(value or ""))
-    text = re.sub(r"\s+", " ", text).strip(" .")
-    return text[:limit].rstrip(" .") or "Untitled"
-
-
-def _parse_list(value) -> list:
-    return [part.strip() for part in str(value or "").split(",") if part.strip()]
-
-
-def _int(value, default=None):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _float(value, default=None):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _read_json(path: Path):
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def _atomic_json(path: Path, payload) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    os.replace(temp, path)
-
-
-class Cache:
-    """Small TTL map: a resolved answer reused for a few minutes."""
-
-    def __init__(self, ttl: float, size: int = 1024):
-        self.ttl = ttl
-        self.size = size
-        self._items = {}
-        self._lock = threading.Lock()
-
-    def get(self, key):
-        now = time.time()
-        with self._lock:
-            entry = self._items.get(key)
-            if not entry:
-                return None
-            stamp, value = entry
-            if now - stamp >= self.ttl:
-                self._items.pop(key, None)
-                return None
-            return value
-
-    def set(self, key, value) -> None:
-        with self._lock:
-            self._items[key] = (time.time(), value)
-            if len(self._items) > self.size:
-                oldest = sorted(self._items.items(), key=lambda pair: pair[1][0])
-                for stale, _ in oldest[: len(self._items) - self.size]:
-                    self._items.pop(stale, None)
-
-
-def log(message: str) -> None:
-    print(f"[{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
-
 
 SOURCE_LABELS = {"cno": "CNO", "vidnest": "VidNest"}
 
 
-def _source_label(source: str) -> str:
-    """The provider's name as a viewer should read it."""
-    return SOURCE_LABELS.get(source.lower(), source.capitalize())
-
-
-def _codec_name(codecs: str) -> str:
-    """The codec a master's CODECS attribute names, as a viewer reads it."""
-    for code in (part.strip().lower() for part in str(codecs or "").split(",")):
-        if code.startswith(("avc1", "avc3")):
-            return "H.264"
-        if code.startswith(("hvc1", "hev1")):
-            return "HEVC"
-        if code.startswith(("dvh1", "dvhe")):
-            return "DV"
-        if code.startswith("av01"):
-            return "AV1"
-    return ""
-
-
-def playlist_seconds(text: str) -> float:
-    """How many seconds of video a media playlist lists (0 when it cannot say)."""
-    total = 0.0
-    for value in _EXTINF_RE.findall(text or ""):
-        try:
-            total += float(value)
-        except ValueError:
-            continue
-    return total
-
-
-def _avc_level(codecs: str) -> int:
-    """The AVC level a CODECS string declares, as level x10 (0 when not AVC).
-
-    `avc1.640032` is High profile, level 0x32 = 50 = L5.0: a 2592-wide encode
-    that no 1080p decoder takes, which is why the declared level has to reach
-    the client and not just the codec name.
-    """
-    for code in (part.strip() for part in str(codecs or "").split(",")):
-        if code.lower().startswith(("avc1.", "avc3.")) and len(code) >= 10:
-            try:
-                return int(code[-2:], 16)
-            except ValueError:
-                continue
-    return 0
-
-
-def playlist_rungs(text: str) -> list:
-    """Every rendition a master playlist lists, with what it declares about it.
-
-    A master lists one #EXT-X-STREAM-INF per rendition, followed by its URI; a
-    media playlist is a single quality whose height is only known once it is
-    probed, so it declares none of this and the caller labels it "Auto".
-    """
-    if not text.lstrip().startswith("#EXTM3U"):
-        return []
-    lines = text.splitlines()
-    rungs = []
-    for index, line in enumerate(lines):
-        if not line.startswith("#EXT-X-STREAM-INF:"):
-            continue
-        uri = ""
-        for following in lines[index + 1:]:
-            following = following.strip()
-            if not following or following.startswith("#"):
-                continue
-            uri = following
-            break
-        resolution = _RESOLUTION_RE.search(line)
-        bandwidth = _BANDWIDTH_RE.search(line)
-        codecs = _CODECS_RE.search(line)
-        rungs.append(
-            {
-                "height": int(resolution.group(2)) if resolution else 0,
-                "width": int(resolution.group(1)) if resolution else 0,
-                "bandwidth": int(bandwidth.group(1)) if bandwidth else 0,
-                "codec": _codec_name(codecs.group(1)) if codecs else "",
-                "level": _avc_level(codecs.group(1)) if codecs else 0,
-                "uri": uri,
-            }
-        )
-    return rungs
-
-
-def _playlist_qualities(text: str) -> list:
-    """Every (height, bandwidth) a playlist offers."""
-    qualities = [(rung["height"], rung["bandwidth"]) for rung in playlist_rungs(text)]
-    if not qualities and "#EXTINF" in text:
-        # a media playlist states no resolution until it is probed
-        qualities.append((0, 0))
-    return qualities
-
-
-# The heights a client recognises. Upstream encodes are letterboxed crops of one
-# of these (a 2.39:1 4K arrives as 3840x1600, its 1080 rung as 1920x800), so a
-# rendition is labelled with the tier it belongs to instead of the row count the
-# crop happens to have.
-HEIGHT_TIERS = (144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
-
-
-def _tier_height(height: int) -> int:
-    """The standard resolution a declared height belongs to (0 when unstated)."""
-    if not height:
-        return 0
-    for tier in HEIGHT_TIERS:
-        if height <= tier:
-            return tier
-    return HEIGHT_TIERS[-1]
-
-
-def _origin(url: str) -> str:
-    parts = urlsplit(url)
-    return (
-        f"{parts.scheme}://{parts.netloc}/"
-        if parts.scheme and parts.netloc
-        else url
-    )
-
-
-def _looks_like_media(head: bytes) -> bool:
-    """True when a segment starts with a video container, not a placeholder.
-
-    Some VidNest upstreams answer with a PNG/JPEG fallback (hotlink or missing
-    source) inside a playlist full of otherwise plausible segment URLs.
-    """
-    if not head:
-        return False
-    if (
-        head.startswith(b"\x89PNG\r\n\x1a\n")
-        or head.startswith(b"\xff\xd8\xff")
-        or head[:6] in (b"GIF87a", b"GIF89a")
-        or head.lstrip().startswith(b"<")
-    ):
-        return False
-    if head.startswith(b"\x47"):
-        return True
-    # fMP4: the init segment starts with ftyp, media segments with moof/styp
-    if len(head) >= 8 and head[4:8] in (b"ftyp", b"moof", b"styp", b"sidx"):
-        return True
-    if head.startswith(b"\x1a\x45\xdf\xa3"):
-        return True
-    # a TS stream may begin mid-packet; two 0x47 sync bytes 188 apart are a
-    # reliable signal, and the image check above already rejected placeholders
-    for index in range(min(len(head), 3 * 188)):
-        if (
-            head[index] == 0x47
-            and index + 188 < len(head)
-            and head[index + 188] == 0x47
-        ):
-            return True
-    return False
+def source_label(source: str) -> str:
+    """The mirror's name as a viewer should read it."""
+    return SOURCE_LABELS.get((source or "").lower(), (source or "").capitalize())
 
 
 class UpstreamStatus(Exception):
@@ -878,7 +658,7 @@ class Press(Provider):
             "Referer": referer or self.referer,
         }
         if referer:
-            headers["Origin"] = _origin(referer).rstrip("/")
+            headers["Origin"] = origin(referer).rstrip("/")
         for name, value in (self.upstream_headers(url) or {}).items():
             if name in DEFAULT_UPSTREAM_HEADERS and value:
                 headers[name] = value
@@ -1270,30 +1050,17 @@ class Press(Provider):
                 self.chosen_text = text
                 return base
 
-            lines = text.splitlines()
-            candidates = []
-            for index, line in enumerate(lines):
-                if not line.startswith("#EXT-X-STREAM-INF:"):
-                    continue
-                resolution = _RESOLUTION_RE.search(line)
-                height = int(resolution.group(2)) if resolution else 0
-                variant = None
-                for following in lines[index + 1 :]:
-                    following = following.strip()
-                    if not following or following.startswith("#"):
-                        continue
-                    variant = following
-                    break
-                if not variant:
-                    continue
-                bandwidth = _BANDWIDTH_RE.search(line)
-                candidates.append(
-                    (
-                        height,
-                        int(bandwidth.group(1)) if bandwidth else 0,
-                        self._cno_home(urljoin(base, variant)),
-                    )
+            # the master is parsed by the shared reader, so a rendition is
+            # known by the same tier/codec rules every provider uses
+            candidates = [
+                (
+                    rung["height"],
+                    rung["bandwidth"],
+                    self._cno_home(urljoin(base, rung["uri"])),
                 )
+                for rung in playlist_rungs(text)
+                if rung["uri"]
+            ]
             if not candidates:
                 last_error = NoSource(f"{source} master has no variants: {url}")
                 continue
