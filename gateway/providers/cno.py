@@ -992,6 +992,12 @@ class Press(Provider):
 
     def fetch_text(self, url: str, referer: str, transport: str,
                    extra: dict | None = None) -> str:
+        if transport == "curl":
+            # the token carries the transport and the referer this host wants;
+            # _text would fetch it through the pool with the VidNest referer,
+            # which the CDNs answer with a 403
+            body = self._curl_bytes(url, referer or self.referer_for(url))
+            return body.decode("utf-8", "replace")
         text, _base = self._text(url)
         return text
 

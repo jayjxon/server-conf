@@ -592,6 +592,7 @@ class App:
         cached = self._variant_cache.get(key)
         if cached is not None:
             return cached
+        started = time.monotonic()
         found = [variant.as_dict() for variant in self.registry.variants(media)]
         self.log(
             f"variants: {media.media_type} {media.tmdb} -> "
@@ -601,6 +602,7 @@ class App:
                 + (f" {item['lang']}" if item["lang"] else "")
                 for item in found
             )
+            + f" ({time.monotonic() - started:.2f}s)"
         )
         self._variant_cache.set(key, found)
         return found
@@ -931,6 +933,7 @@ class Handler(BaseHTTPRequestHandler):
         only_source = params.get("source") or None
         if only_source == "auto":
             only_source = None
+        started = time.monotonic()
         text = app.manifest(
             media_type,
             tmdb_id,
@@ -940,6 +943,11 @@ class Handler(BaseHTTPRequestHandler):
             pin_height=_int(params.get("height")) or None,
             lang=params.get("lang") or "",
         )
+        elapsed = time.monotonic() - started
+        if elapsed >= 1.0:
+            # the master is one hop in a client's play; a slow one here is the
+            # difference between a menu and a static screen
+            app.log(f"play: {path} resolved in {elapsed:.2f}s")
         self._send_bytes(
             200,
             text.encode("utf-8"),
@@ -951,7 +959,17 @@ class Handler(BaseHTTPRequestHandler):
     def _proxy(self, token: str):
         app = self.server.app
         raw_path = urlsplit(self.path).path
-        segment = raw_path.endswith((".ts", ".m4s"))
+        # everything except a playlist or a caption track is bytes. An HLS
+        # #EXT-X-MAP init section is proxied as `.mp4` and is as binary as a
+        # segment; sent through fetch_text it reached the CDN on the text path,
+        # which drops the transport and referer the token carries, so the CDN
+        # answered 403 and every probe of a CNO title failed
+        binary = not raw_path.endswith((".m3u8", ".vtt"))
+        content_type = (
+            "video/mp2t" if raw_path.endswith(".ts")
+            else "video/mp4" if raw_path.endswith((".m4s", ".mp4"))
+            else "application/octet-stream"
+        )
         clean = re.sub(r"\.(?:m3u8|ts|m4s|mp4|vtt|key)$", "", token)
         try:
             payload = app.signer.loads(clean)
@@ -966,15 +984,14 @@ class Handler(BaseHTTPRequestHandler):
         extra = payload.get("h") if isinstance(payload.get("h"), dict) else {}
         byte_range = self.headers.get("Range") or ""
         head_only = self.command == "HEAD"
-        if segment:
+        started = time.monotonic()
+        if binary:
             if not byte_range:
                 cached = app.prefetch.take(url)
                 if cached is not None:
                     app.prefetch.advance(url)
                     return self._send_bytes(
-                        200,
-                        cached,
-                        "video/mp2t" if raw_path.endswith(".ts") else "video/mp4",
+                        200, cached, content_type,
                         head_only=head_only,
                         cache="public, max-age=3600",
                     )
@@ -982,17 +999,28 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 body = provider.fetch(url, referer, transport, extra, byte_range)
             except ProviderError as exc:
+                # without this line a 403 from a CDN is only visible as a 502
+                # body, and a failed probe looks like a source that is down
+                app.log(
+                    f"proxy: {provider.name} {type(exc).__name__} in "
+                    f"{time.monotonic() - started:.2f}s for {url}: {exc}"
+                )
                 return self._error(502, str(exc))
             return self._send_bytes(
-                200,
-                body,
-                "video/mp2t" if raw_path.endswith(".ts") else "video/mp4",
-                head_only=head_only,
+                200, body, content_type, head_only=head_only
             )
         try:
             text = provider.fetch_text(url, referer, transport, extra)
         except ProviderError as exc:
+            app.log(
+                f"proxy: {provider.name} playlist failed in "
+                f"{time.monotonic() - started:.2f}s for {url}: {exc}"
+            )
             return self._error(502, str(exc))
+        app.log(
+            f"proxy: {provider.name} playlist in "
+            f"{time.monotonic() - started:.2f}s ({len(text)} B)"
+        )
         if text.lstrip().startswith("#EXTM3U"):
             # a rendition the player asked for by name: rewrite it too, so its
             # segments keep the same source and headers
