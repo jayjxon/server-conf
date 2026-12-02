@@ -460,6 +460,29 @@ class PressTests(unittest.TestCase):
             "https://beta.cno.to/screen/master",
         )
 
+    def test_a_text_fetch_honours_the_tokens_transport(self):
+        press = self.build()
+        calls = []
+        press._curl_bytes = lambda url, referer="", byte_range="": (
+            calls.append((url, referer)) or b"#EXTM3U\n"
+        )
+        press._text = lambda url: self.fail("the pool path was used")
+        text = press.fetch_text(
+            "https://cdn.example/init.png", "https://beta.cno.to/", "curl"
+        )
+        self.assertEqual(text, "#EXTM3U\n")
+        self.assertEqual(
+            calls, [("https://cdn.example/init.png", "https://beta.cno.to/")]
+        )
+
+    def test_a_text_fetch_without_a_transport_uses_the_pool(self):
+        press = self.build()
+        press._text = lambda url: ("#EXTM3U\n", url)
+        self.assertEqual(
+            press.fetch_text("https://cdn.example/master.m3u8", "", ""),
+            "#EXTM3U\n",
+        )
+
     def test_cno_urls_use_the_curl_transport(self):
         press = self.build()
         self.assertTrue(press.cno_transport("https://cno.to/api/v/x"))
