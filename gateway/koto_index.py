@@ -35,6 +35,10 @@ DEFAULT_LISTS_URL = (
 # against a site that starts answering `has_more` forever
 MAX_PAGES = 1200
 WORKERS = 8
+# The cached maps are built from one reading of the dataset, so a change to how
+# it is read has to invalidate the file: bumping this is what makes a deploy
+# rebuild it instead of reusing an answer for a week.
+LIST_VERSION = 2
 
 
 def _read_cache(path: Path, ttl: float):
@@ -137,15 +141,19 @@ class Index:
                     except OSError:
                         pass
             cached = _read_cache(self.dir / "anime-list.json", self.lists_ttl)
-            if isinstance(cached, dict) and "seasons" in cached:
+            if (
+                isinstance(cached, dict)
+                and cached.get("version") == LIST_VERSION
+                and "seasons" in cached
+            ):
                 seasons, imdb = cached["seasons"], cached.get("imdb") or {}
             else:
-                # an older cache held the season map alone, and one fetch of the
-                # raw dataset rebuilds both from it
+                # the raw dataset is cached beside it, so rebuilding costs one
+                # parse and no download
                 seasons, imdb = self._load_lists()
                 _write_cache(
                     self.dir / "anime-list.json",
-                    {"seasons": seasons, "imdb": imdb},
+                    {"version": LIST_VERSION, "seasons": seasons, "imdb": imdb},
                 )
             shows = _read_cache(self.dir / "shows.json", self.ttl)
             if shows is None:
