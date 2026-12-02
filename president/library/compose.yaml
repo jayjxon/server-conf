@@ -1,8 +1,10 @@
 services:
     library:
         build:
-            context: ../../library
+            context: ../../gateway
             dockerfile: Dockerfile
+        # one image holds every source module; this service is the library
+        command: ["python3", "library.py"]
         container_name: library
         restart: unless-stopped
         security_opt:
@@ -37,6 +39,13 @@ services:
             # when this is unset or empty, and reads it once at start, so a new
             # value needs `docker compose up -d library`.
             PRESS_PLAYER_KEY: ${PRESS_PLAYER_KEY:-}
+            # the anime source behind the same stable URL: KotoPlay, reached by
+            # TMDB coordinate through the anime-lists mapping. an empty origin
+            # leaves it out and the press mirrors serve everything
+            ANIME_CATALOG_BASE: ${ANIME_CATALOG_BASE:-https://kotoplay.to}
+            ANIME_LANG: ${ANIME_LANG:-dub}
+            # where the KotoPlay index and the mapping file are cached
+            ANIME_DATA_DIR: /state/anime
         volumes:
             - ${APP_ROOT}/media:/data
             - ${APP_ROOT}/library:/state

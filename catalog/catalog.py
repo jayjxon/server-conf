@@ -241,7 +241,9 @@ def gateway_name(quality: str, source: str, variant: dict) -> str:
     mark = ""
     if tv_playable(line, variant.get("level") or 0, variant.get("width") or 0):
         mark = TV_MARK
-    lines = [f"{mark}{quality} • {source}", "\U0001f39e\ufe0f " + line]
+    lang = variant.get("lang") or ""
+    head = f"{mark}{quality} • {source}" + (f" • {lang}" if lang else "")
+    lines = [head, "\U0001f39e\ufe0f " + line]
     size = _size(variant.get("size") or 0)
     if size:
         lines.append(f"\U0001f4be {size}")
@@ -499,17 +501,22 @@ class Addon:
             # HTTP stream by its URL with the query removed, so four versions
             # that differ only by ?height= collapse into one
             code = variant.get("source") or "auto"
+            lang = variant.get("lang") or ""
             streams.append(
                 {
                     "name": gateway_name(quality, source, variant),
                     "title": f"{quality} • {source}\n{source} via the gateway",
-                    "url": f"{url}/{code}/{height}",
+                    # the audio track belongs in the path: remux dedupes a
+                    # plain HTTP stream by URL, so /dub and /sub must not collide
+                    "url": f"{url}/{code}/{height}" + (f"/{lang}" if lang else ""),
                     # remux dedupes an HTTP stream by
                     # (filename, size, binge group, service, addon): without a
                     # filename the four renditions have identical keys and
                     # only the first survives the sync
                     "behaviorHints": {
-                        "filename": f"{tmdb}.{height}p.{code}.m3u8"
+                        "filename": f"{tmdb}.{height}p.{code}"
+                        + (f".{lang}" if lang else "")
+                        + ".m3u8"
                     },
                 }
             )
