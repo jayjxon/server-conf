@@ -153,6 +153,47 @@ STREAM_TIERS = (("1080p", 0), ("4k", 1), ("2160p", 1), ("720p", 2), ("480p", 3),
 CNO_MIN_HEIGHT = 720
 
 
+def _rate(bandwidth: int) -> str:
+    """The bitrate a master's BANDWIDTH declares, the way a viewer reads it."""
+    if not bandwidth:
+        return ""
+    return f"~{bandwidth / 1_000_000:.1f} Mbps"
+
+
+def _size(size: int) -> str:
+    """An estimated file size (declared bitrate x runtime), at a glance."""
+    if not size:
+        return ""
+    gib = size / (1024 ** 3)
+    return f"~{gib:.2f} GB" if gib >= 1 else f"~{size / (1024 ** 2):.0f} MB"
+
+
+def gateway_name(quality: str, source: str, variant: dict) -> str:
+    """A gateway source block, in the shape the PenguPlay addon uses.
+
+    PenguPlay puts the details a source is picked by (codec, bitrate, size) on
+    their own lines; the gateway used to offer nothing but "1080p • CNO". The
+    label and movie-title lines PenguPlay leads with are deliberately absent
+    from both: Remux already shows the item, and the proxy trims them there.
+    """
+    details = [quality, "HLS"]
+    codec = variant.get("codec") or ""
+    if codec:
+        details.append(codec)
+    rate = _rate(variant.get("bandwidth") or 0)
+    if rate:
+        details.append(rate)
+    lines = [
+        f"{quality} • {source}",
+        "\U0001f39e\ufe0f " + " • ".join(details),
+        f"\U0001f6f0\ufe0f Source: {source}",
+    ]
+    size = _size(variant.get("size") or 0)
+    if size:
+        lines.append(f"\U0001f4be {size}")
+    return "\n".join(lines)
+
+
 def drop_low_cno(variants: list) -> list:
     """Keep CNO renditions at CNO_MIN_HEIGHT or above (never none of them)."""
     cno = [
@@ -217,6 +258,24 @@ def decode_penguplay_token(token: str) -> dict | None:
 def encode_penguplay_token(url: str, headers: dict) -> str:
     payload = json.dumps({"url": url, "headers": headers}, separators=(",", ":"))
     return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+# A PenguPlay stream's name is a five-line block: the addon label and quality,
+# then the movie title, then the release details, source and size. Remux shows
+# the item itself above the list, so the label and the title line are noise,
+# and five lines per source makes the list hard to scan on a TV.
+PENGUPLAY_LABEL_RE = re.compile(r"^\W*PenguPlay\W*", re.I)
+
+
+def trim_penguplay_name(text: str) -> str:
+    """Drop the addon label prefix and the movie-title line from a name."""
+    lines = []
+    for line in str(text or "").splitlines():
+        line = PENGUPLAY_LABEL_RE.sub("", line, count=1).strip()
+        if not line or line.startswith("\U0001f37f"):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def stream_rank(stream: dict) -> int:
@@ -385,7 +444,7 @@ class Addon:
             code = variant.get("source") or "auto"
             streams.append(
                 {
-                    "name": f"{quality} • {source}",
+                    "name": gateway_name(quality, source, variant),
                     "title": f"{quality} • {source}\n{source} via the gateway",
                     "url": f"{url}/{code}/{height}",
                     # remux dedupes an HTTP stream by
@@ -793,6 +852,9 @@ class Handler(BaseHTTPRequestHandler):
                 for stream in streams or []:
                     if stream.get("url"):
                         stream["url"] = self._rewrite_uri(stream["url"])
+                    for field in ("name", "title"):
+                        if isinstance(stream.get(field), str):
+                            stream[field] = trim_penguplay_name(stream[field])
                 if streams:
                     payload["streams"] = sorted(streams, key=stream_rank)
                 body = json.dumps(payload, separators=(",", ":")).encode("utf-8")

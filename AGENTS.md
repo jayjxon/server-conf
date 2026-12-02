@@ -523,6 +523,12 @@ streams from another.
         media playlists and segments always go upstream, where a stale one would freeze a live
         edge. Measured: master 1.11 s cold, 0.04 s cached; variant 0.07 s; a segment head 0.03 s
         warm.
+    -   A stream's `name` is a five-line block from the addon: `🐧 PenguPlay 🧊 1080p • 2Peckle`,
+        then `🍿 Resident Evil (2026)`, then `🎞️ 1080p • HLS • WEB-DL • DV • HDR10 • ~2.0 Mbps`,
+        `🛰️ Source: 2Peckle`, `💾 1.29 GB`. The proxy drops the label prefix and the `🍿` line
+        from `name`/`title` (`trim_penguplay_name`) and keeps the details: Remux already shows
+        the item above the list, and five lines per source is hard to scan on a TV. The first
+        line keeps its resolution token, which is what `stream_rank` sorts the list on.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
         URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
         the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
@@ -596,7 +602,21 @@ Gotchas worth remembering before editing any of it:
     subtitle replies during an import (`premature end of input` at column 5927).
     `remux-init` raises it to 30 s.
 -   The gateway's streams are listed one per source and quality — `1080p • CNO`, `720p •
-    CNO`, … — not as a single opaque entry. The library answers `GET /api/variants/<movie|tv>/…`
+    CNO`, … — not as a single opaque entry. Each entry names the same details PenguPlay's
+    streams do, in the same shape and minus the label and movie title:
+
+    ```
+    1080p • CNO
+    🎞️ 1080p • HLS • H.264 • ~5.2 Mbps
+    🛰️ Source: CNO
+    💾 ~2.79 GB
+    ```
+
+    Codec comes from the master's `CODECS` (`_codec_name`), bitrate from its `BANDWIDTH`, and
+    the size is an **estimate** — declared bitrate × runtime, marked with `~` because an HLS
+    master states no file length. The runtime is the first rendition's own `#EXTINF` total,
+    which the library reads once per title with the variant list; if that read fails the `💾`
+    line is simply absent rather than the source being lost. The library answers `GET /api/variants/<movie|tv>/…`
     with what its own resolution found (so the list cannot disagree with what plays) and a
     pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>`. CNO only lists
     its 720p-and-up rungs (`CNO_MIN_HEIGHT`); its ladder reaches 144p for the same title and a

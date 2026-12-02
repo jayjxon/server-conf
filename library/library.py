@@ -159,6 +159,8 @@ FILENAME_BAD_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 URI_ATTR_RE = re.compile(r"""URI=(?:"([^"]+)"|'([^']+)')""")
 _RESOLUTION_RE = re.compile(r"\bRESOLUTION=(\d+)x(\d+)\b", re.I)
 _BANDWIDTH_RE = re.compile(r"\bBANDWIDTH=(\d+)\b", re.I)
+_CODECS_RE = re.compile(r'\bCODECS="([^"]*)"', re.I)
+_EXTINF_RE = re.compile(r"#EXTINF:([0-9.]+)")
 
 
 class PressError(RuntimeError):
@@ -260,24 +262,71 @@ def _source_label(source: str) -> str:
     return SOURCE_LABELS.get(source.lower(), source.capitalize())
 
 
-def _playlist_qualities(text: str) -> list:
-    """Every (height, bandwidth) a playlist offers.
+def _codec_name(codecs: str) -> str:
+    """The codec a master's CODECS attribute names, as a viewer reads it."""
+    for code in (part.strip().lower() for part in str(codecs or "").split(",")):
+        if code.startswith(("avc1", "avc3")):
+            return "H.264"
+        if code.startswith(("hvc1", "hev1")):
+            return "HEVC"
+        if code.startswith(("dvh1", "dvhe")):
+            return "DV"
+        if code.startswith("av01"):
+            return "AV1"
+    return ""
 
-    A master lists one #EXT-X-STREAM-INF per rendition; a media playlist is a
-    single quality whose height is only known once it is probed, so it is
-    reported as height 0 and the caller labels it "Auto".
+
+def _playlist_seconds(text: str) -> float:
+    """How many seconds of video a media playlist lists (0 when it cannot say)."""
+    total = 0.0
+    for value in _EXTINF_RE.findall(text or ""):
+        try:
+            total += float(value)
+        except ValueError:
+            continue
+    return total
+
+
+def _playlist_rungs(text: str) -> list:
+    """Every rendition a master playlist lists, with what it declares about it.
+
+    A master lists one #EXT-X-STREAM-INF per rendition, followed by its URI; a
+    media playlist is a single quality whose height is only known once it is
+    probed, so it declares none of this and the caller labels it "Auto".
     """
     if not text.lstrip().startswith("#EXTM3U"):
         return []
-    qualities = []
-    for line in text.splitlines():
+    lines = text.splitlines()
+    rungs = []
+    for index, line in enumerate(lines):
         if not line.startswith("#EXT-X-STREAM-INF:"):
             continue
+        uri = ""
+        for following in lines[index + 1:]:
+            following = following.strip()
+            if not following or following.startswith("#"):
+                continue
+            uri = following
+            break
         resolution = _RESOLUTION_RE.search(line)
-        height = int(resolution.group(2)) if resolution else 0
         bandwidth = _BANDWIDTH_RE.search(line)
-        qualities.append((height, int(bandwidth.group(1)) if bandwidth else 0))
+        codecs = _CODECS_RE.search(line)
+        rungs.append(
+            {
+                "height": int(resolution.group(2)) if resolution else 0,
+                "bandwidth": int(bandwidth.group(1)) if bandwidth else 0,
+                "codec": _codec_name(codecs.group(1)) if codecs else "",
+                "uri": uri,
+            }
+        )
+    return rungs
+
+
+def _playlist_qualities(text: str) -> list:
+    """Every (height, bandwidth) a playlist offers."""
+    qualities = [(rung["height"], rung["bandwidth"]) for rung in _playlist_rungs(text)]
     if not qualities and "#EXTINF" in text:
+        # a media playlist states no resolution until it is probed
         qualities.append((0, 0))
     return qualities
 
@@ -1706,14 +1755,26 @@ class App:
                 self.log(f"variants: playlist unreadable: {exc}")
                 return []
         source = self.source.chosen_source or ""
+        rungs = _playlist_rungs(text) or (
+            [{"height": 0, "bandwidth": 0, "codec": "", "uri": ""}]
+            if "#EXTINF" in text
+            else []
+        )
+        seconds = self._duration(variant, text, rungs)
         found = []
-        for height, bandwidth in _playlist_qualities(text):
+        for rung in rungs:
+            bandwidth = rung["bandwidth"]
             found.append(
                 {
                     "source": source,
                     "label": _source_label(source) if source else "Gateway",
-                    "height": _tier_height(height),
+                    "height": _tier_height(rung["height"]),
                     "bandwidth": bandwidth,
+                    "codec": rung["codec"],
+                    # a viewer picks between these by size as much as by
+                    # resolution, and an HLS master states none: estimate it
+                    # from the declared bitrate and the title's own runtime
+                    "size": int(bandwidth * seconds / 8) if bandwidth and seconds else 0,
                 }
             )
         found.sort(key=lambda item: (-(item["height"] or 0), -item["bandwidth"]))
@@ -1725,6 +1786,27 @@ class App:
         )
         self._variant_cache.set(key, found)
         return found
+
+    def _duration(self, master: str, text: str, rungs: list) -> float:
+        """How long the title runs, read from one rendition's own playlist.
+
+        A master lists rungs, not segment lengths, so the first rendition is
+        read for its #EXTINF total; every rung of a title runs the same length,
+        and the sizes in the variant list are estimates off it.
+        """
+        if "#EXT-X-STREAM-INF" not in text:
+            return _playlist_seconds(text)
+        for rung in rungs:
+            if not rung["uri"]:
+                continue
+            url = self.source._cno_home(urljoin(master, rung["uri"]))
+            try:
+                playlist, _base = self.source._text(url)
+            except (PressError, NoSource) as exc:
+                self.log(f"variants: runtime unavailable: {exc}")
+                return 0.0
+            return _playlist_seconds(playlist)
+        return 0.0
 
     def _pin_variant(self, text: str, height: int) -> str:
         """Keep only the rung closest to `height` (the highest one under it)."""
