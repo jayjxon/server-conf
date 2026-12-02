@@ -268,7 +268,7 @@ PENGUPLAY_LABEL_RE = re.compile(r"^\W*PenguPlay\W*", re.I)
 
 
 def trim_penguplay_name(text: str) -> str:
-    """Drop the addon label prefix and the movie-title line from a name."""
+    """Drop the addon label prefix and the movie-title line from a stream."""
     lines = []
     for line in str(text or "").splitlines():
         line = PENGUPLAY_LABEL_RE.sub("", line, count=1).strip()
@@ -852,7 +852,10 @@ class Handler(BaseHTTPRequestHandler):
                 for stream in streams or []:
                     if stream.get("url"):
                         stream["url"] = self._rewrite_uri(stream["url"])
-                    for field in ("name", "title"):
+                    # `description` is where the addon puts the release
+                    # details, and Remux joins whichever of these it is
+                    # given into the one name it lists
+                    for field in ("name", "title", "description"):
                         if isinstance(stream.get(field), str):
                             stream[field] = trim_penguplay_name(stream[field])
                 if streams:
