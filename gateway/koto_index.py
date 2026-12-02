@@ -51,6 +51,23 @@ def _read_cache(path: Path, ttl: float):
     return data if data is not None else None
 
 
+def _tmdb_ids(value) -> list:
+    """The TMDB ids a `themoviedb_id` value names.
+
+    The dataset writes a single id as a number and several as a list: a film
+    usually carries its own plus the TV special it was cut from, and reading
+    the list as one string is why a sixth of the entries never resolved.
+    """
+    values = value if isinstance(value, list) else [value]
+    found = []
+    for item in values:
+        try:
+            found.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return found
+
+
 def _imdb_ids(entry: dict) -> list:
     """Every IMDb id an entry carries, in the dataset's own form."""
     value = entry.get("imdb_id")
@@ -189,11 +206,12 @@ class Index:
             if not mal or not isinstance(ids, dict):
                 continue
             season = (entry.get("season") or {}).get("tmdb", 1)
-            for kind, tmdb in ids.items():
-                if kind not in ("tv", "movie") or not tmdb:
+            for kind, value in ids.items():
+                if kind not in ("tv", "movie"):
                     continue
                 number = season if kind == "tv" else 0
-                seasons.setdefault(f"{kind},{tmdb},{number}", [kind, int(mal)])
+                for tmdb in _tmdb_ids(value):
+                    seasons.setdefault(f"{kind},{tmdb},{number}", [kind, int(mal)])
                 for code in _imdb_ids(entry):
                     imdb.setdefault(f"{code},{number}", [kind, int(mal)])
         return seasons, imdb
