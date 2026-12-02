@@ -52,10 +52,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
-from catalog import Catalog, CatalogError, NoStream, NotFound
+import hls
+from koto import CatalogError, NoStream, NotFound
+from providers import NoSource, ProviderError
+from providers.kotoplay import KotoPlay
 
 DEFAULT_PORT = 8787
-URI_ATTR_RE = re.compile(r"""URI=(?:"([^"]+)"|'([^']+)')""")
 FILENAME_BAD_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
@@ -266,53 +268,9 @@ class StateStore:
             _atomic_json(self.path, data)
 
 
-# --------------------------------------------------------------------------- #
-# signed proxy tokens
-# --------------------------------------------------------------------------- #
-
-class Signer:
-    """Tamper-proof tokens carrying an upstream URL and its Referer."""
-
-    def __init__(self, secret_path: Path):
-        self.path = Path(secret_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            secret = self.path.read_bytes()
-        except OSError:
-            secret = b""
-        if not secret:
-            secret = secrets.token_bytes(32)
-            temp = self.path.with_name(self.path.name + ".tmp")
-            temp.write_bytes(secret)
-            os.replace(temp, self.path)
-            try:
-                os.chmod(self.path, 0o600)
-            except OSError:
-                pass
-        self.secret = secret
-
-    def dumps(self, payload: dict) -> str:
-        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True)
-        body = base64.urlsafe_b64encode(raw.encode("utf-8")).decode().rstrip("=")
-        signature = hmac.new(self.secret, body.encode("ascii"),
-                             hashlib.sha256).digest()
-        return body + "." + base64.urlsafe_b64encode(signature).decode().rstrip("=")
-
-    def loads(self, token: str) -> dict:
-        try:
-            body, encoded = token.split(".", 1)
-            expected = hmac.new(self.secret, body.encode("ascii"),
-                                hashlib.sha256).digest()
-            actual = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
-            if not hmac.compare_digest(expected, actual):
-                raise ValueError("bad signature")
-            raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
-            payload = json.loads(raw.decode("utf-8"))
-        except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("invalid proxy token") from exc
-        if not isinstance(payload, dict) or not isinstance(payload.get("u"), str):
-            raise ValueError("invalid proxy token")
-        return payload
+# signed proxy tokens are the gateway-wide kind: hls.Signer is shared with
+# the library, so a segment URL looks and verifies the same on both services
+Signer = hls.Signer
 
 
 # --------------------------------------------------------------------------- #
@@ -545,14 +503,15 @@ class App:
         self.state = StateStore(Path(state_file).expanduser().resolve())
         self.library = LibraryWriter(media_root, self.public_url)
         self.signer = Signer(cache_dir / "proxy.secret")
-        self._mutation_lock = threading.Lock()
-        self._resolve_lock = threading.Lock()
-        self._resolve_cache = {}
-        # resolved manifest URLs are reused for a while; misses are cached too so
-        # an unavailable episode is not re-resolved on every playback
-        self._resolve_ttl = float(os.environ.get("ANIME_RESOLVE_TTL", "600"))
-        self._resolve_miss_ttl = float(
-            os.environ.get("ANIME_RESOLVE_MISS_TTL", "300")
+        # the KotoPlay side of the source is shared with the library service:
+        # resolution and its cache live in the provider, so the .strm route and
+        # the gateway can never disagree about an episode
+        self.kotoplay = KotoPlay(
+            self.data_dir,
+            base=self.catalog.base,
+            catalog=self.catalog,
+            lang=os.environ.get("ANIME_LANG") or KotoPlay.lang,
+            log=self.log,
         )
         rewritten = self.library.rewrite_stream_urls(
             self.state.load().get("selections") or []
@@ -776,118 +735,84 @@ class App:
             "cache_ttl": self.catalog.ttl,
             "libraries": libraries,
             "selection_count": len(self.selected()),
+            "koto": self.kotoplay.stats(),
         }
 
     def clear_cache(self) -> int:
-        with self._resolve_lock:
-            self._resolve_cache.clear()
         return self.catalog.clear()
 
     # -- playback ----------------------------------------------------------
 
-    @staticmethod
-    def _referer_for(player_link: str, manifest: str) -> str:
-        try:
-            player = urlsplit(player_link)
-            upstream = urlsplit(manifest)
-            if (player.scheme and player.netloc
-                    and player.netloc != upstream.netloc):
-                return f"{player.scheme}://{player.netloc}/"
-        except ValueError:
-            pass
-        return player_link or manifest
-
-    def _remember(self, key, stamp: float, value, referer) -> None:
-        with self._resolve_lock:
-            self._resolve_cache[key] = (stamp, value, referer)
-            if len(self._resolve_cache) > 1024:
-                ttl = max(self._resolve_ttl, self._resolve_miss_ttl)
-                self._resolve_cache = {
-                    entry: cached
-                    for entry, cached in self._resolve_cache.items()
-                    if stamp - cached[0] < ttl
-                }
-
     def resolve_manifest(self, slug: str, number, lang: str):
-        if lang not in ("sub", "dub"):
-            raise ValueError("lang must be sub or dub")
-        key = (slug, str(number), lang)
-        now = time.time()
-        with self._resolve_lock:
-            cached = self._resolve_cache.get(key)
-            if cached:
-                stamp, value, referer = cached
-                ttl = (
-                    self._resolve_ttl if referer is not None
-                    else self._resolve_miss_ttl
-                )
-                if now - stamp < ttl:
-                    if referer is None:
-                        raise value
-                    return value, referer
+        """(manifest, referer) for one episode, resolved by the provider."""
+        return self.kotoplay.resolve_manifest(slug, number, lang)
 
-        show = self.catalog.show(slug)
-        episode = None
-        if str(number).strip().lower() not in ("movie", "", "0"):
-            episode = show.episode(number)
-        if episode is None:
-            episodes = show.episodes
-            if not episodes:
-                missing = NoStream(f"{show.slug} has no episodes")
-                self._remember(key, now, missing, None)
-                raise missing
-            episode = episodes[0]
-        server = episode.server(lang=lang)
-        try:
-            manifest = self.catalog.resolve(server.url)
-        except CatalogError as exc:
-            self.log(f"resolve failed {slug} {number} {lang} "
-                     f"server={server.name}: {exc}")
-            self._remember(key, now, exc, None)
-            raise
-        self.log(f"resolve ok {slug} {number} {lang} server={server.name} "
-                 f"-> {_short_url(manifest)}")
-        referer = self._referer_for(server.url, manifest)
-        self._remember(key, now, manifest, referer)
-        return manifest, referer
+    # -- kotoplay ----------------------------------------------------------
+
+    @staticmethod
+    def koto_lang(value) -> str:
+        lang = str(value or os.environ.get("ANIME_LANG") or "dub").strip().lower()
+        return lang if lang in ("sub", "dub") else "dub"
+
+    def _koto_target(self, kind: str, tmdb, season, episode):
+        """(show, episode number) for one TMDB coordinate."""
+        if kind not in ("movie", "tv"):
+            raise ValueError("kind must be movie or tv")
+        entry = self.kotoplay.index.lookup(kind, tmdb, season)
+        if entry is None:
+            if not self.kotoplay.index.ready:
+                raise NotFound("the kotoplay index is still building")
+            raise NotFound(f"kotoplay has no show for tmdb {tmdb}")
+        if kind == "movie":
+            return entry, "movie"
+        number = int(episode or 1)
+        if entry["episodes"] and number > entry["episodes"]:
+            raise NotFound(
+                f"kotoplay has {entry['episodes']} episodes of {entry['title']}"
+            )
+        return entry, number
+
+    def koto_lookup(self, kind: str, tmdb, season, episode, lang) -> dict:
+        entry, number = self._koto_target(kind, tmdb, season, episode)
+        return {
+            "ok": True,
+            "slug": entry["slug"],
+            "title": entry["title"],
+            "episodes": entry["episodes"],
+            "episode": number,
+            "lang": self.koto_lang(lang),
+        }
+
+    def koto_stream(self, kind: str, tmdb, season, episode, lang):
+        """(manifest, referer) for a TMDB coordinate, audio falling back."""
+        entry, number = self._koto_target(kind, tmdb, season, episode)
+        wanted = self.koto_lang(lang)
+        for candidate in (wanted, "sub" if wanted == "dub" else "dub"):
+            try:
+                return self.resolve_manifest(entry["slug"], number, candidate)
+            except (NoStream, NoSource, ProviderError):
+                continue
+        raise NoStream(f"kotoplay has no {wanted} stream for {entry['title']}")
 
     def rewrite_manifest(self, text: str, base_url: str, referer: str) -> str:
         """Point every variant, segment, map and key back through /p/.
 
         ffmpeg rejects segment URLs without a recognised media extension, so
-        proxied URLs carry a suffix matching what they actually serve.
+        proxied URLs carry a suffix matching what they actually serve. The URI
+        walk itself is hls.rewrite_manifest, which the gateway's other sources
+        use too; only the token payload is this source's (URL plus referer).
         """
-        public = self.public_url.rstrip("/")
-        master = "#EXT-X-STREAM-INF" in text
-
-        def proxy_url(value: str, suffix: str = "") -> str:
-            absolute = urljoin(base_url, value)
-            token = self.signer.dumps({"u": absolute, "r": referer})
-            return f"{public}/p/{token}{suffix}"
-
-        output = []
-        for line in text.splitlines():
-            if not line:
-                output.append(line)
-                continue
-            if line.startswith("#"):
-                if line.startswith("#EXT-X-KEY"):
-                    suffix = ""
-                elif line.startswith("#EXT-X-MAP"):
-                    suffix = ".mp4"
-                elif line.startswith("#EXT-X-MEDIA"):
-                    suffix = (".vtt" if 'TYPE="SUBTITLES"' in line
-                              else ".m3u8")
-                else:
-                    suffix = ".m3u8"
-                output.append(URI_ATTR_RE.sub(
-                    lambda match: 'URI="' + proxy_url(
-                        match.group(1) or match.group(2), suffix) + '"',
-                    line))
-            else:
-                output.append(proxy_url(line.strip(),
-                                        ".m3u8" if master else ".ts"))
-        return "\n".join(output) + "\n"
+        return hls.rewrite_manifest(
+            text,
+            base_url,
+            public_url=self.public_url,
+            signer=self.signer,
+            token_for=lambda url, _suffix: self.signer.dumps(
+                {"u": url, "r": referer}
+            ),
+            # KotoPlay's CDN takes .ts for every segment, fMP4 init included
+            segment_suffix=lambda _text: ".ts",
+        )
 
 
 # --------------------------------------------------------------------------- #
@@ -1001,6 +926,19 @@ class Handler(BaseHTTPRequestHandler):
                     if not slug:
                         return self._error(400, "slug is required")
                     return self._json(200, app.show_detail(slug))
+                if path == "/koto/lookup":
+                    return self._json(
+                        200,
+                        app.koto_lookup(
+                            query.get("kind") or "tv",
+                            query.get("tmdb") or 0,
+                            query.get("season"),
+                            query.get("episode"),
+                            query.get("lang"),
+                        ),
+                    )
+                if path.startswith("/koto/"):
+                    return self._koto(path, query)
                 if path.startswith("/p/"):
                     return self._proxy(token=path[3:])
                 if path.startswith("/play/"):
@@ -1042,6 +980,21 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
     # -- playback ----------------------------------------------------------
+
+    def _koto(self, path: str, query: dict):
+        app = self.server.app
+        parts = [part for part in path.split("/") if part]
+        if len(parts) < 3:
+            return self._error(
+                400, "expected /koto/<movie|tv>/<tmdb>[/<season>/<episode>]"
+            )
+        manifest, referer = app.koto_stream(
+            parts[1], parts[2],
+            parts[3] if len(parts) > 3 else None,
+            parts[4] if len(parts) > 4 else None,
+            query.get("lang"),
+        )
+        return self._proxy_url(manifest, referer)
 
     def _play(self, path: str):
         app = self.server.app

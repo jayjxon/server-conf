@@ -1,8 +1,10 @@
 services:
     anime-library:
         build:
-            context: ../../anime
+            context: ../../gateway
             dockerfile: Dockerfile
+        # the KotoPlay side of the gateway: the same image, a different entrypoint
+        command: ["python3", "anime_library.py", "--host", "0.0.0.0", "--port", "8787"]
         container_name: anime-library
         restart: unless-stopped
         security_opt:
@@ -18,6 +20,9 @@ services:
             # service sees the path, so .strm and manifest URLs stay the same
             ANIME_PUBLIC_URL: https://scraper.${DOMAINNAME}/${PLAY_PATH:?set PLAY_PATH, see example.env}/anime
             ANIME_DATA_DIR: /state
+            # preferred audio when the gateway asks for an episode; a show
+            # without dubs falls back to subs on its own
+            ANIME_LANG: ${ANIME_LANG:-dub}
         volumes:
             - ${APP_ROOT}/media:/data
             - ${APP_ROOT}/anime-library:/state

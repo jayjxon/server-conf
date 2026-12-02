@@ -6,9 +6,14 @@ The public URL is content-keyed:
     /play/movie/{tmdb}
     /play/tv/{tmdb}/{season}/{episode}
 
-It does not name a provider. It asks the configured source services in order
-and returns the first playable HLS manifest. A source can be replaced or
-reimplemented behind its service URL without changing any `.strm` files.
+It does not name a provider. It asks the configured sources in order and
+returns the first playable HLS manifest, so a source can be replaced or
+reimplemented behind its service URL without changing any `.strm` files:
+
+- `library` (CNO, then VidNest) answers every rendition it has of a title;
+
+An optional `/<source>/<height>[/<lang>]` suffix pins one source and rendition,
+which is how each entry in a player's version list reaches its own provider.
 
 Resolved manifests (and misses) are cached for a short TTL so a player that
 re-requests a playlist does not re-run the upstream resolution.
@@ -33,7 +38,7 @@ DEFAULT_PORT = 8790
 USER_AGENT = "gateway/1.0"
 # an item, plus the optional /<source>/<height> that pins one rendition
 MEDIA_PATH_RE = re.compile(
-    r"^/play/(?:movie/\d+|tv/\d+/\d+/\d+)(?:/[A-Za-z0-9_-]+/\d+)?/?$"
+    r"^(/play/(?:movie/\d+|tv/\d+/\d+/\d+))(?:/[A-Za-z0-9_-]+/\d+(?:/[A-Za-z0-9_-]+)?)?/?$"
 )
 SOURCES = (
     (
@@ -77,6 +82,16 @@ class Gateway:
                     if stamp - value[0] < ttl
                 }
 
+    def routes(self, path: str) -> list:
+        """The services to try for a request path, in order.
+
+        The library owns the sources (see `providers/`), so the path is handed
+        over as given, rendition pin included.
+        """
+        if not MEDIA_PATH_RE.match(path):
+            return []
+        return [(name, base + path) for name, base in self.sources]
+
     def resolve(self, path: str):
         """Return (status, body, source) for the first usable source."""
         with self._flight_lock:
@@ -113,10 +128,10 @@ class Gateway:
             "Cache-Control": "no-cache",
         }
         failures = []
-        for name, base in self.sources:
+        for name, url in self.routes(path):
             try:
                 with urlopen(
-                    Request(base + path, headers=headers), timeout=30
+                    Request(url, headers=headers), timeout=30
                 ) as response:
                     body = response.read()
                     if response.status == 200 and body.lstrip().startswith(b"#EXTM3U"):
@@ -196,7 +211,8 @@ def main() -> int:
         log("no source services configured")
     server = GatewayServer(("0.0.0.0", port), app)
     print(f"stream gateway on :{port}", flush=True)
-    print(f"  sources: {', '.join(name for name, _ in app.sources)}", flush=True)
+    print(f"  sources: {', '.join(name for name, _ in app.sources) or 'none'}",
+          flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

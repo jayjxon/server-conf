@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""Unit tests for the gateway's source layer.
+
+    python3 -m unittest gateway/test_providers.py    (from the repo root)
+
+Everything here runs offline: the shared playlist rewriter, the provider
+registry, the KotoPlay provider over a stub catalogue, and the library's front
+door over a stub registry.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import base64  # noqa: E402
+
+import hls  # noqa: E402
+import library  # noqa: E402
+import providers  # noqa: E402
+from providers import cno  # noqa: E402
+from providers import Media, NoSource, Playlist, Registry, Variant  # noqa: E402
+from providers.kotoplay import KotoPlay  # noqa: E402
+
+MASTER = (
+    "#EXTM3U\n"
+    '#EXT-X-STREAM-INF:BANDWIDTH=6109796,RESOLUTION=2592x1080,CODECS="avc1.640032,mp4a.40.2"\n'
+    "/v/cropped.m3u8\n"
+    '#EXT-X-STREAM-INF:BANDWIDTH=3097313,RESOLUTION=1728x720,CODECS="avc1.4d401f,mp4a.40.2"\n'
+    "/v/true720.m3u8\n"
+)
+MEDIA = "#EXTM3U\n#EXTINF:6.0,\nseg1.ts\n#EXTINF:6.0,\nseg2.ts\n#EXT-X-ENDLIST\n"
+FMP4 = '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6.0,\nseg1.m4s\n#EXT-X-ENDLIST\n'
+
+
+def signer():
+    return hls.Signer(pathlib.Path(tempfile.mkdtemp()) / "secret")
+
+
+class HlsTests(unittest.TestCase):
+    def test_master_uris_are_proxied_with_a_playlist_suffix(self):
+        text = hls.rewrite_manifest(
+            MASTER,
+            "https://cdn.example/master.m3u8",
+            public_url="https://x/base",
+            signer=signer(),
+        )
+        lines = [line for line in text.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(len(lines), 2)
+        for line in lines:
+            self.assertTrue(line.startswith("https://x/base/p/"), line)
+            self.assertTrue(line.endswith(".m3u8"), line)
+
+    def test_media_segments_take_the_extension_ffmpeg_needs(self):
+        text = hls.rewrite_manifest(
+            MEDIA, "https://cdn.example/v/1.m3u8",
+            public_url="https://x", signer=signer(),
+        )
+        segment_lines = [
+            line for line in text.splitlines() if line and not line.startswith("#")
+        ]
+        self.assertEqual(len(segment_lines), 2)
+        self.assertTrue(all(line.endswith(".ts") for line in segment_lines))
+
+        text = hls.rewrite_manifest(
+            FMP4, "https://cdn.example/v/1.m3u8",
+            public_url="https://x", signer=signer(),
+        )
+        self.assertIn(".mp4", text)  # the init section
+        self.assertTrue(any(line.endswith(".m4s") for line in text.splitlines()))
+
+    def test_pin_variant_keeps_one_rendition(self):
+        pinned = hls.pin_variant(MASTER, 720)
+        self.assertIn("/v/true720.m3u8", pinned)
+        self.assertNotIn("/v/cropped.m3u8", pinned)
+        # a height between rungs takes the highest one below it
+        self.assertIn("/v/true720.m3u8", hls.pin_variant(MASTER, 1000))
+
+    def test_cap_master_drops_the_top_and_never_all(self):
+        lines = MASTER.splitlines()
+        capped = hls.cap_master(lines, 720)
+        self.assertNotIn("/v/cropped.m3u8", "\n".join(capped))
+        # nothing fits under the cap: the smallest rendition survives
+        capped = hls.cap_master(lines, 240)
+        self.assertEqual(len([line for line in capped if not line.startswith("#")]), 1)
+
+    def test_tokens_round_trip(self):
+        signing = signer()
+        token = signing.dumps({"u": "https://cdn/x.ts", "p": "kotoplay", "r": "https://k/"})
+        self.assertEqual(
+            signing.loads(token),
+            {"u": "https://cdn/x.ts", "p": "kotoplay", "r": "https://k/"},
+        )
+        with self.assertRaises(ValueError):
+            signing.loads(token[:-2] + "aa")
+
+
+class FakeProvider(providers.Provider):
+    def __init__(self, name, variants=(), playlist=None, error=None):
+        self.name = name
+        self.label = name.upper()
+        self._variants = list(variants)
+        self._playlist = playlist
+        self._error = error
+        self.opens = []
+
+    def variants(self, media):
+        if self._error:
+            raise self._error
+        return list(self._variants)
+
+    def open(self, media, variant):
+        self.opens.append(variant)
+        if self._error and not self._variants:
+            raise self._error
+        return self._playlist or Playlist(
+            provider=self.name, text=MASTER, base="https://cdn/master.m3u8"
+        )
+
+
+class RegistryTests(unittest.TestCase):
+    def test_variants_are_merged_best_first(self):
+        registry = Registry([
+            FakeProvider("cno", [Variant("cno", "CNO", height=720, bandwidth=3_000_000)]),
+            FakeProvider("kotoplay", [
+                Variant("kotoplay", "KotoPlay", height=1080, bandwidth=6_000_000, lang="dub"),
+                Variant("kotoplay", "KotoPlay", height=1080, bandwidth=6_000_000, lang="sub"),
+            ]),
+        ])
+        found = registry.variants(Media("series", 1, 1, 1))
+        self.assertEqual([item.height for item in found], [1080, 1080, 720])
+        self.assertEqual({item.lang for item in found}, {"dub", "sub", ""})
+
+    def test_a_broken_provider_does_not_hide_the_others(self):
+        registry = Registry([
+            FakeProvider("broken", error=RuntimeError("down")),
+            FakeProvider("cno", [Variant("cno", "CNO", height=1080)]),
+        ])
+        found = registry.variants(Media("movie", 1))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].source, "cno")
+
+    def test_open_falls_through_to_the_next_provider(self):
+        registry = Registry([
+            FakeProvider("broken", error=NoSource("nothing here")),
+            FakeProvider("kotoplay"),
+        ])
+        playlist = registry.open(Media("series", 1, 1, 1))
+        self.assertEqual(playlist.provider, "kotoplay")
+
+    def test_a_pinned_variant_reaches_only_its_provider(self):
+        cno = FakeProvider("cno", [Variant("cno", "CNO", height=1080)])
+        koto = FakeProvider("kotoplay")
+        registry = Registry([cno, koto])
+        playlist = registry.open(
+            Media("series", 1, 1, 1),
+            Variant("kotoplay", "KotoPlay", height=1080, lang="sub"),
+        )
+        self.assertEqual(playlist.provider, "kotoplay")
+        self.assertEqual(cno.opens, [])
+        self.assertEqual(koto.opens[0].lang, "sub")
+
+    def test_an_unknown_pin_raises_no_source(self):
+        registry = Registry([FakeProvider("cno")])
+        with self.assertRaises(NoSource):
+            registry.open(
+                Media("movie", 1), Variant("nope", "Nope", height=1080)
+            )
+
+    def test_no_providers_raises_with_the_reason(self):
+        registry = Registry([FakeProvider("cno", error=NoSource("blank image"))])
+        with self.assertRaises(NoSource) as caught:
+            registry.open(Media("movie", 1))
+        self.assertIn("blank image", str(caught.exception))
+
+
+class StubServer:
+    def __init__(self, url, name="MegaPlay"):
+        self.url = url
+        self.name = name
+
+
+class StubEpisode:
+    def __init__(self, number, servers):
+        self.number = number
+        self._servers = servers
+
+    def server(self, lang=None, name=None):
+        if lang not in self._servers:
+            raise StubCatalogError(f"no {lang} servers")
+        return StubServer(self._servers[lang])
+
+
+class StubShow:
+    def __init__(self, slug, episode, subs=1, dubs=1):
+        self.slug = slug
+        self._episode = episode
+        self.episodes = [episode]
+        self._data = {"is_sub": subs, "is_dub": dubs}
+
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+
+    def episode(self, number):
+        return self._episode
+
+
+class StubCatalogError(Exception):
+    pass
+
+
+class StubCatalog:
+    base = "https://kotoplay.to"
+
+    def __init__(self, show):
+        self._show = show
+        self.resolved = []
+
+    def show(self, slug):
+        return self._show
+
+    def resolve(self, url):
+        self.resolved.append(url)
+        return "https://cdn.example/master.m3u8"
+
+
+class StubIndex:
+    ready = True
+
+    def __init__(self, slug="show-slug", episodes=12):
+        self.entry = {"slug": slug, "title": "A Show", "episodes": episodes, "mal_id": 42}
+
+    def lookup(self, kind, tmdb, season=None, wait=0):
+        return self.entry
+
+    def stats(self):
+        return {"ready": True}
+
+
+class KotoPlayTests(unittest.TestCase):
+    def build(self, subs=1, dubs=1):
+        episode = StubEpisode(1, {"sub": "https://kotoplay.to/player/s", "dub": "https://kotoplay.to/player/d"})
+        show = StubShow("a-show", episode, subs=subs, dubs=dubs)
+        catalog = StubCatalog(show)
+        provider = KotoPlay(
+            pathlib.Path(tempfile.mkdtemp()), base="https://kotoplay.to",
+            catalog=catalog, log=lambda message: None,
+        )
+        provider._index = StubIndex()
+        provider._text = (
+            lambda url, referer="": MASTER if url.endswith("/master.m3u8") else MEDIA
+        )
+        return provider, catalog
+
+    def test_each_audio_track_is_offered_with_its_own_quality(self):
+        provider, _catalog = self.build()
+        found = provider.variants(Media("series", 1, 1, 1))
+        self.assertEqual({item.lang for item in found}, {"sub", "dub"})
+        self.assertEqual({item.height for item in found}, {1080, 720})
+        self.assertTrue(all(item.label == "KotoPlay" for item in found))
+        # the bitrate and runtime produce a size the list can show
+        self.assertTrue(all(item.size > 0 for item in found))
+
+    def test_a_show_without_dubs_offers_only_subs(self):
+        provider, _catalog = self.build(subs=1, dubs=0)
+        found = provider.variants(Media("series", 1, 1, 1))
+        self.assertEqual({item.lang for item in found}, {"sub"})
+
+    def test_open_resolves_the_track_the_variant_names(self):
+        provider, catalog = self.build()
+        playlist = provider.open(
+            Media("series", 1, 1, 1),
+            Variant("kotoplay", "KotoPlay", height=1080, lang="sub"),
+        )
+        self.assertEqual(playlist.provider, "kotoplay")
+        self.assertEqual(playlist.fields["lang"], "sub")
+        self.assertIn("https://kotoplay.to/player/s", catalog.resolved)
+        self.assertTrue(playlist.text.startswith("#EXTM3U"))
+
+    def test_open_falls_back_to_the_other_track(self):
+        provider, catalog = self.build(subs=1, dubs=0)
+        playlist = provider.open(
+            Media("series", 1, 1, 1),
+            Variant("kotoplay", "KotoPlay", height=720, lang="dub"),
+        )
+        self.assertEqual(playlist.fields["lang"], "sub")
+
+    def test_an_episode_beyond_the_show_is_refused(self):
+        provider, _catalog = self.build()
+        provider._index = StubIndex(episodes=3)
+        with self.assertRaises(NoSource):
+            provider.variants(Media("series", 1, 1, 9))
+
+    def test_a_show_the_source_does_not_have_is_refused(self):
+        provider, _catalog = self.build()
+
+        class Empty:
+            ready = True
+
+            def lookup(self, *args, **kwargs):
+                return None
+
+        provider._index = Empty()
+        with self.assertRaises(NoSource):
+            provider.variants(Media("movie", 999))
+
+
+class PressTests(unittest.TestCase):
+    """The CNO-specific details that stayed in the provider."""
+
+    def build(self, **kwargs):
+        return cno.Press(
+            cno_base=kwargs.pop("cno_base", "https://beta.cno.to"),
+            cno_media_base=kwargs.pop("cno_media_base", "https://cno.to"),
+            **kwargs,
+        )
+
+    def test_rendition_uris_move_to_the_host_that_serves_them(self):
+        press = self.build()
+        self.assertEqual(
+            press._cno_home("https://beta.cno.to/api/v/abc"),
+            "https://cno.to/api/v/abc",
+        )
+        # anything else is passed through untouched
+        self.assertEqual(
+            press._cno_home("https://beta.cno.to/screen/master"),
+            "https://beta.cno.to/screen/master",
+        )
+
+    def test_cno_urls_use_the_curl_transport(self):
+        press = self.build()
+        self.assertTrue(press.cno_transport("https://cno.to/api/v/x"))
+        self.assertFalse(press.cno_transport("https://cdn.example/x"))
+
+    def test_cno_hosts_get_cno_own_referer(self):
+        press = self.build()
+        self.assertEqual(press.referer_for("https://cno.to/api/v/x"), "https://cno.to/")
+        self.assertNotEqual(press.referer_for("https://other/x"), "https://cno.to/")
+
+    def test_wrapped_upstream_headers_are_learned_and_tokenised(self):
+        press = self.build()
+        blob = base64.urlsafe_b64encode(
+            b"Origin=https://vidrock.to|Referer=https://vidrock.to/"
+        ).decode().rstrip("=")
+        url = (
+            "https://s1.flixcdn.cyou/proxy?url=https://vercetti.org/seg/x"
+            f"&data={blob}"
+        )
+        self.assertEqual(press._unwrap(url), "https://vercetti.org/seg/x")
+        self.assertEqual(
+            press.upstream_headers("https://vercetti.org/seg/x"),
+            {"Origin": "https://vidrock.to", "Referer": "https://vidrock.to/"},
+        )
+        payload = press.token("https://vercetti.org/seg/x", "https://vidrock.to/", "")
+        self.assertIn("h", payload)
+
+    def test_cno_tokens_carry_its_referer_and_transport(self):
+        press = self.build()
+        payload = press.token("https://cno.to/api/v/x", "https://vidnest.pro/", "curl")
+        self.assertEqual(payload["r"], "https://beta.cno.to/")
+        self.assertEqual(payload["x"], "curl")
+
+    def test_disabled_cno_is_simply_absent(self):
+        press = self.build(cno_base="", cno_media_base="")
+        self.assertFalse(press.cno_transport("https://cno.to/x"))
+        self.assertEqual(press.stats()["cno_gate"], False)
+        self.assertEqual(press.token("https://cno.to/x", "r", ""), {})
+
+
+class LibraryTests(unittest.TestCase):
+    def build(self, variants=(), provider=None):
+        provider = provider or FakeProvider(
+            "kotoplay",
+            variants or [Variant("kotoplay", "KotoPlay", height=1080, bandwidth=6_000_000, lang="dub")],
+        )
+        registry = Registry([provider])
+        data_dir = pathlib.Path(tempfile.mkdtemp())
+        writer = library.LibraryWriter(
+            data_dir / "media", "https://scraper.example/pat", data_dir / "state.json"
+        )
+        app = library.App(registry, writer, data_dir, max_height=0)
+        return app, provider, writer
+
+    def test_manifest_is_rewritten_and_tokens_name_their_provider(self):
+        app, _provider, _writer = self.build()
+        text = app.manifest("series", 1, season=1, episode=1)
+        self.assertIn("#EXT-X-STREAM-INF", text)
+        uri_line = next(line for line in text.splitlines() if line.startswith("https://"))
+        token = uri_line.rsplit("/p/", 1)[1]
+        for suffix in (".m3u8", ".ts", ".m4s", ".mp4", ".vtt", ".key"):
+            if token.endswith(suffix):
+                token = token[: -len(suffix)]
+                break
+        payload = app.signer.loads(token)
+        self.assertEqual(payload["p"], "kotoplay")
+        self.assertEqual(payload["u"], "https://cdn/v/cropped.m3u8")
+        self.assertIn("r", payload)
+
+    def test_a_pinned_height_hands_back_one_rendition(self):
+        app, provider, _writer = self.build()
+        text = app.manifest(
+            "series", 1, season=1, episode=1, only_source="kotoplay",
+            pin_height=720, lang="dub",
+        )
+        # the pinned master holds one rendition, and its token names the 720 rung
+        self.assertEqual(text.count("#EXT-X-STREAM-INF"), 1)
+        token = text.split("/p/", 1)[1].split("\n", 1)[0]
+        payload = app.signer.loads(token[: -len(".m3u8")])
+        self.assertEqual(payload["u"], "https://cdn/v/true720.m3u8")
+        self.assertEqual(provider.opens[0].lang, "dub")
+        self.assertEqual(provider.opens[0].height, 720)
+
+    def test_variants_are_dicts_a_client_can_read(self):
+        app, _provider, _writer = self.build(
+            [Variant("kotoplay", "KotoPlay", height=1080, width=1920,
+                     bandwidth=6_000_000, codec="H.264", level=40,
+                     size=4_000_000_000, lang="sub")]
+        )
+        found = app.variants("series", 1, 1, 1)
+        self.assertEqual(found[0]["lang"], "sub")
+        self.assertEqual(found[0]["codec"], "H.264")
+        self.assertEqual(found[0]["source"], "kotoplay")
+
+    def test_variants_are_cached(self):
+        app, provider, _writer = self.build()
+        app.variants("series", 1, 1, 1)
+        app.variants("series", 1, 1, 1)
+        self.assertEqual(len(provider.opens), 0)  # variants() asks variants(), not open()
+
+    def test_config_reports_every_provider(self):
+        app, _provider, _writer = self.build()
+        config = app.config()
+        self.assertEqual(config["sources"], ["kotoplay"])
+        self.assertIn("prefetch", config)
+        self.assertIn("providers", config)
+
+    def test_a_missing_rendition_is_a_404_not_a_crash(self):
+        app, _provider, _writer = self.build(
+            provider=FakeProvider("kotoplay", error=NoSource("no show"))
+        )
+        with self.assertRaises(NoSource):
+            app.manifest("series", 1, season=1, episode=1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+"""The sources behind the library's stable playback URL.
+
+The library serves `.strm` files and HLS manifests; a provider is where those
+bytes actually come from. For one TMDB coordinate every provider answers the
+same two questions:
+
+    variants(media)          what it can offer: quality, codec, size, language
+    open(media, variant)     one playable playlist
+
+and owns the fewer source-specific details behind them: what a proxy token has to
+carry, and how a rendition is fetched. The gateway in front of the library only
+ever sees a playlist, so a source can be replaced or added without touching a
+`.strm` file: adding one is a module here and a line in `Registry.from_env`.
+
+Language: a Japanese-anime source can offer both audio tracks, and an HLS master
+states nothing of the sort, so `Variant.lang` is `"sub"`/`"dub"` for a source
+that knows, and empty for one that does not. The proxy carries the same value so
+a player that fetches a rendition directly gets that track.
+
+Only the Python standard library is used.
+"""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+# The heights a client recognises. Upstream encodes are letterboxed crops of one
+# of these (a 2.39:1 4K arrives as 3840x1600, its 1080 rung as 1920x800), so a
+# rendition is labelled with the tier it belongs to instead of the row count the
+# crop happens to have.
+HEIGHT_TIERS = (144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
+LANGUAGES = ("sub", "dub")
+
+FILENAME_BAD_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESOLUTION_RE = re.compile(r"\bRESOLUTION=(\d+)x(\d+)\b", re.I)
+_BANDWIDTH_RE = re.compile(r"\bBANDWIDTH=(\d+)\b", re.I)
+_CODECS_RE = re.compile(r'\bCODECS="([^"]*)"', re.I)
+_EXTINF_RE = re.compile(r"#EXTINF:([0-9.]+)")
+_MASTER_FLAG = "#EXT-X-STREAM-INF"
+
+
+def safe_name(value, limit: int = 120) -> str:
+    text = FILENAME_BAD_RE.sub(" ", str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip(" .")
+    return text[:limit].rstrip(" .") or "Untitled"
+
+
+def playlist_rungs(text: str) -> list:
+    """Every rendition a master playlist lists, with what it declares about it.
+
+    A master lists one `#EXT-X-STREAM-INF` per rendition, followed by its URI; a
+    media playlist is a single quality whose height is only known once it is
+    probed, so it declares none of this and the caller labels it "Auto".
+    """
+    if not text.lstrip().startswith("#EXTM3U"):
+        return []
+    lines = text.splitlines()
+    rungs = []
+    for index, line in enumerate(lines):
+        if not line.startswith("#EXT-X-STREAM-INF:"):
+            continue
+        uri = ""
+        for following in lines[index + 1:]:
+            following = following.strip()
+            if not following or following.startswith("#"):
+                continue
+            uri = following
+            break
+        resolution = _RESOLUTION_RE.search(line)
+        bandwidth = _BANDWIDTH_RE.search(line)
+        codecs = _CODECS_RE.search(line)
+        rungs.append(
+            {
+                "height": int(resolution.group(2)) if resolution else 0,
+                "width": int(resolution.group(1)) if resolution else 0,
+                "bandwidth": int(bandwidth.group(1)) if bandwidth else 0,
+                "codec": codec_name(codecs.group(1)) if codecs else "",
+                "level": avc_level(codecs.group(1)) if codecs else 0,
+                "uri": uri,
+            }
+        )
+    return rungs
+
+
+def playlist_qualities(text: str) -> list:
+    """Every (height, bandwidth) a playlist offers."""
+    qualities = [(rung["height"], rung["bandwidth"]) for rung in playlist_rungs(text)]
+    if not qualities and "#EXTINF" in text:
+        # a media playlist states no resolution until it is probed
+        qualities.append((0, 0))
+    return qualities
+
+
+def origin(url: str) -> str:
+    """The scheme and host of a URL, as `Origin` wants it."""
+    parts = urlsplit(url)
+    return (
+        f"{parts.scheme}://{parts.netloc}"
+        if parts.scheme and parts.netloc
+        else ""
+    )
+
+
+def playlist_seconds(text: str) -> float:
+    """How many seconds of video a media playlist lists (0 when it cannot say)."""
+    total = 0.0
+    for value in _EXTINF_RE.findall(text or ""):
+        try:
+            total += float(value)
+        except ValueError:
+            continue
+    return total
+
+
+def codec_name(codecs: str) -> str:
+    """The codec a master's CODECS attribute names, as a viewer reads it."""
+    for code in (part.strip().lower() for part in str(codecs or "").split(",")):
+        if code.startswith(("avc1", "avc3")):
+            return "H.264"
+        if code.startswith(("hvc1", "hev1")):
+            return "HEVC"
+        if code.startswith(("dvh1", "dvhe")):
+            return "DV"
+        if code.startswith("av01"):
+            return "AV1"
+    return ""
+
+
+def avc_level(codecs: str) -> int:
+    """The AVC level a CODECS string declares, as level x10 (0 when not AVC).
+
+    `avc1.640032` is High profile, level 0x32 = 50 = L5.0: a 2592-wide encode
+    that no 1080p decoder takes, which is why the declared level has to reach
+    the client and not just the codec name.
+    """
+    for code in (part.strip() for part in str(codecs or "").split(",")):
+        if code.lower().startswith(("avc1.", "avc3.")) and len(code) >= 10:
+            try:
+                return int(code[-2:], 16)
+            except ValueError:
+                continue
+    return 0
+
+
+def tier_height(height: int) -> int:
+    """The standard resolution a declared height belongs to (0 when unstated)."""
+    if not height:
+        return 0
+    for tier in HEIGHT_TIERS:
+        if height <= tier:
+            return tier
+    return HEIGHT_TIERS[-1]
+
+
+def looks_like_media(head: bytes) -> bool:
+    """True when a segment starts with a video container, not a placeholder.
+
+    Some upstreams answer with a PNG/JPEG fallback (hotlink or missing source)
+    inside a playlist full of otherwise plausible segment URLs.
+    """
+    if not head:
+        return False
+    if (
+        head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith(b"\xff\xd8\xff")
+        or head[:6] in (b"GIF87a", b"GIF89a")
+        or head.lstrip().startswith(b"<")
+    ):
+        return False
+    if head.startswith(b"\x47"):
+        return True
+    # fMP4: the init segment starts with ftyp, media segments with moof/styp
+    if len(head) >= 8 and head[4:8] in (b"ftyp", b"moof", b"styp", b"sidx"):
+        return True
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return True
+    # a TS stream may begin mid-packet; two 0x47 sync bytes 188 apart are a
+    # reliable signal, and the image check above already rejected placeholders
+    for index in range(min(len(head), 3 * 188)):
+        if (
+            head[index] == 0x47
+            and index + 188 < len(head)
+            and head[index + 188] == 0x47
+        ):
+            return True
+    return False
+
+
+def allowed_url(url: str) -> bool:
+    """Allow public HTTPS hosts; the proxy tokens are signed by the library."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not host:
+        return False
+    if parts.username or parts.password:
+        return False
+    if host in ("localhost", "localhost.localdomain"):
+        return False
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return not host.endswith(".local")
+    return not (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_reserved
+        or address.is_multicast
+    )
+
+
+class ProviderError(RuntimeError):
+    """A source answered, but not with something this library can use.
+
+    `transient` marks a failure worth retrying (a 5xx, a timeout, a dropped
+    connection); a 404 or a "no result" payload is not, and retrying it just
+    doubles the latency of every miss.
+    """
+
+    def __init__(self, message: str, transient: bool = False):
+        super().__init__(message)
+        self.transient = transient
+
+
+class NoSource(ProviderError):
+    """No playable HLS source exists for the requested title/episode."""
+
+
+def encode_payload(payload: dict) -> str:
+    """URL-safe base64 of a JSON token payload, without padding."""
+    import json
+
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode().rstrip("=")
+
+
+def decode_payload(blob: str) -> dict:
+    """The JSON token payload a base64 blob carries."""
+    import json
+
+    raw = base64.urlsafe_b64decode(blob + "=" * (-len(blob) % 4))
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("invalid payload")
+    return payload
+
+
+@dataclass
+class Media:
+    """One TMDB coordinate."""
+
+    kind: str                     # "movie" or "series"
+    tmdb: int
+    season: int | None = None
+    episode: int | None = None
+    title: str = ""
+
+    @property
+    def media_type(self) -> str:
+        return "tv" if self.kind == "series" else "movie"
+
+
+@dataclass
+class Variant:
+    """One rendition a provider offers, with everything the player is told."""
+
+    source: str                    # provider key, e.g. "cno"
+    label: str                     # as a viewer reads it, e.g. "CNO"
+    height: int = 0
+    width: int = 0
+    bandwidth: int = 0
+    codec: str = ""
+    level: int = 0
+    size: int = 0
+    lang: str = ""                 # "sub"/"dub" for a source that knows
+
+    @property
+    def quality(self) -> str:
+        return f"{self.height}p" if self.height else "Auto"
+
+    def as_dict(self) -> dict:
+        return {
+            "source": self.source,
+            "label": self.label,
+            "height": self.height,
+            "width": self.width,
+            "bandwidth": self.bandwidth,
+            "codec": self.codec,
+            "level": self.level,
+            "size": self.size,
+            "lang": self.lang,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Variant":
+        return cls(
+            source=str(data.get("source") or ""),
+            label=str(data.get("label") or ""),
+            height=int(data.get("height") or 0),
+            width=int(data.get("width") or 0),
+            bandwidth=int(data.get("bandwidth") or 0),
+            codec=str(data.get("codec") or ""),
+            level=int(data.get("level") or 0),
+            size=int(data.get("size") or 0),
+            lang=str(data.get("lang") or ""),
+        )
+
+
+@dataclass
+class Playlist:
+    """A resolved master playlist and how to reach its renditions."""
+
+    provider: str
+    text: str
+    base: str
+    referer: str = ""
+    transport: str = ""
+    # the rendition to hand the player when the manifest is pinned to one
+    height: int = 0
+    fields: dict = field(default_factory=dict)
+
+
+class Provider:
+    """One source behind the library. Subclasses fill these in."""
+
+    name = ""
+    label = ""
+    kinds = ("movie", "series")
+
+    def variants(self, media: Media) -> list:
+        """What this source offers for one coordinate (may be empty)."""
+        raise NotImplementedError
+
+    def open(self, media: Media, variant: Variant | None) -> Playlist:
+        """One playable master playlist, or raise `NoSource`."""
+        raise NotImplementedError
+
+    def token(self, url: str, referer: str, transport: str) -> dict:
+        """Extra proxy-token fields this source's renditions need."""
+        return {}
+
+    def fetch(self, url: str, referer: str, transport: str,
+              extra: dict | None = None, byte_range: str = "") -> tuple:
+        """(content type, body) for one playlist or segment URL."""
+        raise NotImplementedError
+
+    def fetch_text(self, url: str, referer: str, transport: str,
+                   extra: dict | None = None) -> str:
+        """The text of one playlist URL."""
+        raise NotImplementedError
+
+    def stats(self) -> dict:
+        return {}
+
+
+class Registry:
+    """The providers to try, in order."""
+
+    def __init__(self, providers, log=None):
+        self.providers = [provider for provider in providers if provider]
+        self.log = log or (lambda message: None)
+        self._by_name = {provider.name: provider for provider in self.providers}
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._by_name
+
+    def get(self, name: str) -> Provider | None:
+        return self._by_name.get(name)
+
+    def variants(self, media: Media) -> list:
+        """Every provider's renditions for one coordinate, best first.
+
+        A provider that cannot answer is skipped rather than failing the list:
+        one source being down must not hide the others' renditions.
+        """
+        found = []
+        for provider in self.providers:
+            if media.kind not in provider.kinds:
+                continue
+            try:
+                found.extend(provider.variants(media))
+            except Exception as exc:  # a source that is down is simply absent
+                self.log(
+                    f"variants: {provider.name} unavailable for "
+                    f"{media.kind} {media.tmdb}: {type(exc).__name__}: {exc}"
+                )
+        # best rendition first; ties keep the providers' own order, which is
+        # the order they are configured in
+        found.sort(key=lambda variant: (-(variant.height or 0), -variant.bandwidth))
+        return found
+
+    def open(self, media: Media, variant: Variant | None = None) -> Playlist:
+        """The first provider that has a playable playlist for a coordinate.
+
+        `variant` pins one source and rendition; without one every provider is
+        asked in order, so adding a source never has to change a `.strm` file.
+        """
+        if variant is not None:
+            provider = self.get(variant.source)
+            if provider is None:
+                raise NoSource(f"no provider named {variant.source!r}")
+            return provider.open(media, variant)
+        failures = []
+        for provider in self.providers:
+            if media.kind not in provider.kinds:
+                continue
+            try:
+                return provider.open(media, None)
+            except Exception as exc:
+                failures.append(f"{provider.name}: {exc}")
+        raise NoSource(
+            f"no HLS stream for {media.media_type} {media.tmdb}"
+            + (f" S{media.season:02d}E{media.episode:02d}"
+               if media.season is not None and media.episode is not None else "")
+            + (f": {'; '.join(failures)}" if failures else "")
+        )
+
+    def stats(self) -> dict:
+        stats = {}
+        for provider in self.providers:
+            try:
+                stats[provider.name] = provider.stats()
+            except Exception as exc:
+                stats[provider.name] = {"error": f"{type(exc).__name__}: {exc}"}
+        return stats
+
+
+class Cache:
+    """Small TTL map: a resolved answer reused for a few minutes."""
+
+    def __init__(self, ttl: float, size: int = 1024):
+        self.ttl = ttl
+        self.size = size
+        self._items = {}
+        self._lock = threading.Lock()
+
+    def get(self, key):
+        now = time.time()
+        with self._lock:
+            entry = self._items.get(key)
+            if not entry:
+                return None
+            stamp, value = entry
+            if now - stamp >= self.ttl:
+                self._items.pop(key, None)
+                return None
+            return value
+
+    def clear(self) -> int:
+        with self._lock:
+            count = len(self._items)
+            self._items.clear()
+        return count
+
+    def set(self, key, value) -> None:
+        with self._lock:
+            self._items[key] = (time.time(), value)
+            if len(self._items) > self.size:
+                oldest = sorted(self._items.items(), key=lambda pair: pair[1][0])
+                for stale, _ in oldest[: len(self._items) - self.size]:
+                    self._items.pop(stale, None)
+
+
+def int_env(*names, default=None):
+    value = _env(*names)
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _env(*names, default=None):
+    for name in names:
+        value = os.environ.get(name)
+        if value:
+            return value
+    return default

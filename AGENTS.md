@@ -376,7 +376,33 @@ Known gaps, currently deliberate rather than fixed:
 
 ## Library and the stream gateway
 
--   `library/library.py` sends `x-player-key` to VidNest. That key is a single
+-   `gateway/` is the whole codebase and one image: `stream_gateway.py` (the public, content-keyed
+    front door), `library.py` (the request tree, `/api/variants` and the proxy), `koto.py` +
+    `anime_library.py` (the KotoPlay client and its `.strm` service), and `providers/`, which is
+    where the sources live. The `stream-gateway`, `library` and `anime-library` compose services
+    run that image with a different `command`.
+-   A source is a `Provider` in `providers/` — `cno.py` for the press mirrors and CNO,
+    `kotoplay.py` for anime — and answers two questions for a TMDB coordinate: `variants(media)`
+    (quality, codec, bitrate, estimated size, audio track) and `open(media, variant)` (a
+    `Playlist`: manifest text, base URL, referer, transport). It also owns what a proxy token has
+    to carry (`token`) and how one of its URLs is fetched (`fetch`/`fetch_text`), so the library
+    never has to learn a source's quirks. Adding one is a module and one entry in
+    `library.build_registry`.
+-   A pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>[/<lang>]`. The audio
+    track is in the path, not the query, because Remux dedupes a plain-HTTP stream by URL with
+    the query stripped and KotoPlay offers sub and dub at the same quality. Proxy tokens carry
+    the provider (`p`), so `/p/…` dispatches to the `fetch` that served the playlist.
+-   `hls.py` holds the shared playlist plumbing: the signed token (`Signer`), the URI walk
+    (`rewrite_manifest`, with hooks for a token payload, a rendition cap, a segment callback and
+    the per-line suffix ffmpeg needs), `pin_variant` and `cap_master`. Both providers rewrite
+    through it; the library supplies the public URL and the signer.
+-   KotoPlay has no lookup by TMDB or MAL id (`/data/anime` takes a slug only), so
+    `koto_index.Index` bridges it: the anime-lists dataset (`ANIME_LISTS_URL`) maps
+    `(kind, tmdb, season)` to a MAL id, and a scan of `/data/browse` (empty keyword lists the
+    whole catalogue, 30 per page, ~350 pages in a few seconds) maps that to a slug. Both are
+    cached under `ANIME_DATA_DIR` on a TTL and the index warms in the background on first use;
+    `/api/config` reports its counts and any error.
+-   `gateway/providers/cno.py` sends `x-player-key` to VidNest. That key is a single
     fixed constant compiled into VidNest's own bundle
     (`https://vidnest.pro/assets/index-<hash>.js`); there is no endpoint that issues keys, and
     a generated one is rejected (`401`). `PRESS_PLAYER_KEY` only exists to override the
@@ -605,7 +631,7 @@ Gotchas worth remembering before editing any of it:
 -   An import is incremental and resumable: run **Refresh Library** again from the dashboard
     (or `POST /scheduledtasks/running/RefreshLibrary` with an admin token) and it fills in what
     is missing. Counts at the time of writing: 2,851 movies, 463 series, 278k episodes.
--   Upstream fetches in `library/` go through a keep-alive pool (`UpstreamPool`), because a
+-   Upstream fetches in `providers/cno.py` go through a keep-alive pool (`UpstreamPool`), because a
     segment every few seconds otherwise pays a fresh TLS handshake each time. A response is
     only returned to the pool when it was read whole; a `limit`ed or failed read closes it, so
     a short body can never be mistaken for the head of the next response. Retries are limited
