@@ -32,14 +32,11 @@ file, or be importable on PYTHONPATH.
 from __future__ import annotations
 
 import argparse
-import base64
 import gzip
 import hashlib
-import hmac
 import json
 import os
 import re
-import secrets
 import sys
 import threading
 import time

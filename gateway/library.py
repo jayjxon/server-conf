@@ -40,9 +40,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlsplit
-from urllib.request import Request, urlopen
 from xml.sax.saxutils import escape as xml_escape
 
 import hls
@@ -566,7 +564,8 @@ class App:
         self.log(
             f"variants: {media.media_type} {media.tmdb} -> "
             + ", ".join(
-                f"{item['height']}p {item['label']}"
+                f"{item['height']}p {item['label']}" if item["height"] else
+                f"auto {item['label']}"
                 + (f" {item['lang']}" if item["lang"] else "")
                 for item in found
             )
