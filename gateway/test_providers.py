@@ -359,6 +359,12 @@ class KotoPlayTests(unittest.TestCase):
         # the bitrate and runtime produce a size the list can show
         self.assertTrue(all(item.size > 0 for item in found))
 
+    def test_a_movie_plays_its_only_episode(self):
+        provider, catalog = self.build()
+        found = provider.variants(Media("movie", 1))
+        self.assertTrue(found)
+        self.assertIn("https://kotoplay.to/player/d", catalog.resolved)
+
     def test_a_show_without_dubs_offers_only_subs(self):
         provider, _catalog = self.build(subs=1, dubs=0)
         found = provider.variants(Media("series", 1, 1, 1))
