@@ -168,6 +168,47 @@ def _size(size: int) -> str:
     return f"~{gib:.2f} GB" if gib >= 1 else f"~{size / (1024 ** 2):.0f} MB"
 
 
+# The living-room boxes this stack is watched on: an Apple TV 4K and a Roku
+# Streambar SE. A source only earns the mark when both play it as-is — H.264 up
+# to 1080p, HEVC up to 4K, no AV1, no Dolby Vision (the Streambar has none, and
+# a DV title shows a cast rather than falling back) — and inside a bitrate the
+# Streambar's Wi-Fi can carry.
+TV_MARK = "\U0001f4fa "  # 📺, in front of a source's first line
+TV_MAX_BPS = 25_000_000
+
+
+def _tv_height(text: str) -> int:
+    """The resolution a details line declares, as a row count (0 when unstated)."""
+    if re.search(r"\b(4k|uhd|2160p)\b", text, re.I):
+        return 2160
+    found = re.search(r"\b(\d{3,4})p\b", text, re.I)
+    return int(found.group(1)) if found else 0
+
+
+def tv_playable(details: str) -> bool:
+    """True when the TV boxes play a source without a transcode.
+
+    `details` is a source's detail line — resolution, transport, release type,
+    codec, dynamic range and bitrate, in the addon's own order.
+    """
+    text = str(details or "")
+    height = _tv_height(text)
+    if not height or height > 2160:
+        return False
+    lower = text.lower()
+    if re.search(r"\bav1\b", lower):
+        return False
+    if re.search(r"\b(dv|dovi|dolby vision)\b", lower):
+        return False
+    if height > 1080 and not re.search(r"\b(hevc|h\.?265|x265)\b", lower):
+        # 4K is an HEVC rung on both boxes; a 4K H.264 encode is a no-go
+        return False
+    rate = re.search(r"~?\s*([0-9]+(?:\.[0-9]+)?)\s*mbps", lower)
+    if rate and float(rate.group(1)) * 1_000_000 > TV_MAX_BPS:
+        return False
+    return True
+
+
 def gateway_name(quality: str, source: str, variant: dict) -> str:
     """A gateway source block, in the shape the PenguPlay addon uses.
 
@@ -175,6 +216,8 @@ def gateway_name(quality: str, source: str, variant: dict) -> str:
     their own lines; the gateway used to offer nothing but "1080p • CNO". The
     label and movie-title lines PenguPlay leads with are deliberately absent
     from both: Remux already shows the item, and the proxy trims them there.
+    The provider sits on the first line, so there is no "Source:" line to
+    repeat it.
     """
     details = [quality, "HLS"]
     codec = variant.get("codec") or ""
@@ -183,11 +226,9 @@ def gateway_name(quality: str, source: str, variant: dict) -> str:
     rate = _rate(variant.get("bandwidth") or 0)
     if rate:
         details.append(rate)
-    lines = [
-        f"{quality} • {source}",
-        "\U0001f39e\ufe0f " + " • ".join(details),
-        f"\U0001f6f0\ufe0f Source: {source}",
-    ]
+    line = " • ".join(details)
+    mark = TV_MARK if tv_playable(line) else ""
+    lines = [f"{mark}{quality} • {source}", "\U0001f39e\ufe0f " + line]
     size = _size(variant.get("size") or 0)
     if size:
         lines.append(f"\U0001f4be {size}")
@@ -268,11 +309,13 @@ PENGUPLAY_LABEL_RE = re.compile(r"^\W*PenguPlay\W*", re.I)
 
 
 def trim_penguplay_name(text: str) -> str:
-    """Drop the addon label prefix and the movie-title line from a stream."""
+    """Drop a stream's addon label, movie-title and repeated source lines."""
     lines = []
     for line in str(text or "").splitlines():
         line = PENGUPLAY_LABEL_RE.sub("", line, count=1).strip()
-        if not line or line.startswith("\U0001f37f"):
+        if not line or line.startswith(("\U0001f37f", "\U0001f6f0")):
+            # 🍿 is the movie title Remux already shows above the list, 🛰️ the
+            # provider the first line already names
             continue
         lines.append(line)
     return "\n".join(lines)
@@ -852,12 +895,17 @@ class Handler(BaseHTTPRequestHandler):
                 for stream in streams or []:
                     if stream.get("url"):
                         stream["url"] = self._rewrite_uri(stream["url"])
+                    # only `description` carries the codec, bitrate and
+                    # resolution, so the mark is decided before the trim
+                    details = stream.get("description") or stream.get("title") or ""
                     # `description` is where the addon puts the release
                     # details, and Remux joins whichever of these it is
                     # given into the one name it lists
                     for field in ("name", "title", "description"):
                         if isinstance(stream.get(field), str):
                             stream[field] = trim_penguplay_name(stream[field])
+                    if stream.get("name") and tv_playable(details):
+                        stream["name"] = TV_MARK + stream["name"]
                 if streams:
                     payload["streams"] = sorted(streams, key=stream_rank)
                 body = json.dumps(payload, separators=(",", ":")).encode("utf-8")

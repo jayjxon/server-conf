@@ -527,10 +527,16 @@ streams from another.
         then `🍿 Resident Evil (2026)`, then `🎞️ 1080p • HLS • WEB-DL • DV • HDR10 • ~2.0 Mbps`,
         `🛰️ Source: 2Peckle`, `💾 1.29 GB`. The addon splits it: the label and quality are
         `name`, the rest is `description` (not `title`), and Remux joins both into the one name
-        it lists. The proxy drops the label prefix and the `🍿` line from
-        `name`/`title`/`description` (`trim_penguplay_name`) and keeps the details: Remux already shows
-        the item above the list, and five lines per source is hard to scan on a TV. The first
-        line keeps its resolution token, which is what `stream_rank` sorts the list on.
+        it lists. The proxy drops the label prefix, the `🍿` line and the `🛰️ Source:` line
+        (which only repeats the provider on the first line) from `name`/`title`/`description`
+        (`trim_penguplay_name`) and keeps the details: Remux already shows the item above the
+        list, and five lines per source is hard to scan on a TV. The first line keeps its
+        resolution token, which is what `stream_rank` sorts the list on.
+    -   A leading `📺` marks a source both living-room boxes play as-is (`tv_playable`, applied in
+        the proxy and in `gateway_name`): H.264 up to 1080p, HEVC up to 4K, no AV1, no Dolby
+        Vision — the Roku Streambar SE has none, and a DV title shows a cast on it instead of
+        falling back — and no more than `TV_MAX_BPS` (25 Mbps). It reads the detail line, so a
+        source whose line names no codec or bitrate is judged on resolution alone.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
         URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
         the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
@@ -608,11 +614,13 @@ Gotchas worth remembering before editing any of it:
     streams do, in the same shape and minus the label and movie title:
 
     ```
-    1080p • CNO
+    📺 1080p • CNO
     🎞️ 1080p • HLS • H.264 • ~5.2 Mbps
-    🛰️ Source: CNO
     💾 ~2.79 GB
     ```
+
+    The `📺` is the same mark the PenguPlay entries carry (see above); there is no `🛰️ Source:`
+    line because the first line already names the provider.
 
     Codec comes from the master's `CODECS` (`_codec_name`), bitrate from its `BANDWIDTH`, and
     the size is an **estimate** — declared bitrate × runtime, marked with `~` because an HLS
