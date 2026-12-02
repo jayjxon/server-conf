@@ -30,6 +30,9 @@ zellij pane is running freebuff, so it arrives in the session as a message from 
 -   **Acknowledge what arrives.** When a message comes from the watch, confirm it in the same
     turn through `turnbell-say` ("got it — doing X"), so the sender knows it landed and knows
     what is happening to it.
+-   **Every prompt that arrives over Slack gets a Slack message back.** Send it as the first
+    thing in the turn, before the work starts and not only when it finishes — even a one-line
+    "on it". A prompt with no message back reads as one that was never received.
 -   No `turnbell:` prefix on the text: the DM is already turnbell.
 
 ## Running things here
