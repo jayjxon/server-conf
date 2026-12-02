@@ -1114,15 +1114,15 @@ def build_registry(args, data_dir: Path) -> Registry:
         log_fn(f"press unavailable: {type(exc).__name__}: {exc}")
     if args.anime_catalog_base:
         try:
-            sources.append(
-                KotoPlay(
-                    Path(args.anime_data_dir or data_dir / "anime"),
-                    base=args.koto_base,
-                    lists_url=args.anime_lists_url or "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json",
-                    lang=args.koto_lang,
-                    log=log_fn,
-                )
+            kotoplay = KotoPlay(
+                Path(args.anime_data_dir or data_dir / "anime"),
+                base=args.koto_base,
+                lists_url=args.anime_lists_url or "https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json",
+                lang=args.koto_lang,
+                log=log_fn,
             )
+            kotoplay.start()
+            sources.append(kotoplay)
         except Exception as exc:
             log_fn(f"kotoplay unavailable: {type(exc).__name__}: {exc}")
     return Registry(sources, log=log_fn)

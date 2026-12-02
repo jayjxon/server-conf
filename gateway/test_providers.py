@@ -375,6 +375,12 @@ class KotoPlayTests(unittest.TestCase):
         provider._tracks = lambda *args: self.fail("re-resolved")
         self.assertEqual(len(provider.subtitles("tt0000001", 1, 1)), 2)
 
+    def test_stats_read_the_index_through_the_property(self):
+        # reading the private attribute reported "never ready" and left the
+        # build to the first play
+        provider, _catalog = self.build()
+        self.assertEqual(provider.stats()["index"], {"ready": True})
+
     def test_subtitles_for_an_unknown_show_are_empty(self):
         provider, _catalog = self.build()
 
