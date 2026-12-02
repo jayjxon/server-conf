@@ -107,6 +107,17 @@ EMPTY_STREAM_LISTS = (b'{"streams":[]}', b'{"streams": []}')
 _PLAYLISTS: dict[str, tuple[float, bytes]] = {}
 _PLAYLISTS_LOCK = threading.Lock()
 PLAYLIST_TTL = float(os.environ.get("PENGUPLAY_PLAYLIST_TTL") or 30)
+# A master whose rungs the provider deleted still lists them. ffprobe reads a
+# master it cannot load a variant from as a source with no streams at all, and
+# remux answers that with a transcode of nothing rather than the next source:
+# the client shows no picture and never falls through (Cinejoy's 1080p HLS
+# entry for Project Hail Mary, 2026-12-02 -- every child playlist answered
+# `404 Removed` from the CDN itself). Ask a rung before handing the master
+# over, and fail the play when every rung asked is gone. Only 404/410 counts:
+# a slow or unreachable check must never cost a source that would have played.
+MASTER_CHECK_TIMEOUT = float(os.environ.get("PENGUPLAY_MASTER_CHECK_TIMEOUT") or 4)
+MASTER_CHECK_RUNGS = int(os.environ.get("PENGUPLAY_MASTER_CHECK_RUNGS") or 2)
+MASTER_CHECK_DEAD = (404, 410)
 
 
 def _playlist_get(key: str):
@@ -364,6 +375,87 @@ def penguplay_resource(path: str) -> dict | None:
     """
     match = PENGUPLAY_RESOURCE_RE.match(path)
     return decode_penguplay_token(match.group(1)) if match else None
+
+
+def rung_uris(text: str) -> list[str]:
+    """The variant playlists a master lists, in the order it lists them."""
+    uris = []
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        if not line.startswith("#EXT-X-STREAM-INF"):
+            continue
+        uri = next(
+            (
+                rest.strip()
+                for rest in lines[index + 1 :]
+                if rest.strip() and not rest.startswith("#")
+            ),
+            "",
+        )
+        if uri:
+            uris.append(uri)
+    return uris
+
+
+def upstream_target(uri: str, base: dict | None = None) -> tuple[str, dict] | None:
+    """The upstream URL and headers a playlist URI really stands for.
+
+    The same mapping `Handler._rewrite_uri` applies: a provider resource token
+    names the CDN that serves the file, so that CDN is what has to be asked.
+    """
+    if uri.startswith(("http://", "https://")):
+        parts = urlsplit(uri)
+        if parts.netloc != "pengu.uk":
+            return uri, {}
+        inner = unwrap_penguplay_direct(uri)
+        if inner:
+            return inner, {}
+        resource = penguplay_resource(parts.path)
+        if resource:
+            return resource["url"], resource["headers"]
+        return uri, {}
+    if base:
+        return urljoin(base["url"], uri), base.get("headers") or {}
+    return None
+
+
+def master_playable(
+    text: str,
+    base: dict | None = None,
+    limit: int = MASTER_CHECK_RUNGS,
+    timeout: float = MASTER_CHECK_TIMEOUT,
+) -> bool:
+    """False only when every rung checked is gone from the provider.
+
+    A timeout, a connection error or any status other than 404/410 is
+    "unknown", which always keeps the source: the client then gets exactly the
+    master it would have got without the check.
+    """
+    uris = rung_uris(text)[: max(limit, 1)]
+    if not uris:
+        return True
+    headers = {"User-Agent": PROXY_UA, "Accept": "*/*"}
+    checked = 0
+    for uri in uris:
+        target = upstream_target(uri, base)
+        if target is None:
+            return True
+        url, extra = target
+        checked += 1
+        try:
+            with urlopen(
+                Request(url, headers={**headers, **extra}), timeout=timeout
+            ) as response:
+                response.read(65536)
+            return True
+        except HTTPError as exc:
+            if exc.code not in MASTER_CHECK_DEAD:
+                return True
+            exc.close()
+        except (URLError, OSError, ValueError):
+            return True
+    return checked == 0
+
 
 # Only these languages are offered at all. Three-letter codes are what the
 # provider returns (eng/spa), while the setting is written in the two-letter
@@ -931,6 +1023,21 @@ class Handler(BaseHTTPRequestHandler):
             )
             if "mpegurl" in content_type or path.endswith(".m3u8"):
                 text = response.read().decode("utf-8", "replace")
+                if (
+                    not head_only
+                    and response.status == 200
+                    and "#EXT-X-STREAM-INF" in text
+                    and not master_playable(text, resource)
+                ):
+                    # A master whose rungs are gone probes as a source with no
+                    # streams, which remux answers by transcoding nothing. Fail
+                    # it here instead, so its probe fails and it moves to the
+                    # next source (the fallback path in `probe_with_fallback`).
+                    log(f"penguplay proxy {path}: every checked rung is gone upstream")
+                    self._send(
+                        502, {"error": "penguplay source removed upstream"}, head_only
+                    )
+                    return
                 body = self._rewrite_playlist(text, resource).encode("utf-8")
                 if (
                     master_key
