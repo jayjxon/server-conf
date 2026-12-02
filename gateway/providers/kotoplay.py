@@ -158,7 +158,10 @@ class KotoPlay(Provider):
         """(manifest URL, referer) for one episode, cached on a TTL."""
         if lang not in LANGS:
             raise ValueError("lang must be sub or dub")
-        key = (slug, str(number), lang)
+        # a film is asked for with no episode number at all, which is a movie's
+        # own coordinate rather than a chapter to look up
+        number = "movie" if number is None else number
+        key = (slug, str(number).strip().lower(), lang)
         now = time.time()
         with self._lock:
             cached = self._cache.get(key)
@@ -172,7 +175,7 @@ class KotoPlay(Provider):
 
         show = self.catalog.show(slug)
         episode = None
-        if str(number).strip().lower() not in ("movie", "", "0"):
+        if str(number).strip().lower() not in ("movie", "", "0", "none"):
             episode = show.episode(number)
         if episode is None:
             episodes = show.episodes
