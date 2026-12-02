@@ -639,6 +639,31 @@ class Press(Provider):
                 self.gate_expiry = now + 1800
             return token
 
+    def warm(self) -> None:
+        """Mint the gate token at boot so the first play does not pay for it."""
+        started = time.monotonic()
+        try:
+            self.gate()
+        except PressError as exc:
+            self.gate_error = str(exc)
+            log(f"cno gate warm-up failed: {exc}")
+            return
+        log(f"cno gate warm {time.monotonic() - started:.2f}s")
+
+    def forget(self, media_type: str, tmdb_id: int, season=None,
+               episode=None) -> int:
+        """Drop the cached resolution for one coordinate.
+
+        A segment of it turned out to be a placeholder or a dead URL, and
+        keeping the answer would offer the same mirror for `PRESS_CHOOSE_TTL`.
+        """
+        target = (media_type, int(tmdb_id), season, episode)
+
+        def matches(key) -> bool:
+            return key[:4] == target
+
+        return self._choose_cache.drop(matches) + self._choose_miss.drop(matches)
+
     def segment_bytes(self, url: str, referer: str = "",
                       transport: str = "") -> bytes:
         """Fetch a whole media segment, with the headers its upstream demands."""
