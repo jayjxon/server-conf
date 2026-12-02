@@ -39,6 +39,9 @@ from urllib.parse import urlsplit
 # crop happens to have.
 HEIGHT_TIERS = (144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
 LANGUAGES = ("sub", "dub")
+# a listing offers the dub first: it is the track a show is watched in here,
+# and a sub is the alternative a viewer asks for deliberately
+LANG_RANK = {"dub": 0, "sub": 1}
 
 FILENAME_BAD_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESOLUTION_RE = re.compile(r"\bRESOLUTION=(\d+)x(\d+)\b", re.I)
@@ -335,6 +338,11 @@ class Provider:
     name = ""
     label = ""
     kinds = ("movie", "series")
+    # Where this source belongs in a listing: a higher rank is offered first,
+    # and is also the provider asked first when nothing is pinned. KotoPlay's
+    # own encode of an anime episode comes before the press mirrors' copy of
+    # the same episode, which is a different audio track of the same thing.
+    rank = 0
 
     def normalize(self, url: str) -> str:
         """The URL that actually serves this URI (identity by default)."""
@@ -351,6 +359,16 @@ class Provider:
     def open(self, media: Media, variant: Variant | None) -> Playlist:
         """One playable master playlist, or raise `NoSource`."""
         raise NotImplementedError
+
+    def subtitles(self, imdb: str, season=None, episode=None) -> list:
+        """Caption tracks this source can name for an IMDb id (may be empty).
+
+        A player's own subtitle lookup arrives with an IMDb id alone, so a source
+        whose index is keyed by one can answer it: each track is
+        `{"lang", "label", "url", "referer"}`, the URL being the source's
+        own caption file rather than anything this library serves.
+        """
+        return []
 
     def token(self, url: str, referer: str, transport: str) -> dict:
         """Extra proxy-token fields this source's renditions need."""
@@ -374,7 +392,12 @@ class Registry:
     """The providers to try, in order."""
 
     def __init__(self, providers, log=None):
-        self.providers = [provider for provider in providers if provider]
+        # the rank is what a listing shows first and what auto-play asks first;
+        # the sort is stable, so equal ranks keep the configured order
+        self.providers = sorted(
+            (provider for provider in providers if provider),
+            key=lambda provider: -(provider.rank or 0),
+        )
         self.log = log or (lambda message: None)
         self._by_name = {provider.name: provider for provider in self.providers}
 
@@ -399,6 +422,11 @@ class Registry:
         providers are independent, so they are asked together: this is the call
         a client makes before it can start playing, and asking a timeout-prone
         source after a slow one paid the sum of their latencies.
+
+        The order is a preference, not a resolution ladder: a provider's rank
+        first (so an anime source's encode of an episode outranks a mirror's
+        copy of it even when only the mirror declares a height), then the
+        audio track (dub before sub), then the rendition itself.
         """
         usable = [p for p in self.providers if media.kind in p.kinds]
 
@@ -420,10 +448,20 @@ class Registry:
         else:
             batches = [collect(provider) for provider in usable]
         found = [variant for batch in batches for variant in batch]
-        # best rendition first; ties keep the providers' own order, which is
-        # the order they are configured in
-        found.sort(key=lambda variant: (-(variant.height or 0), -variant.bandwidth))
+        # ties keep the providers' own order, which is the order their
+        # renditions were listed in
+        found.sort(key=self.preference)
         return found
+
+    def preference(self, variant: Variant) -> tuple:
+        """Sort key for a listing: source rank, audio track, then rendition."""
+        provider = self.provider_for(variant.source)
+        return (
+            -(provider.rank if provider else 0),
+            LANG_RANK.get(variant.lang, 0),
+            -(variant.height or 0),
+            -variant.bandwidth,
+        )
 
     def open(self, media: Media, variant: Variant | None = None) -> Playlist:
         """The first provider that has a playable playlist for a coordinate.

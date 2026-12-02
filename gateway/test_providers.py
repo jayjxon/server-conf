@@ -101,14 +101,20 @@ class HlsTests(unittest.TestCase):
 
 
 class FakeProvider(providers.Provider):
-    def __init__(self, name, variants=(), playlist=None, error=None, owns=()):
+    def __init__(self, name, variants=(), playlist=None, error=None, owns=(),
+                 rank=0, subtitles=()):
         self._owns = set(owns)
+        self.rank = rank
         self.name = name
         self.label = name.upper()
         self._variants = list(variants)
         self._playlist = playlist
         self._error = error
+        self._subtitles = list(subtitles)
         self.opens = []
+
+    def subtitles(self, imdb, season=None, episode=None):
+        return list(self._subtitles)
 
     def owns(self, source):
         return source == self.name or source in self._owns
@@ -128,17 +134,40 @@ class FakeProvider(providers.Provider):
 
 
 class RegistryTests(unittest.TestCase):
-    def test_variants_are_merged_best_first(self):
+    def test_variants_are_ranked_by_preference_not_by_height(self):
+        """A ranked provider leads even when its renditions declare no height."""
         registry = Registry([
-            FakeProvider("cno", [Variant("cno", "CNO", height=720, bandwidth=3_000_000)]),
-            FakeProvider("kotoplay", [
-                Variant("kotoplay", "KotoPlay", height=1080, bandwidth=6_000_000, lang="dub"),
-                Variant("kotoplay", "KotoPlay", height=1080, bandwidth=6_000_000, lang="sub"),
+            FakeProvider("press", [
+                Variant("cno", "CNO", height=1080, bandwidth=8_000_000),
+                Variant("cno", "CNO", height=720, bandwidth=3_000_000),
             ]),
+            FakeProvider("kotoplay", [
+                Variant("kotoplay", "KotoPlay", lang="sub"),
+                Variant("kotoplay", "KotoPlay", lang="dub"),
+            ], rank=10),
         ])
         found = registry.variants(Media("series", 1, 1, 1))
-        self.assertEqual([item.height for item in found], [1080, 1080, 720])
-        self.assertEqual({item.lang for item in found}, {"dub", "sub", ""})
+        self.assertEqual(
+            [(item.source, item.lang) for item in found],
+            [("kotoplay", "dub"), ("kotoplay", "sub"), ("cno", ""), ("cno", "")],
+        )
+        self.assertEqual([item.height for item in found], [0, 0, 1080, 720])
+
+    def test_equal_ranked_providers_are_ordered_by_rendition(self):
+        registry = Registry([
+            FakeProvider("cno", [Variant("cno", "CNO", height=720)]),
+            FakeProvider("vidnest", [Variant("vidnest", "VidNest", height=1080)]),
+        ])
+        found = registry.variants(Media("movie", 1))
+        self.assertEqual([item.height for item in found], [1080, 720])
+
+    def test_auto_play_asks_the_ranked_provider_first(self):
+        press = FakeProvider("press", [Variant("cno", "CNO", height=1080)])
+        kotoplay = FakeProvider("kotoplay", rank=10)
+        registry = Registry([press, kotoplay])
+        self.assertEqual(registry.providers[0].name, "kotoplay")
+        self.assertEqual(registry.open(Media("series", 1, 1, 1)).provider, "kotoplay")
+        self.assertEqual(press.opens, [])
 
     def test_a_broken_provider_does_not_hide_the_others(self):
         registry = Registry([
@@ -208,20 +237,25 @@ class RegistryTests(unittest.TestCase):
 
 
 class StubServer:
-    def __init__(self, url, name="MegaPlay"):
+    def __init__(self, url, name="MegaPlay", tracks=()):
         self.url = url
         self.name = name
+        self._tracks = list(tracks)
+
+    def subtitles(self):
+        return list(self._tracks)
 
 
 class StubEpisode:
-    def __init__(self, number, servers):
+    def __init__(self, number, servers, tracks=()):
         self.number = number
         self._servers = servers
+        self._tracks = list(tracks)
 
     def server(self, lang=None, name=None):
         if lang not in self._servers:
             raise StubCatalogError(f"no {lang} servers")
-        return StubServer(self._servers[lang])
+        return StubServer(self._servers[lang], tracks=self._tracks)
 
 
 class StubShow:
@@ -266,13 +300,26 @@ class StubIndex:
     def lookup(self, kind, tmdb, season=None, wait=0):
         return self.entry
 
+    def lookup_imdb(self, imdb, season=None, wait=0):
+        return self.entry
+
     def stats(self):
         return {"ready": True}
 
 
+SUBTITLE_TRACKS = [
+    {"url": "https://cdn/subtitles/eng-2.vtt", "label": "English"},
+    {"url": "https://cdn/subtitles/spa-5.vtt", "label": "Spanish"},
+]
+
+
 class KotoPlayTests(unittest.TestCase):
     def build(self, subs=1, dubs=1):
-        episode = StubEpisode(1, {"sub": "https://kotoplay.to/player/s", "dub": "https://kotoplay.to/player/d"})
+        episode = StubEpisode(
+            1,
+            {"sub": "https://kotoplay.to/player/s", "dub": "https://kotoplay.to/player/d"},
+            tracks=SUBTITLE_TRACKS,
+        )
         show = StubShow("a-show", episode, subs=subs, dubs=dubs)
         catalog = StubCatalog(show)
         provider = KotoPlay(
@@ -317,6 +364,26 @@ class KotoPlayTests(unittest.TestCase):
             Variant("kotoplay", "KotoPlay", height=720, lang="dub"),
         )
         self.assertEqual(playlist.fields["lang"], "sub")
+
+    def test_subtitles_name_the_source_own_tracks(self):
+        provider, _catalog = self.build()
+        found = provider.subtitles("tt0000001", 1, 1)
+        self.assertEqual([item["lang"] for item in found], ["eng", "spa"])
+        self.assertEqual(found[0]["url"], "https://cdn/subtitles/eng-2.vtt")
+        self.assertEqual(found[0]["referer"], "https://kotoplay.to/")
+        # the list is cached: asking again does not re-resolve the episode
+        provider._tracks = lambda *args: self.fail("re-resolved")
+        self.assertEqual(len(provider.subtitles("tt0000001", 1, 1)), 2)
+
+    def test_subtitles_for_an_unknown_show_are_empty(self):
+        provider, _catalog = self.build()
+
+        class Empty:
+            def lookup_imdb(self, *args, **kwargs):
+                return None
+
+        provider._index = Empty()
+        self.assertEqual(provider.subtitles("tt9999999", 1, 1), [])
 
     def test_an_episode_beyond_the_show_is_refused(self):
         provider, _catalog = self.build()
@@ -482,9 +549,12 @@ class KotoIndexTests(unittest.TestCase):
         tmp = pathlib.Path(tempfile.mkdtemp())
         lists = tmp / "lists.json"
         lists.write_text(json.dumps([
-            {"mal_id": 23273, "themoviedb_id": {"tv": 61663}, "season": {"tmdb": 1}},
-            {"mal_id": 25777, "themoviedb_id": {"tv": 1429}, "season": {"tmdb": 2}},
-            {"mal_id": 999, "themoviedb_id": {"movie": 1234}},
+            {"mal_id": 23273, "themoviedb_id": {"tv": 61663},
+             "season": {"tmdb": 1}, "imdb_id": ["tt2098220"]},
+            {"mal_id": 25777, "themoviedb_id": {"tv": 1429},
+             "season": {"tmdb": 2}, "imdb_id": ["tt22248376"]},
+            {"mal_id": 999, "themoviedb_id": {"movie": 1234},
+             "imdb_id": ["tt9999999"]},
         ]))
         data = tmp / "data"
         (data / "koto").mkdir(parents=True)
@@ -512,6 +582,14 @@ class KotoIndexTests(unittest.TestCase):
         index = self.build()
         self.assertIsNone(index.lookup("tv", 61663, 2, wait=1))
         self.assertIsNone(index.lookup("movie", 999999, wait=1))
+
+    def test_an_imdb_id_maps_to_the_show_and_its_season(self):
+        index = self.build()
+        found = index.lookup_imdb("tt2098220", 1, wait=1)
+        self.assertEqual(found["slug"], "ylia")
+        self.assertEqual(found["kind"], "tv")
+        self.assertIsNone(index.lookup_imdb("tt2098220", 2, wait=1))
+        self.assertIsNone(index.lookup_imdb("tt0000000", 1, wait=1))
 
 
 class EntryPointTests(unittest.TestCase):
@@ -592,6 +670,27 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(config["sources"], ["kotoplay"])
         self.assertIn("prefetch", config)
         self.assertIn("providers", config)
+
+    def test_source_subtitles_are_proxied_and_signed(self):
+        app, _provider, _writer = self.build(
+            provider=FakeProvider(
+                "kotoplay",
+                subtitles=[
+                    {"lang": "eng", "label": "English",
+                     "url": "https://cdn/en.vtt", "referer": "https://play/"}
+                ],
+            )
+        )
+        found = app.subtitles("tt0000001", 1, 1)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["lang"], "eng")
+        self.assertEqual(found[0]["label"], "English")
+        self.assertTrue(found[0]["url"].startswith("https://scraper.example/pat/p/"))
+        token = found[0]["url"].split("/p/", 1)[1][: -len(".vtt")]
+        payload = app.signer.loads(token)
+        self.assertEqual(payload["u"], "https://cdn/en.vtt")
+        self.assertEqual(payload["p"], "kotoplay")
+        self.assertEqual(payload["r"], "https://play/")
 
     def test_a_missing_rendition_is_a_404_not_a_crash(self):
         app, _provider, _writer = self.build(

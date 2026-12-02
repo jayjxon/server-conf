@@ -29,7 +29,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8791
@@ -484,13 +484,12 @@ class Addon:
             key = ("tv", tmdb, int(season), int(episode))
             url = f"{self.play_base}/play/tv/{tmdb}/{int(season)}/{int(episode)}"
         variants = drop_low_cno(self.gateway_variants(key))
-        def order(variant: dict) -> tuple:
-            # 1080p is the default the stack is tuned for, 4K stays offered but
-            # after it, and an unlabelled rendition is the last resort
-            height = variant.get("height") or 0
-            if not height:
-                return (2, 0)
-            return (1 if height > 1080 else 0, -height)
+        def order(variant: dict) -> int:
+            # The gateway already ranked its sources — KotoPlay before the press
+            # mirrors, dub before sub — so that order is kept as it is; the one
+            # thing moved is a 4K rendition, which stays offered behind the
+            # 1080p the stack is tuned for. A stable sort keeps the rest.
+            return 1 if (variant.get("height") or 0) > 1080 else 0
 
         streams = []
         for variant in sorted(variants, key=order):
@@ -620,6 +619,9 @@ class Addon:
         cached = self.subtitle_cache.get(key)
         if cached is not None:
             return cached
+        # The source's own tracks come first: they are timed to the encode the
+        # player is watching, where a searched track was timed to another one.
+        entries = self.library_subtitles(imdb, season, episode)
         stremio_type = "movie" if kind == "movie" else "series"
         identifier = imdb if kind == "movie" else f"{imdb}:{int(season)}:{int(episode)}"
         url = f"{SUBTITLE_ADDON}/subtitles/{stremio_type}/{identifier}.json"
@@ -629,16 +631,55 @@ class Addon:
                 payload = json.loads(response.read() or b"{}")
         except (HTTPError, URLError, OSError, ValueError) as exc:
             log(f"subtitle lookup failed for {identifier}: {type(exc).__name__}: {exc}")
-            return {"subtitles": []}
-        entries = [
-            {"id": item.get("id") or f"{imdb}-{index}", "url": item.get("url"), "lang": item.get("lang") or "eng"}
-            for index, item in enumerate(payload.get("subtitles") or [])
-            if item.get("url")
-            and canonical_language(item.get("lang") or "eng") in SUBTITLE_LANGS
-        ]
+            payload = {}
+        for index, item in enumerate(payload.get("subtitles") or []):
+            if not item.get("url"):
+                continue
+            lang = canonical_language(item.get("lang") or "eng")
+            if lang not in SUBTITLE_LANGS:
+                continue
+            entries.append(
+                {"id": item.get("id") or f"{imdb}-{index}", "url": item.get("url"), "lang": lang}
+            )
         result = {"subtitles": entries}
         self.subtitle_cache.set(key, result)
         return result
+
+    def library_subtitles(self, imdb: str, season=None, episode=None) -> list:
+        """Caption tracks the gateway's own source publishes for a title.
+
+        The subtitle addon only searches OpenSubtitles, which carries no English
+        for many anime episodes, while the gateway's source publishes its own
+        tracks next to every episode. Asking it here is what puts those in front
+        of a player; an unreachable gateway is simply an empty list, since the
+        search can still answer on its own.
+        """
+        if not self.library_url:
+            return []
+        query = {"imdb": imdb}
+        if season:
+            query["season"] = int(season)
+        if episode:
+            query["episode"] = int(episode)
+        url = f"{self.library_url}/api/subtitles?{urlencode(query)}"
+        try:
+            request = Request(
+                url, headers={"Accept": "application/json", "User-Agent": USER_AGENT}
+            )
+            with urlopen(request, timeout=8) as response:
+                payload = json.loads(response.read() or b"{}")
+        except (HTTPError, URLError, OSError, ValueError) as exc:
+            log(f"source subtitles unavailable for {imdb}: {type(exc).__name__}: {exc}")
+            return []
+        found = []
+        for index, item in enumerate(payload.get("subtitles") or []):
+            lang = canonical_language(item.get("lang") or "")
+            if not item.get("url") or lang not in SUBTITLE_LANGS:
+                continue
+            found.append(
+                {"id": f"source-{index}", "url": item["url"], "lang": lang}
+            )
+        return found
 
     def handle(self, path: str, query: dict):
         if path in ("/manifest.json", "/manifest.json/"):
