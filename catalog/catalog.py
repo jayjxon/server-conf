@@ -514,7 +514,7 @@ class Addon:
                     # filename the four renditions have identical keys and
                     # only the first survives the sync
                     "behaviorHints": {
-                        "filename": f"{tmdb}.{height}p.{code}"
+                        "filename": f"{tmdb}.{f'{height}p' if height else 'auto'}.{code}"
                         + (f".{lang}" if lang else "")
                         + ".m3u8"
                     },

@@ -205,6 +205,7 @@ def rewrite_manifest(
     cap=None,
     segment_suffix=None,
     on_segment=None,
+    normalize=None,
 ) -> str:
     """Point every URI in a playlist at `/p/<token>` on `public_url`.
 
@@ -222,8 +223,12 @@ def rewrite_manifest(
         suffix = ".m4s" if "#EXT-X-MAP" in text else ".ts"
         segment_suffix = lambda _text: suffix  # noqa: E731 - one constant
 
+    def absolute_url(value: str) -> str:
+        url = urljoin(base_url, value)
+        return normalize(url) if normalize is not None else url
+
     def proxy_url(value: str, suffix: str) -> str:
-        absolute = urljoin(base_url, value)
+        absolute = absolute_url(value)
         if token_for is None:
             token = signer.dumps({"u": absolute})
         else:
@@ -255,6 +260,6 @@ def rewrite_manifest(
             output.append(proxy_url(value, ".m3u8"))
         else:
             if on_segment is not None:
-                on_segment(urljoin(base_url, value))
+                on_segment(absolute_url(value))
             output.append(proxy_url(value, segment_suffix(text)))
     return "\n".join(output) + "\n"

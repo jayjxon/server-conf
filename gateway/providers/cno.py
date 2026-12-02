@@ -877,6 +877,10 @@ class Press(Provider):
 
     # -- the provider interface --------------------------------------------
 
+    def normalize(self, url: str) -> str:
+        """CNO's renditions live on the apex, wherever the master named them."""
+        return self._cno_home(url)
+
     def owns(self, source: str) -> bool:
         """CNO and every mirror key the player's bundle names."""
         source = (source or "").lower()

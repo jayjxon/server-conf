@@ -179,6 +179,19 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(press.opens[0].source, "cno")
         self.assertEqual(kotoplay.opens, [])
 
+    def test_a_providers_uri_mapping_reaches_the_proxy(self):
+        press = cno.Press(
+            cno_base="https://beta.cno.to", cno_media_base="https://cno.to"
+        )
+        self.assertEqual(
+            press.normalize("https://beta.cno.to/api/v/one"),
+            "https://cno.to/api/v/one",
+        )
+        self.assertEqual(
+            press.normalize("https://beta.cno.to/screen/master"),
+            "https://beta.cno.to/screen/master",
+        )
+
     def test_an_unknown_pin_raises_no_source(self):
         registry = Registry([FakeProvider("cno")])
         with self.assertRaises(NoSource):
