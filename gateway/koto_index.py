@@ -90,6 +90,7 @@ class Index:
         self.log = log or (lambda message: None)
         self._seasons = {}          # "kind,tmdb,season" -> [kind, mal_id]
         self._imdb = {}             # "imdb,season" -> [kind, mal_id]
+        self._imdb_any = {}         # imdb -> [kind, mal_id], whatever its season
         self._shows = {}            # mal_id -> {slug, title, episodes}
         self._lock = threading.Lock()
         self._ready = threading.Event()
@@ -136,6 +137,11 @@ class Index:
             with self._lock:
                 self._seasons = dict(seasons)
                 self._imdb = dict(imdb)
+                # a film is asked for without a season, and the dataset often
+                # files it under one, so the id alone answers that as well
+                self._imdb_any = {}
+                for key, value in self._imdb.items():
+                    self._imdb_any.setdefault(key.rsplit(",", 1)[0], value)
                 self._shows = {int(key): value for key, value in shows.items()}
             self._error = ""
             self.log(
@@ -251,10 +257,13 @@ class Index:
         code = str(imdb or "").strip().lower()
         if not code:
             return None
+        wanted = int(season or 0)
         with self._lock:
-            entry = self._imdb.get(f"{code},{int(season or 0)}")
-            if entry is None:
-                entry = self._imdb.get(f"{code},0")
+            entry = self._imdb.get(f"{code},{wanted}")
+            # only an id asked for without a season may fall back to another
+            # one: an episode of season 2 is not the show filed under season 1
+            if entry is None and not wanted:
+                entry = self._imdb_any.get(code)
         return self._show(entry)
 
     def _show(self, entry) -> dict | None:

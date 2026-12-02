@@ -618,6 +618,13 @@ class KotoIndexTests(unittest.TestCase):
         self.assertIsNone(index.lookup_imdb("tt2098220", 2, wait=1))
         self.assertIsNone(index.lookup_imdb("tt0000000", 1, wait=1))
 
+    def test_an_id_asked_for_without_a_season_still_answers(self):
+        # a player asks about a film with the id alone, and the dataset may
+        # only carry it under a season
+        index = self.build()
+        self.assertEqual(index.lookup_imdb("tt22248376", wait=1)["slug"], "aot2")
+        self.assertEqual(index.lookup_imdb("tt9999999", wait=1)["slug"], "the-movie")
+
 
 class EntryPointTests(unittest.TestCase):
     """The image's three entry points must import cleanly: a missing name is
