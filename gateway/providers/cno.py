@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import base64
 import http.client
-import ipaddress
 import json
 import os
 import re
@@ -32,7 +31,6 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from providers import (
-    Cache,
     Media,
     NoSource,
     Playlist,
@@ -40,14 +38,10 @@ from providers import (
     ProviderError,
     Variant,
     allowed_url,
-    avc_level,
-    codec_name,
     looks_like_media,
     origin,
-    playlist_qualities,
     playlist_rungs,
     playlist_seconds,
-    safe_name,
     tier_height,
 )
 

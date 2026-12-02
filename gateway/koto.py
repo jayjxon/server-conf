@@ -74,7 +74,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import parse_qs, quote as urlquote, urlencode, urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 DEFAULT_TIMEOUT = 20.0
 USER_AGENT = (

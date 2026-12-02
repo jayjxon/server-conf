@@ -392,6 +392,11 @@ Known gaps, currently deliberate rather than fixed:
     track is in the path, not the query, because Remux dedupes a plain-HTTP stream by URL with
     the query stripped and KotoPlay offers sub and dub at the same quality. Proxy tokens carry
     the provider (`p`), so `/p/…` dispatches to the `fetch` that served the playlist.
+-   A provider may map an upstream URI to the host that actually serves it (`normalize`,
+    identity by default). CNO needs it: its master names each rendition on `beta.cno.to`, which
+    answers `/api/v/...` with a redirect and then a 404, while the apex (`cno.to`) serves it.
+    Without the mapping every rendition the player asked for came back `502` from the proxy
+    while the same URL fetched directly worked.
 -   `hls.py` holds the shared playlist plumbing: the signed token (`Signer`), the URI walk
     (`rewrite_manifest`, with hooks for a token payload, a rendition cap, a segment callback and
     the per-line suffix ffmpeg needs), `pin_variant` and `cap_master`. Both providers rewrite
@@ -402,6 +407,10 @@ Known gaps, currently deliberate rather than fixed:
     whole catalogue, 30 per page, ~350 pages in a few seconds) maps that to a slug. Both are
     cached under `ANIME_DATA_DIR` on a TTL and the index warms in the background on first use;
     `/api/config` reports its counts and any error.
+-   A KotoPlay track is **one quality**: its servers (`HD-1`, `Vidstream-2`) hand out a media
+    playlist with no `RESOLUTION`/`BANDWIDTH`, so the rendition is listed as `Auto` (`auto` in
+    the stream filename) even though ffprobe reads it as 1920x1080 H.264. Only CNO states its
+    ladder, which is why CNO's entries carry `1080p`/`720p` and sizes and KotoPlay's do not.
 -   `gateway/providers/cno.py` sends `x-player-key` to VidNest. That key is a single
     fixed constant compiled into VidNest's own bundle
     (`https://vidnest.pro/assets/index-<hash>.js`); there is no endpoint that issues keys, and
