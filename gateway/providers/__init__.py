@@ -335,6 +335,10 @@ class Provider:
     label = ""
     kinds = ("movie", "series")
 
+    def normalize(self, url: str) -> str:
+        """The URL that actually serves this URI (identity by default)."""
+        return url
+
     def owns(self, source: str) -> bool:
         """True when `source` names this provider or one of its mirrors."""
         return source == self.name

@@ -636,6 +636,7 @@ class App:
             token_for=token_for,
             cap=lambda lines: hls.cap_master(lines, self.max_height),
             on_segment=segments.append,
+            normalize=provider.normalize,
         )
         if segments:
             # start pulling the first segments now, so the player's opening
