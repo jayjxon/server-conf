@@ -20,6 +20,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import base64  # noqa: E402
 
 import hls  # noqa: E402
+import koto  # noqa: E402
 import library  # noqa: E402
 import providers  # noqa: E402
 from providers import cno  # noqa: E402
@@ -478,6 +479,18 @@ class KotoIndexTests(unittest.TestCase):
         index = self.build()
         self.assertIsNone(index.lookup("tv", 61663, 2, wait=1))
         self.assertIsNone(index.lookup("movie", 999999, wait=1))
+
+
+class EntryPointTests(unittest.TestCase):
+    """The image's three entry points must import cleanly: a missing name is
+    a crash loop on the host, not a failing request."""
+
+    def test_every_service_module_imports(self):
+        import anime_library
+        import stream_gateway
+
+        self.assertTrue(issubclass(anime_library.CachingCatalog, koto.Catalog))
+        self.assertTrue(callable(stream_gateway.main))
 
 
 class LibraryTests(unittest.TestCase):

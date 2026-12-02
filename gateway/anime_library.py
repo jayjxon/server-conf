@@ -50,7 +50,7 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 import hls
-from koto import CatalogError, NoStream, NotFound
+from koto import Catalog, CatalogError, NoStream, NotFound
 from providers import NoSource, ProviderError
 from providers.kotoplay import KotoPlay
 
