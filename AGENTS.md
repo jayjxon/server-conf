@@ -481,8 +481,21 @@ Known gaps, currently deliberate rather than fixed:
     And the VidNest mirrors are asked **together**, taking whichever answers first, because one
     slow mirror used to hold a play request for the sum of four lookups. Measured on *The
     Matrix*: cold `PlaybackInfo` 6.2 s before, 1.7 s after.
--   The representation the resolver already fetched travels with the cached resolution
-    (`chosen_text`), so playback does not fetch the master a second time.
+-   The representation the resolver already fetched travels with the cached resolution —
+    `Press.choose_stream` returns a `Playlist` carrying `text`, and that answer is cached per
+    coordinate (`PRESS_CHOOSE_TTL`, 1800 s; a miss for `PRESS_CHOOSE_MISS_TTL`, 60 s) — so
+    playback does not fetch the master a second time and `/api/variants` followed by a play
+    costs one resolution, not two. The winning mirror is in `Playlist.fields["source"]`, **not**
+    on the provider: a `chosen_source`/`chosen_text` pair was shared state, so two viewers
+    resolving different titles at once could be handed each other's playlist.
+-   The caches are sized for three viewers, not one session: `PRESS_RESOLVE_TTL` 1800 s
+    (miss 120 s), `PRESS_VARIANT_TTL` 21600 s in the library, `GATEWAY_CACHE_TTL` 1800 s
+    (miss 30 s). A variant list only describes a title, so it is safe to keep for hours;
+    a resolved master is kept for half an hour because upstream URLs do go stale.
+-   `/api/select` validates the season's episodes **concurrently** (`PRESS_VALIDATE_WORKERS`,
+    4) and writes nothing until they all pass, so a 20-episode season costs roughly a quarter
+    of the time and a failure leaves no half-written tree. `Registry.variants` asks every
+    provider at once for the same reason: a slow source must not delay another's answer.
 -   Segments are fetched **ahead** of the player. Rewriting a rendition's playlist registers
     its segment order, and the adapter pulls the next `PRESS_PREFETCH_AHEAD` (6) with
     `PRESS_PREFETCH_WORKERS` (4) threads into a per-process LRU capped at `PRESS_PREFETCH_MB`

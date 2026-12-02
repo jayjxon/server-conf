@@ -345,6 +345,38 @@ class LibraryWriter:
             "</episodedetails>\n"
         )
 
+    @staticmethod
+    def _validate(registry: Registry, media_type: str, tmdb_id: int,
+                  seasons, counts, workers: int = None) -> None:
+        """Refuse a selection the sources cannot play, before writing it.
+
+        One coordinate costs a full upstream resolution — every mirror, a
+        master and a probe segment — so a 20-episode season checked one after
+        another took minutes. They are independent, so they are checked
+        together; `map` keeps episode order, so the error a caller sees is
+        still the first broken episode's. Nothing is written until all of them
+        pass, which is also why a failure leaves no half-written tree.
+        """
+        targets = [Media("movie", tmdb_id)]
+        if media_type == "tv":
+            targets = []
+            for season in seasons:
+                count = counts.get(season)
+                if not count:
+                    raise ValueError(f"missing episodeCount for season {season}")
+                targets.extend(
+                    Media("series", tmdb_id, season, episode)
+                    for episode in range(1, count + 1)
+                )
+        if workers is None:
+            workers = _int(os.environ.get("PRESS_VALIDATE_WORKERS"), 4) or 4
+        if len(targets) > 1:
+            with ThreadPoolExecutor(max_workers=min(workers, len(targets))) as pool:
+                list(pool.map(registry.open, targets, [None] * len(targets)))
+            return
+        for target in targets:
+            registry.open(target, None)
+
     def write(self, fields: dict, registry: Registry) -> dict:
         media_type = fields["media_type"]
         tmdb_id = int(fields["tmdb_id"])
@@ -368,6 +400,7 @@ class LibraryWriter:
         }
         if media_type == "tv" and not seasons:
             raise ValueError("TV selection requires at least one season")
+        self._validate(registry, media_type, tmdb_id, seasons, counts)
 
         with self.lock:
             old = self.state["selections"].get(key)
@@ -378,7 +411,6 @@ class LibraryWriter:
                 if media_type == "movie":
                     folder = self.root / "Movies" / f"{label} [tmdbid-{tmdb_id}]"
                     dirs.add(str(folder))
-                    registry.open(Media("movie", tmdb_id), None)
                     strm = folder / f"{label}.strm"
                     nfo = folder / f"{label}.nfo"
                     self._strm(strm, f"{self.strm_url}/play/movie/{tmdb_id}")
@@ -392,17 +424,10 @@ class LibraryWriter:
                     )
                     files.append(str(folder / "tvshow.nfo"))
                     for season in seasons:
-                        count = counts.get(season)
-                        if not count:
-                            raise ValueError(
-                                f"missing episodeCount for season {season}"
-                            )
+                        count = counts[season]
                         season_dir = folder / f"Season {season:02d}"
                         dirs.add(str(season_dir))
                         for episode in range(1, count + 1):
-                            registry.open(
-                                Media("series", tmdb_id, season, episode), None
-                            )
                             stem = (
                                 f"{safe_name(title)} - S{season:02d}E{episode:02d} - "
                                 f"Episode {episode}"
@@ -460,14 +485,21 @@ class App:
         )
         self._resolve_lock = threading.Lock()
         self._resolve_cache = {}
-        # a resolved playlist is reused for a while; a miss is kept shorter,
-        # because a source that was missing a title may be fixed upstream
-        self._resolve_ttl = float(os.environ.get("PRESS_RESOLVE_TTL", "600"))
+        # Three viewers share one process, so a resolved playlist is worth
+        # keeping far longer than one session: a hit costs a dict lookup where
+        # a miss walks every mirror and downloads a probe segment. A miss is
+        # kept shorter, because a source that was missing a title may be fixed
+        # upstream.
+        self._resolve_ttl = float(os.environ.get("PRESS_RESOLVE_TTL", "1800"))
         self._resolve_miss_ttl = float(
-            os.environ.get("PRESS_RESOLVE_MISS_TTL", "30")
+            os.environ.get("PRESS_RESOLVE_MISS_TTL", "120")
         )
+        # A variant list only describes a title — a ladder, a codec, a size —
+        # and Remux asks for it again every 300 s. Re-resolving here would
+        # re-walk and re-probe the upstream for the same numbers, so keep it
+        # for hours; PRESS_VARIANT_TTL shortens it if a source starts changing.
         self._variant_cache = Cache(
-            float(os.environ.get("PRESS_VARIANT_TTL", "300"))
+            float(os.environ.get("PRESS_VARIANT_TTL", "21600"))
         )
         self.verbose = False
         rewritten = self.writer.rewrite_stream_urls(

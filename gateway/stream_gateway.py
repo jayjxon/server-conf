@@ -61,8 +61,12 @@ class Gateway:
             for name, base in sources
             if base and base.rstrip("/")
         ]
-        self.cache_ttl = float(os.environ.get("GATEWAY_CACHE_TTL", "60"))
-        self.cache_miss_ttl = float(os.environ.get("GATEWAY_CACHE_MISS_TTL", "15"))
+        # the body is a master playlist whose proxy tokens carry no expiry, and
+        # there are three clients at most: a hit is worth keeping far longer
+        # than one probe, because a miss costs the library's whole resolution
+        # (every mirror, plus a segment downloaded to validate it)
+        self.cache_ttl = float(os.environ.get("GATEWAY_CACHE_TTL", "1800"))
+        self.cache_miss_ttl = float(os.environ.get("GATEWAY_CACHE_MISS_TTL", "30"))
         self.cache_max = int(os.environ.get("GATEWAY_CACHE_MAX", "512"))
         self._cache = {}
         self._cache_lock = threading.Lock()
