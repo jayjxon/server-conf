@@ -460,6 +460,27 @@ class PressTests(unittest.TestCase):
             "https://beta.cno.to/screen/master",
         )
 
+    def test_warming_mints_the_gate_once(self):
+        press = self.build()
+        minted = []
+        press._mint_gate_token = lambda: (
+            minted.append(1) or "1abcdef.abcdefghijkl.mnopqrstuvwxyz12"
+        )
+        press.warm()
+        press.warm()
+        self.assertEqual(len(minted), 1)
+        self.assertTrue(press.gate_token)
+
+    def test_forget_drops_the_cached_resolution_for_a_coordinate(self):
+        press = self.build()
+        press._choose_cache.set(("movie", 1, None, None, None), "master")
+        press._choose_cache.set(("movie", 2, None, None, None), "other")
+        self.assertEqual(press.forget("movie", 1), 1)
+        self.assertIsNone(press._choose_cache.get(("movie", 1, None, None, None)))
+        self.assertEqual(
+            press._choose_cache.get(("movie", 2, None, None, None)), "other"
+        )
+
     def test_a_text_fetch_honours_the_tokens_transport(self):
         press = self.build()
         calls = []
@@ -763,6 +784,36 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(payload["u"], "https://cdn/en.vtt")
         self.assertEqual(payload["p"], "kotoplay")
         self.assertEqual(payload["r"], "https://play/")
+
+    def test_tokens_carry_the_coordinate_they_were_resolved_for(self):
+        app, _provider, _writer = self.build()
+        text = app.manifest("tv", 1, season=2, episode=3)
+        token = next(
+            line for line in text.splitlines() if line.startswith("https://")
+        ).rsplit("/p/", 1)[1]
+        for suffix in (".m3u8", ".ts", ".m4s", ".mp4", ".vtt", ".key"):
+            if token.endswith(suffix):
+                token = token[: -len(suffix)]
+                break
+        self.assertEqual(app.signer.loads(token)["k"], ["tv", 1, 2, 3])
+
+    def test_forget_drops_the_resolution_for_a_coordinate(self):
+        app, provider, _writer = self.build()
+        app.manifest("tv", 1, season=1, episode=1)
+        app.manifest("tv", 1, season=1, episode=1)
+        self.assertEqual(len(provider.opens), 1)  # the second answer was cached
+        self.assertEqual(app.forget(["tv", 1, 1, 1]), 1)
+        app.manifest("tv", 1, season=1, episode=1)
+        self.assertEqual(len(provider.opens), 2)
+
+    def test_a_placeholder_is_recognised_and_other_bytes_are_not(self):
+        self.assertTrue(
+            providers.looks_like_placeholder(b"\x89PNG\r\n\x1a\n" + b"\0" * 32)
+        )
+        self.assertTrue(providers.looks_like_placeholder(b"GIF89a" + b"\0" * 32))
+        self.assertTrue(providers.looks_like_placeholder(b"  <!DOCTYPE html>"))
+        self.assertFalse(providers.looks_like_placeholder(b"G" + b"\0" * 32))
+        self.assertFalse(providers.looks_like_placeholder(b""))
 
     def test_a_missing_rendition_is_a_404_not_a_crash(self):
         app, _provider, _writer = self.build(

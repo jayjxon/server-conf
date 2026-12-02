@@ -52,6 +52,7 @@ from providers import (
     ProviderError,
     Registry,
     Variant,
+    looks_like_placeholder,
     safe_name,
 )
 from providers.cno import Press
@@ -574,6 +575,43 @@ class App:
         self._remember(key, now, playlist)
         return playlist
 
+    def forget(self, coordinate) -> int:
+        """Drop everything cached for a coordinate whose media went bad.
+
+        A placeholder image or a dead segment means the resolved master is
+        useless, and keeping it hands the same source to the next request for
+        the whole `PRESS_RESOLVE_TTL`. The providers' own resolution caches go
+        too, or the next play picks the same mirror again.
+        """
+        if not isinstance(coordinate, (list, tuple)) or len(coordinate) != 4:
+            return 0
+        media_type, tmdb_id, season, episode = coordinate
+        tmdb = _int(tmdb_id)
+        if not tmdb:
+            return 0
+        season, episode = _int(season), _int(episode)
+        kind = "series" if media_type in ("tv", "series") else "movie"
+        dropped = 0
+        with self._resolve_lock:
+            for key in list(self._resolve_cache):
+                if key[:4] == (kind, tmdb, season, episode):
+                    self._resolve_cache.pop(key, None)
+                    dropped += 1
+        dropped += self._variant_cache.drop(
+            lambda key: key == ("variants", kind, tmdb, season, episode)
+        )
+        for provider in self.registry.providers:
+            dropped += provider.forget(
+                "tv" if kind == "series" else "movie", tmdb, season, episode
+            )
+        if dropped:
+            self.log(
+                f"forgot {kind} {tmdb}"
+                + (f"/{season}/{episode}" if season is not None else "")
+                + f": {dropped} cached answer(s) dropped"
+            )
+        return dropped
+
     def variants(self, media_type: str, tmdb_id: int, season=None,
                  episode=None) -> list:
         """The source and qualities behind the gateway's stream.
@@ -645,6 +683,7 @@ class App:
             playlist.provider,
             playlist.transport,
             register=playlist.base,
+            coordinate=(media_type, int(tmdb_id), season, episode),
         )
 
     def subtitles(self, imdb: str, season=None, episode=None) -> list:
@@ -688,8 +727,13 @@ class App:
 
     def rewrite_manifest(self, text: str, base_url: str, referer: str,
                          provider_name: str, transport: str = "",
-                         register: str = "") -> str:
-        """Point every URI back here, signed for the provider that served it."""
+                         register: str = "", coordinate=None) -> str:
+        """Point every URI back here, signed for the provider that served it.
+
+        `coordinate` travels in each token so a segment request can say which
+        title it belongs to; when its media turns out to be a placeholder, the
+        resolution cached for that coordinate is what has to go.
+        """
         provider = self.registry.get(provider_name)
         if provider is None:
             raise ProviderError(f"no provider named {provider_name!r}")
@@ -698,6 +742,8 @@ class App:
         def token_for(url: str, _suffix: str) -> str:
             payload = {"u": url, "p": provider_name, "r": referer}
             payload.update(provider.token(url, referer, transport))
+            if coordinate:
+                payload["k"] = list(coordinate)
             return self.signer.dumps(payload)
 
         rewritten = hls.rewrite_manifest(
@@ -982,6 +1028,7 @@ class Handler(BaseHTTPRequestHandler):
         referer = payload.get("r") or ""
         transport = payload.get("x") or ""
         extra = payload.get("h") if isinstance(payload.get("h"), dict) else {}
+        coordinate = payload.get("k")
         byte_range = self.headers.get("Range") or ""
         head_only = self.command == "HEAD"
         started = time.monotonic()
@@ -1005,7 +1052,22 @@ class Handler(BaseHTTPRequestHandler):
                     f"proxy: {provider.name} {type(exc).__name__} in "
                     f"{time.monotonic() - started:.2f}s for {url}: {exc}"
                 )
+                # the media this resolution stands for is not there, so do not
+                # keep handing the same master out for the next half hour
+                app.forget(coordinate)
                 return self._error(502, str(exc))
+            if raw_path.endswith((".ts", ".m4s")) and looks_like_placeholder(body):
+                # the upstream answered the segment with its padded 1x1 image:
+                # playing it is impossible, and Remux probes a source before it
+                # offers it, so this must fail as media, not as 2 KB of image
+                app.log(
+                    f"proxy: {provider.name} served a placeholder for a "
+                    f"segment ({len(body)} B), not video"
+                )
+                app.forget(coordinate)
+                return self._error(
+                    404, "the upstream served a placeholder image, not video"
+                )
             return self._send_bytes(
                 200, body, content_type, head_only=head_only
             )
@@ -1025,7 +1087,8 @@ class Handler(BaseHTTPRequestHandler):
             # a rendition the player asked for by name: rewrite it too, so its
             # segments keep the same source and headers
             rewritten = app.rewrite_manifest(
-                text, url, referer, provider.name, transport
+                text, url, referer, provider.name, transport,
+                coordinate=coordinate,
             )
             return self._send_bytes(
                 200,
@@ -1126,18 +1189,23 @@ def build_registry(args, data_dir: Path) -> Registry:
     log_fn = log
     sources = []
     try:
-        sources.append(
-            Press(
-                api_base=args.api_base,
-                site_url=args.site_url,
-                player_key=args.player_key,
-                sources=args.sources,
-                max_height=args.max_height,
-                cno_base=args.cno_base,
-                cno_media_base=args.cno_media_base,
-                timeout=args.timeout,
-            )
+        press = Press(
+            api_base=args.api_base,
+            site_url=args.site_url,
+            player_key=args.player_key,
+            sources=args.sources,
+            max_height=args.max_height,
+            cno_base=args.cno_base,
+            cno_media_base=args.cno_media_base,
+            timeout=args.timeout,
         )
+        sources.append(press)
+        if press.cno_base:
+            # CNO's playlists need a gate token, and minting it costs ~0.3 s:
+            # do it at boot instead of on the first play after a restart
+            threading.Thread(
+                target=press.warm, name="cno-gate", daemon=True
+            ).start()
     except Exception as exc:
         log_fn(f"press unavailable: {type(exc).__name__}: {exc}")
     if args.anime_catalog_base:

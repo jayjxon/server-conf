@@ -217,6 +217,21 @@ def tier_height(height: int) -> int:
     return HEIGHT_TIERS[-1]
 
 
+PLACEHOLDER_HEADS = (b"\x89PNG", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+
+
+def looks_like_placeholder(head: bytes) -> bool:
+    """True for the padded image or HTML page served in place of video.
+
+    Narrower than `looks_like_media`, deliberately: this only has to recognise
+    the placeholder itself, so bytes it does not know (an encrypted segment,
+    say) are left alone.
+    """
+    if not head:
+        return False
+    return head.startswith(PLACEHOLDER_HEADS) or head.lstrip()[:1] == b"<"
+
+
 def looks_like_media(head: bytes) -> bool:
     """True when a segment starts with a video container, not a placeholder.
 
@@ -427,6 +442,15 @@ class Provider:
         """Extra proxy-token fields this source's renditions need."""
         return {}
 
+    def forget(self, media_type: str, tmdb_id: int, season=None,
+               episode=None) -> int:
+        """Drop this source's cached resolution for one coordinate.
+
+        Called when one of its segments turns out to be a placeholder or a
+        dead URL, so the next request does not pick the same answer again.
+        """
+        return 0
+
     def fetch(self, url: str, referer: str, transport: str,
               extra: dict | None = None, byte_range: str = "") -> tuple:
         """(content type, body) for one playlist or segment URL."""
@@ -578,6 +602,14 @@ class Cache:
             count = len(self._items)
             self._items.clear()
         return count
+
+    def drop(self, predicate) -> int:
+        """Remove every entry whose key satisfies `predicate`."""
+        with self._lock:
+            stale = [key for key in self._items if predicate(key)]
+            for key in stale:
+                self._items.pop(key, None)
+        return len(stale)
 
     def set(self, key, value) -> None:
         with self._lock:
