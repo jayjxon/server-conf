@@ -379,6 +379,44 @@ class PressTests(unittest.TestCase):
         self.assertEqual(payload["r"], "https://beta.cno.to/")
         self.assertEqual(payload["x"], "curl")
 
+    def variants_from(self, master, rendition):
+        press = self.build()
+
+        def choose(*args, **kwargs):
+            press.chosen_source = "cno"
+            press.chosen_text = master
+            return "https://api/master"
+
+        press.choose_stream = choose
+        press._text = lambda url: (rendition, url)
+        return press.variants(Media("movie", 1))
+
+    def test_variants_read_a_master_into_renditions(self):
+        master = (
+            "#EXTM3U\n"
+            '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,'
+            'CODECS="avc1.640028,mp4a.40.2"\n'
+            "https://cdn/v/1080.m3u8\n"
+            '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,'
+            'CODECS="avc1.4d401f,mp4a.40.2"\n'
+            "https://cdn/v/720.m3u8\n"
+        )
+        rendition = "#EXTM3U\n#EXTINF:60.0,\nsegment\n#EXT-X-ENDLIST\n"
+        variants = self.variants_from(master, rendition)
+        self.assertEqual([v.height for v in variants], [1080, 720])
+        self.assertEqual([v.codec for v in variants], ["H.264", "H.264"])
+        self.assertEqual([v.source for v in variants], ["cno", "cno"])
+        self.assertEqual(variants[0].label, "CNO")
+        # 5 Mbps over the 60 s the rendition itself declares
+        self.assertEqual(variants[0].size, 5_000_000 * 60 // 8)
+
+    def test_a_single_quality_playlist_is_offered_as_auto(self):
+        rendition = "#EXTM3U\n#EXTINF:30.0,\nsegment\n#EXT-X-ENDLIST\n"
+        variants = self.variants_from(rendition, rendition)
+        self.assertEqual([v.height for v in variants], [0])
+        self.assertEqual(variants[0].label, "CNO")
+        self.assertEqual(variants[0].size, 0)
+
     def test_disabled_cno_is_simply_absent(self):
         press = self.build(cno_base="", cno_media_base="")
         self.assertFalse(press.cno_transport("https://cno.to/x"))
