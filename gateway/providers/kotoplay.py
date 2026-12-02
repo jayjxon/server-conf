@@ -262,6 +262,10 @@ class KotoPlay(Provider):
                 manifest, referer = self.resolve_manifest(show.slug, number, lang)
                 text = self._text(manifest, referer)
             except (NoSource, ProviderError) as exc:
+                # A rate limit or a timeout is not "this show has no dub": the
+                # list that comes back short of this track is not the answer.
+                if isinstance(exc, ProviderError) and exc.transient:
+                    self.note_degraded()
                 self.log(f"kotoplay {lang} unavailable for {show.slug}: {exc}")
                 return []
             rungs = playlist_rungs(text) or (

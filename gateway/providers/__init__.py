@@ -411,6 +411,10 @@ class Provider:
     # own encode of an anime episode comes before the press mirrors' copy of
     # the same episode, which is a different audio track of the same thing.
     rank = 0
+    # When the last `variants()` call lost a rendition to a transient upstream
+    # failure (a rate limit, a timeout). The list it produced is then short a
+    # rendition, so it is not this source's answer for the coordinate.
+    degraded_at = 0.0
 
     def normalize(self, url: str) -> str:
         """The URL that actually serves this URI (identity by default)."""
@@ -423,6 +427,14 @@ class Provider:
     def variants(self, media: Media) -> list:
         """What this source offers for one coordinate (may be empty)."""
         raise NotImplementedError
+
+    def note_degraded(self) -> None:
+        """Mark the listing that just ran as transiently short a rendition."""
+        self.degraded_at = time.monotonic()
+
+    def degraded(self, since: float = 0.0) -> bool:
+        """True when a rendition was lost transiently since `since`."""
+        return self.degraded_at >= since
 
     def open(self, media: Media, variant: Variant | None) -> Playlist:
         """One playable master playlist, or raise `NoSource`."""
@@ -515,6 +527,10 @@ class Registry:
                     f"variants: {provider.name} unavailable for "
                     f"{media.kind} {media.tmdb}: {type(exc).__name__}: {exc}"
                 )
+                # A 429 or a timeout is not this source's answer, so the list
+                # that comes back without it must not be cached as one.
+                if isinstance(exc, ProviderError) and exc.transient:
+                    provider.note_degraded()
                 return []
 
         if len(usable) > 1:

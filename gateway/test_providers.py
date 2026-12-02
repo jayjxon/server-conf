@@ -751,6 +751,34 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(found[0]["codec"], "H.264")
         self.assertEqual(found[0]["source"], "kotoplay")
 
+    def test_a_transient_failure_is_not_cached(self):
+        provider = FakeProvider(
+            "kotoplay",
+            error=providers.ProviderError("HTTP 429", transient=True),
+        )
+        app, provider, _writer = self.build(provider=provider)
+        self.assertEqual(app.variants("series", 1, 1, 1), [])
+        # A rate limit is not this title's answer, so the next request asks
+        # again instead of serving the short list until the TTL ends.
+        provider._error = None
+        provider._variants = [
+            Variant("kotoplay", "KotoPlay", height=1080, lang="dub")
+        ]
+        found = app.variants("series", 1, 1, 1)
+        self.assertEqual([variant["lang"] for variant in found], ["dub"])
+
+    def test_a_missing_show_is_still_cached(self):
+        provider = FakeProvider("kotoplay", error=NoSource("no show"))
+        app, provider, _writer = self.build(provider=provider)
+        self.assertEqual(app.variants("series", 1, 1, 1), [])
+        # The source simply has no show for the coordinate, which does not
+        # change within the TTL: that answer is worth keeping.
+        provider._error = None
+        provider._variants = [
+            Variant("kotoplay", "KotoPlay", height=1080, lang="dub")
+        ]
+        self.assertEqual(app.variants("series", 1, 1, 1), [])
+
     def test_variants_are_cached(self):
         app, provider, _writer = self.build()
         app.variants("series", 1, 1, 1)
