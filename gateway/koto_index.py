@@ -118,9 +118,7 @@ class Index:
                 shows = self._scan_shows()
                 _write_cache(self.dir / "shows.json", shows)
             with self._lock:
-                self._seasons = {
-                    tuple(key.split(",")): value for key, value in seasons.items()
-                }
+                self._seasons = dict(seasons)
                 self._shows = {int(key): value for key, value in shows.items()}
             self._error = ""
             self.log(

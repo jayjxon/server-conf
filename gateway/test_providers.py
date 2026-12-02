@@ -100,13 +100,17 @@ class HlsTests(unittest.TestCase):
 
 
 class FakeProvider(providers.Provider):
-    def __init__(self, name, variants=(), playlist=None, error=None):
+    def __init__(self, name, variants=(), playlist=None, error=None, owns=()):
+        self._owns = set(owns)
         self.name = name
         self.label = name.upper()
         self._variants = list(variants)
         self._playlist = playlist
         self._error = error
         self.opens = []
+
+    def owns(self, source):
+        return source == self.name or source in self._owns
 
     def variants(self, media):
         if self._error:
@@ -163,6 +167,17 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(playlist.provider, "kotoplay")
         self.assertEqual(cno.opens, [])
         self.assertEqual(koto.opens[0].lang, "sub")
+
+    def test_a_mirror_key_routes_to_the_provider_that_owns_it(self):
+        press = FakeProvider("press", owns=("cno", "j5wq"))
+        kotoplay = FakeProvider("kotoplay")
+        registry = Registry([press, kotoplay])
+        playlist = registry.open(
+            Media("movie", 1), Variant("cno", "CNO", height=1080)
+        )
+        self.assertEqual(playlist.provider, "press")
+        self.assertEqual(press.opens[0].source, "cno")
+        self.assertEqual(kotoplay.opens, [])
 
     def test_an_unknown_pin_raises_no_source(self):
         registry = Registry([FakeProvider("cno")])
@@ -369,6 +384,49 @@ class PressTests(unittest.TestCase):
         self.assertFalse(press.cno_transport("https://cno.to/x"))
         self.assertEqual(press.stats()["cno_gate"], False)
         self.assertEqual(press.token("https://cno.to/x", "r", ""), {})
+
+
+class KotoIndexTests(unittest.TestCase):
+    """The mapping the KotoPlay source depends on, without any network."""
+
+    def build(self):
+        import json
+
+        import koto_index
+
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        lists = tmp / "lists.json"
+        lists.write_text(json.dumps([
+            {"mal_id": 23273, "themoviedb_id": {"tv": 61663}, "season": {"tmdb": 1}},
+            {"mal_id": 25777, "themoviedb_id": {"tv": 1429}, "season": {"tmdb": 2}},
+            {"mal_id": 999, "themoviedb_id": {"movie": 1234}},
+        ]))
+        data = tmp / "data"
+        (data / "koto").mkdir(parents=True)
+        koto_index._write_cache(data / "koto" / "shows.json", {
+            "23273": {"slug": "ylia", "title": "Your Lie in April", "episodes": 22},
+            "25777": {"slug": "aot2", "title": "Attack on Titan S2", "episodes": 12},
+            "999": {"slug": "the-movie", "title": "The Movie", "episodes": 1},
+        })
+        index = koto_index.Index(
+            None, data, lists_url=lists.as_uri(), log=lambda message: None
+        )
+        index.refresh()
+        return index
+
+    def test_a_tmdb_season_maps_to_its_mal_id(self):
+        index = self.build()
+        self.assertEqual(index.lookup("tv", 61663, 1, wait=1)["slug"], "ylia")
+        self.assertEqual(index.lookup("tv", 1429, 2, wait=1)["slug"], "aot2")
+
+    def test_a_movie_maps_by_tmdb_id(self):
+        index = self.build()
+        self.assertEqual(index.lookup("movie", 1234, wait=1)["slug"], "the-movie")
+
+    def test_a_season_the_dataset_does_not_carry_is_absent(self):
+        index = self.build()
+        self.assertIsNone(index.lookup("tv", 61663, 2, wait=1))
+        self.assertIsNone(index.lookup("movie", 999999, wait=1))
 
 
 class LibraryTests(unittest.TestCase):

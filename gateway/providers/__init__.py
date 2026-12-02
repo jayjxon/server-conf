@@ -335,6 +335,10 @@ class Provider:
     label = ""
     kinds = ("movie", "series")
 
+    def owns(self, source: str) -> bool:
+        """True when `source` names this provider or one of its mirrors."""
+        return source == self.name
+
     def variants(self, media: Media) -> list:
         """What this source offers for one coordinate (may be empty)."""
         raise NotImplementedError
@@ -375,6 +379,13 @@ class Registry:
     def get(self, name: str) -> Provider | None:
         return self._by_name.get(name)
 
+    def provider_for(self, source: str) -> Provider | None:
+        """The provider behind a variant/mirror key (`cno`, `j5wq`, ...)."""
+        for provider in self.providers:
+            if provider.owns(source):
+                return provider
+        return None
+
     def variants(self, media: Media) -> list:
         """Every provider's renditions for one coordinate, best first.
 
@@ -404,7 +415,7 @@ class Registry:
         asked in order, so adding a source never has to change a `.strm` file.
         """
         if variant is not None:
-            provider = self.get(variant.source)
+            provider = self.provider_for(variant.source)
             if provider is None:
                 raise NoSource(f"no provider named {variant.source!r}")
             return provider.open(media, variant)
