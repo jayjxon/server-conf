@@ -61,6 +61,10 @@ DEFAULT_CNO_BASE = "https://beta.cno.to"
 DEFAULT_CNO_MEDIA_BASE = "https://cno.to"
 # 0 offers every rendition a source lists, so the player can pick and switch
 # quality itself; set a number to trim the top of the ladder
+USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+)
 DEFAULT_MAX_HEIGHT = 0
 DEFAULT_SOURCE_TTL = 6 * 3600
 # the key the VidNest web player sends; it is public in the site's JS bundle
@@ -1092,6 +1096,13 @@ class Press(Provider):
         raise last or NoSource("no result")
 
     # -- the provider interface --------------------------------------------
+
+    def owns(self, source: str) -> bool:
+        """CNO and every mirror key the player's bundle names."""
+        source = (source or "").lower()
+        return source in ("cno", "press") or source in {
+            mirror.lower() for mirror in self.sources
+        }
 
     def variants(self, media: Media) -> list:
         """Each rendition of the winning mirror, with what a player is shown."""
