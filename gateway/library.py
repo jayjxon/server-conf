@@ -642,7 +642,17 @@ class App:
             )
             + f" ({time.monotonic() - started:.2f}s)"
         )
-        self._variant_cache.set(key, found)
+        if any(provider.degraded(started) for provider in self.registry.providers):
+            # A rate limit or a timeout is not this coordinate's answer: the
+            # list it produced is short a rendition, and caching it hid that
+            # source from every client until the TTL ran out (six hours for a
+            # KotoPlay 429). The next request asks again instead.
+            self.log(
+                f"variants: {media.media_type} {media.tmdb} not cached, "
+                "a source lost a rendition transiently"
+            )
+        else:
+            self._variant_cache.set(key, found)
         return found
 
     def clear_cache(self) -> int:
