@@ -15,6 +15,23 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 -   **Ask before anything destructive or shared**: rewriting published history, force-pushing,
     removing data directories, changing DNS or firewall rules outside this repo.
 
+## Telling the owner what happened
+
+The owner often watches from an Apple Watch rather than the terminal. `turnbell-say "…"` —
+linked into `~/.local/bin` and configured by `/home/jj/github/turnbell/.env` — sends a Slack DM
+that mirrors to the watch and carries a Reply action. The reply is typed back into whichever
+zellij pane is running freebuff, so it arrives in the session as a message from `[Jay]`.
+
+-   Send updates **early and often**: when you start something long, at each meaningful
+    checkpoint, when you change direction, and when it is done. Do not wait for the end of the
+    turn.
+-   Put **plenty of info** in each one — what changed, which file or host, what the command
+    returned. A notification that only says "working on it" tells the reader nothing.
+-   **Acknowledge what arrives.** When a message comes from the watch, confirm it in the same
+    turn through `turnbell-say` ("got it — doing X"), so the sender knows it landed and knows
+    what is happening to it.
+-   No `turnbell:` prefix on the text: the DM is already turnbell.
+
 ## Running things here
 
 Three minutes is the ceiling for any command, and a poll loop has to look at its output at
