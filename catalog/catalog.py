@@ -998,6 +998,16 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"penguplay proxy {path} -> {exc.code}, serving cached list")
                 self._send_raw(stale[0], "application/json", stale[1], head_only)
                 return
+            if exc.code == 429 and cache_key:
+                # pengu.uk throttles a burst of lookups, and the stream listing
+                # is the one request Remux holds an item open for: relaying the
+                # 429 makes its rate-limit middleware sleep 60 s per retry, so
+                # the item's sources never load (measured 2026-12-02: a detail
+                # request still pending after 150 s, retrying 429s). This source
+                # has nothing to offer right now; the other addons still answer.
+                log(f"penguplay proxy {path} -> 429, answering an empty list")
+                self._send_raw(200, "application/json", b'{"streams":[]}', head_only)
+                return
             log(f"penguplay proxy {path} -> {exc.code}")
             self._send_raw(
                 exc.code,
