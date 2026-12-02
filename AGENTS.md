@@ -525,8 +525,10 @@ streams from another.
         warm.
     -   A stream's `name` is a five-line block from the addon: `🐧 PenguPlay 🧊 1080p • 2Peckle`,
         then `🍿 Resident Evil (2026)`, then `🎞️ 1080p • HLS • WEB-DL • DV • HDR10 • ~2.0 Mbps`,
-        `🛰️ Source: 2Peckle`, `💾 1.29 GB`. The proxy drops the label prefix and the `🍿` line
-        from `name`/`title` (`trim_penguplay_name`) and keeps the details: Remux already shows
+        `🛰️ Source: 2Peckle`, `💾 1.29 GB`. The addon splits it: the label and quality are
+        `name`, the rest is `description` (not `title`), and Remux joins both into the one name
+        it lists. The proxy drops the label prefix and the `🍿` line from
+        `name`/`title`/`description` (`trim_penguplay_name`) and keeps the details: Remux already shows
         the item above the list, and five lines per source is hard to scan on a TV. The first
         line keeps its resolution token, which is what `stream_rank` sorts the list on.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
