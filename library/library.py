@@ -287,6 +287,22 @@ def _playlist_seconds(text: str) -> float:
     return total
 
 
+def _avc_level(codecs: str) -> int:
+    """The AVC level a CODECS string declares, as level x10 (0 when not AVC).
+
+    `avc1.640032` is High profile, level 0x32 = 50 = L5.0: a 2592-wide encode
+    that no 1080p decoder takes, which is why the declared level has to reach
+    the client and not just the codec name.
+    """
+    for code in (part.strip() for part in str(codecs or "").split(",")):
+        if code.lower().startswith(("avc1.", "avc3.")) and len(code) >= 10:
+            try:
+                return int(code[-2:], 16)
+            except ValueError:
+                continue
+    return 0
+
+
 def _playlist_rungs(text: str) -> list:
     """Every rendition a master playlist lists, with what it declares about it.
 
@@ -314,8 +330,10 @@ def _playlist_rungs(text: str) -> list:
         rungs.append(
             {
                 "height": int(resolution.group(2)) if resolution else 0,
+                "width": int(resolution.group(1)) if resolution else 0,
                 "bandwidth": int(bandwidth.group(1)) if bandwidth else 0,
                 "codec": _codec_name(codecs.group(1)) if codecs else "",
+                "level": _avc_level(codecs.group(1)) if codecs else 0,
                 "uri": uri,
             }
         )
@@ -1756,7 +1774,7 @@ class App:
                 return []
         source = self.source.chosen_source or ""
         rungs = _playlist_rungs(text) or (
-            [{"height": 0, "bandwidth": 0, "codec": "", "uri": ""}]
+            [{"height": 0, "width": 0, "bandwidth": 0, "codec": "", "level": 0, "uri": ""}]
             if "#EXTINF" in text
             else []
         )
@@ -1769,8 +1787,10 @@ class App:
                     "source": source,
                     "label": _source_label(source) if source else "Gateway",
                     "height": _tier_height(rung["height"]),
+                    "width": rung["width"],
                     "bandwidth": bandwidth,
                     "codec": rung["codec"],
+                    "level": rung["level"],
                     # a viewer picks between these by size as much as by
                     # resolution, and an HLS master states none: estimate it
                     # from the declared bitrate and the title's own runtime

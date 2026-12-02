@@ -185,11 +185,15 @@ def _tv_height(text: str) -> int:
     return int(found.group(1)) if found else 0
 
 
-def tv_playable(details: str) -> bool:
+def tv_playable(details: str, avc_level: int = 0, width: int = 0) -> bool:
     """True when the TV boxes play a source without a transcode.
 
-    `details` is a source's detail line — resolution, transport, release type,
-    codec, dynamic range and bitrate, in the addon's own order.
+    `details` is a source's own lines — the resolution, transport, release
+    type, codec, dynamic range and bitrate, in the addon's order. `avc_level`
+    and `width` come from the master playlist's CODECS/RESOLUTION, which the
+    text alone does not carry: a 1080p H.264 rung can still be a 2592-wide
+    L5.0 encode (CNO ships one), and that is a decode failure on the Roku even
+    though the height says 1080p.
     """
     text = str(details or "")
     height = _tv_height(text)
@@ -200,9 +204,16 @@ def tv_playable(details: str) -> bool:
         return False
     if re.search(r"\b(dv|dovi|dolby vision)\b", lower):
         return False
-    if height > 1080 and not re.search(r"\b(hevc|h\.?265|x265)\b", lower):
+    hevc = re.search(r"\b(hevc|h\.?265|x265)\b", lower)
+    if height > 1080 and not hevc:
         # 4K is an HEVC rung on both boxes; a 4K H.264 encode is a no-go
         return False
+    if not hevc:
+        # L4.2 is the top of 1080p AVC, and its widest frame is 2048 pixels
+        if avc_level and avc_level > 42:
+            return False
+        if width and width > 2048:
+            return False
     rate = re.search(r"~?\s*([0-9]+(?:\.[0-9]+)?)\s*mbps", lower)
     if rate and float(rate.group(1)) * 1_000_000 > TV_MAX_BPS:
         return False
@@ -227,7 +238,9 @@ def gateway_name(quality: str, source: str, variant: dict) -> str:
     if rate:
         details.append(rate)
     line = " • ".join(details)
-    mark = TV_MARK if tv_playable(line) else ""
+    mark = ""
+    if tv_playable(line, variant.get("level") or 0, variant.get("width") or 0):
+        mark = TV_MARK
     lines = [f"{mark}{quality} • {source}", "\U0001f39e\ufe0f " + line]
     size = _size(variant.get("size") or 0)
     if size:
@@ -313,9 +326,10 @@ def trim_penguplay_name(text: str) -> str:
     lines = []
     for line in str(text or "").splitlines():
         line = PENGUPLAY_LABEL_RE.sub("", line, count=1).strip()
-        if not line or line.startswith(("\U0001f37f", "\U0001f6f0")):
-            # 🍿 is the movie title Remux already shows above the list, 🛰️ the
-            # provider the first line already names
+        if not line or line.startswith(("\U0001f37f", "\U0001f4e1", "\U0001f6f0")):
+            # 🍿 is the movie title Remux already shows above the list, 📡 the
+            # series/episode title it shows there too, 🛰️ the provider the
+            # first line already names
             continue
         lines.append(line)
     return "\n".join(lines)
@@ -895,9 +909,18 @@ class Handler(BaseHTTPRequestHandler):
                 for stream in streams or []:
                     if stream.get("url"):
                         stream["url"] = self._rewrite_uri(stream["url"])
-                    # only `description` carries the codec, bitrate and
-                    # resolution, so the mark is decided before the trim
-                    details = stream.get("description") or stream.get("title") or ""
+                    # the codec, bitrate and resolution live in `description`,
+                    # but a provider that states none there (Vidy's 480p, say)
+                    # still names its resolution on the first line, so the mark
+                    # reads both and is decided before the trim
+                    details = "\n".join(
+                        str(part)
+                        for part in (
+                            stream.get("name"),
+                            stream.get("description") or stream.get("title"),
+                        )
+                        if part
+                    )
                     # `description` is where the addon puts the release
                     # details, and Remux joins whichever of these it is
                     # given into the one name it lists

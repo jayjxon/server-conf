@@ -527,7 +527,8 @@ streams from another.
         then `🍿 Resident Evil (2026)`, then `🎞️ 1080p • HLS • WEB-DL • DV • HDR10 • ~2.0 Mbps`,
         `🛰️ Source: 2Peckle`, `💾 1.29 GB`. The addon splits it: the label and quality are
         `name`, the rest is `description` (not `title`), and Remux joins both into the one name
-        it lists. The proxy drops the label prefix, the `🍿` line and the `🛰️ Source:` line
+        it lists. The proxy drops the label prefix, the `🍿`/`📡` title lines (a movie and an
+        episode respectively — Remux shows both above the list) and the `🛰️ Source:` line
         (which only repeats the provider on the first line) from `name`/`title`/`description`
         (`trim_penguplay_name`) and keeps the details: Remux already shows the item above the
         list, and five lines per source is hard to scan on a TV. The first line keeps its
@@ -535,8 +536,14 @@ streams from another.
     -   A leading `📺` marks a source both living-room boxes play as-is (`tv_playable`, applied in
         the proxy and in `gateway_name`): H.264 up to 1080p, HEVC up to 4K, no AV1, no Dolby
         Vision — the Roku Streambar SE has none, and a DV title shows a cast on it instead of
-        falling back — and no more than `TV_MAX_BPS` (25 Mbps). It reads the detail line, so a
-        source whose line names no codec or bitrate is judged on resolution alone.
+        falling back — and no more than `TV_MAX_BPS` (25 Mbps). It reads the source's own
+        lines, so a provider that names its resolution only on the first line still counts,
+        and one that names no codec or bitrate is judged on resolution alone. For the gateway
+        it also takes the master's declared AVC level and frame width (`_avc_level`, `width`
+        from `RESOLUTION`): resolution alone is not enough, because CNO's "1080p" rung is a
+        `2592x1080 avc1.640032` L5.0 encode that the Roku cannot decode — the source that
+        broke on it — while a true `1920x1080` L4.x rung plays. Above L4.2 or wider than 2048
+        pixels is unmarked.
     -   Segments are not proxied. `/direct/external/resource/<base64>` URLs carry the real CDN
         URL inside the token, and fetching through them stalled ffprobe, so the proxy decodes
         the token and hands the CDN URL straight to the client (usually `*.shegu.net`).
