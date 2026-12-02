@@ -15,6 +15,21 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 -   **Ask before anything destructive or shared**: rewriting published history, force-pushing,
     removing data directories, changing DNS or firewall rules outside this repo.
 
+## Running things here
+
+Three minutes is the ceiling for any command, and a poll loop has to look at its output at
+least every 30 seconds. Anything that needs longer is either known to be long-running (a
+`docker compose build`, an image pull, a catalogue import) or is not progress:
+
+-   Split it, or start it in the background and read its log from a normal command.
+-   Measure one call before writing a loop of them. A network request here answers in well
+    under a second, so a loop that takes minutes is doing per-item work: a Remux `Item`
+    detail re-resolves every source for that item (~14 s each, measured 2026-12-02), and
+    150 of them is half an hour for nothing.
+-   A scan writes to real caches. KotoPlay's CDN rate-limits (429) after a burst, so a
+    loop of variants lookups can leave real entries short a source; ask one coordinate at a
+    time, or read the log the library already wrote.
+
 ## Layout
 
 -   `president/` — the public stack (traefik, authentik, homepage, remux, dispatcharr,
