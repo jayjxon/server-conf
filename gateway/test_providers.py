@@ -582,6 +582,9 @@ class KotoIndexTests(unittest.TestCase):
              "season": {"tmdb": 2}, "imdb_id": ["tt22248376"]},
             {"mal_id": 999, "themoviedb_id": {"movie": 1234},
              "imdb_id": ["tt9999999"]},
+            # a film carries its own id and the TV cut as a list
+            {"mal_id": 32281, "themoviedb_id": {"movie": [372058]},
+             "imdb_id": ["tt5311514"]},
         ]))
         data = tmp / "data"
         (data / "koto").mkdir(parents=True)
@@ -589,6 +592,7 @@ class KotoIndexTests(unittest.TestCase):
             "23273": {"slug": "ylia", "title": "Your Lie in April", "episodes": 22},
             "25777": {"slug": "aot2", "title": "Attack on Titan S2", "episodes": 12},
             "999": {"slug": "the-movie", "title": "The Movie", "episodes": 1},
+            "32281": {"slug": "your-name", "title": "Your Name", "episodes": 1},
         })
         index = koto_index.Index(
             None, data, lists_url=lists.as_uri(), log=lambda message: None
@@ -617,6 +621,11 @@ class KotoIndexTests(unittest.TestCase):
         self.assertEqual(found["kind"], "tv")
         self.assertIsNone(index.lookup_imdb("tt2098220", 2, wait=1))
         self.assertIsNone(index.lookup_imdb("tt0000000", 1, wait=1))
+
+    def test_a_film_carried_as_a_list_of_ids_resolves(self):
+        index = self.build()
+        self.assertEqual(index.lookup("movie", 372058, wait=1)["slug"], "your-name")
+        self.assertEqual(index.lookup_imdb("tt5311514", wait=1)["slug"], "your-name")
 
     def test_an_id_asked_for_without_a_season_still_answers(self):
         # a player asks about a film with the id alone, and the dataset may
