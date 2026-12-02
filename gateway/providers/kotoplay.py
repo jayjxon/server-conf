@@ -123,6 +123,14 @@ class KotoPlay(Provider):
                 self._index.start()
             return self._index
 
+    def start(self) -> None:
+        """Build the index with the service, not with the first play.
+
+        Mapping a TMDB coordinate, or the IMDb id a subtitle lookup arrives
+        with, is a dataset fetch plus a catalogue scan: doing it here costs         a restart a few seconds instead of making the first viewer wait.
+        """
+        _ = self.index
+
     # -- resolving ---------------------------------------------------------
 
     def _text(self, url: str, referer: str = "") -> str:
@@ -422,5 +430,7 @@ class KotoPlay(Provider):
         return {
             "base": self.base,
             "lang": self.lang,
-            "index": self._index.stats() if self._index else {"ready": False},
+            # read through the property: reporting the private attribute said
+            # "never ready" and left the build to the first request
+            "index": self.index.stats(),
         }
