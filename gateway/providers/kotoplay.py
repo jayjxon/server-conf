@@ -36,6 +36,7 @@ from providers import (
     Provider,
     ProviderError,
     Variant,
+    language_code,
     origin,
     playlist_rungs,
     playlist_seconds,
@@ -395,9 +396,17 @@ class KotoPlay(Provider):
 
     @staticmethod
     def _language(track: dict) -> str:
-        """The ISO code a track's own URL names (`eng-2.vtt` -> `eng`)."""
+        """The code a track names, from its URL (`eng-2.vtt`) or its label.
+
+        The filename is the better signal but not a reliable one: the English
+        track is served as `<md5>.vtt`, and only its label says `English`.
+        """
         match = _SUBTITLE_URL_RE.search(str(track.get("url") or ""))
-        return match.group(1).lower() if match else ""
+        return language_code(
+            match.group(1) if match else "",
+            track.get("language"),
+            track.get("label"),
+        )
 
     def fetch(self, url: str, referer: str, transport: str,
               extra: dict | None = None, byte_range: str = "") -> bytes:

@@ -42,6 +42,40 @@ LANGUAGES = ("sub", "dub")
 # a listing offers the dub first: it is the track a show is watched in here,
 # and a sub is the alternative a viewer asks for deliberately
 LANG_RANK = {"dub": 0, "sub": 1}
+# A caption track names its language three ways: a 639-1 code, a 639-2 code
+# (`eng`) or a display name (`English`, `Spanish (- Espanol(Mexico))`). Players
+# compare the two-letter form, so every spelling a source offers is normalised.
+LANGUAGE_CODES = {
+    "en": "en", "eng": "en", "english": "en",
+    "es": "es", "spa": "es", "spanish": "es",
+    "fr": "fr", "fre": "fr", "fra": "fr", "french": "fr",
+    "de": "de", "ger": "de", "deu": "de", "german": "de",
+    "it": "it", "ita": "it", "italian": "it",
+    "pt": "pt", "por": "pt", "portuguese": "pt",
+    "ru": "ru", "rus": "ru", "russian": "ru",
+    "ar": "ar", "ara": "ar", "arabic": "ar",
+    "ja": "ja", "jpn": "ja", "japanese": "ja",
+    "ko": "ko", "kor": "ko", "korean": "ko",
+    "zh": "zh", "chi": "zh", "zho": "zh", "chinese": "zh",
+    "nl": "nl", "dut": "nl", "nld": "nl", "dutch": "nl",
+    "pl": "pl", "pol": "pl", "polish": "pl",
+    "tr": "tr", "tur": "tr", "turkish": "tr",
+    "vi": "vi", "vie": "vi", "vietnamese": "vi",
+    "id": "id", "ind": "id", "indonesian": "id",
+    "th": "th", "tha": "th", "thai": "th",
+    "he": "he", "heb": "he", "hebrew": "he",
+    "sv": "sv", "swe": "sv", "swedish": "sv",
+    "da": "da", "dan": "da", "danish": "da",
+    "no": "no", "nor": "no", "norwegian": "no",
+    "fi": "fi", "fin": "fi", "finnish": "fi",
+    "el": "el", "gre": "el", "ell": "el", "greek": "el",
+    "cs": "cs", "cze": "cs", "ces": "cs", "czech": "cs",
+    "hu": "hu", "hun": "hu", "hungarian": "hu",
+    "ro": "ro", "rum": "ro", "ron": "ro", "romanian": "ro",
+    "uk": "uk", "ukr": "uk", "ukrainian": "uk",
+    "tl": "tl", "fil": "tl", "filipino": "tl", "tagalog": "tl",
+    "hi": "hi", "hin": "hi", "hindi": "hi",
+}
 
 FILENAME_BAD_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESOLUTION_RE = re.compile(r"\bRESOLUTION=(\d+)x(\d+)\b", re.I)
@@ -49,6 +83,25 @@ _BANDWIDTH_RE = re.compile(r"\bBANDWIDTH=(\d+)\b", re.I)
 _CODECS_RE = re.compile(r'\bCODECS="([^"]*)"', re.I)
 _EXTINF_RE = re.compile(r"#EXTINF:([0-9.]+)")
 _MASTER_FLAG = "#EXT-X-STREAM-INF"
+
+
+def language_code(*values) -> str:
+    """The two-letter code a track's language is known by ("" when unknown).
+
+    Values are tried in the order they are given, and each one is read whole
+    and then up to its first decoration: `Spanish (- Espanol(Mexico))` is
+    `spanish`, which is `es`.
+    """
+    for value in values:
+        text = str(value or "").strip().lower()
+        if not text:
+            continue
+        stem = re.split(r"[-(/]", text, 1)[0].strip()
+        for candidate in (text, stem):
+            code = LANGUAGE_CODES.get(candidate)
+            if code:
+                return code
+    return ""
 
 
 def safe_name(value, limit: int = 120) -> str:

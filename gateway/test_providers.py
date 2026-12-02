@@ -133,6 +133,22 @@ class FakeProvider(providers.Provider):
         )
 
 
+class LanguageCodeTests(unittest.TestCase):
+    def test_every_spelling_a_source_uses_names_the_same_code(self):
+        for value, expected in (
+            ("eng", "en"), ("en", "en"), ("English", "en"),
+            ("spa-5.vtt", "es"),
+            ("Spanish (- Espanol(Espana))", "es"),
+            ("Klingon", ""), ("Portuguese", "pt"), ("ger", "de"),
+            ("", ""), (None, ""),
+        ):
+            self.assertEqual(providers.language_code(value), expected, value)
+
+    def test_the_first_value_that_names_a_language_wins(self):
+        self.assertEqual(providers.language_code("", None, "ara", "Arabic"), "ar")
+        self.assertEqual(providers.language_code("zzz", "French"), "fr")
+
+
 class RegistryTests(unittest.TestCase):
     def test_variants_are_ranked_by_preference_not_by_height(self):
         """A ranked provider leads even when its renditions declare no height."""
@@ -308,8 +324,10 @@ class StubIndex:
 
 
 SUBTITLE_TRACKS = [
-    {"url": "https://cdn/subtitles/eng-2.vtt", "label": "English"},
-    {"url": "https://cdn/subtitles/spa-5.vtt", "label": "Spanish"},
+    # the filename is not a reliable signal: the English track arrives as a hash
+    {"url": "https://cdn/subtitles/c94416bbb318bd2baa7ac6c3ab7117b9.vtt", "label": "English"},
+    {"url": "https://cdn/subtitles/spa-5.vtt", "label": "Spanish (- Espanol(Espana))"},
+    {"url": "https://cdn/subtitles/ita-6.vtt", "label": "Italian (- Italiano)"},
 ]
 
 
@@ -368,12 +386,15 @@ class KotoPlayTests(unittest.TestCase):
     def test_subtitles_name_the_source_own_tracks(self):
         provider, _catalog = self.build()
         found = provider.subtitles("tt0000001", 1, 1)
-        self.assertEqual([item["lang"] for item in found], ["eng", "spa"])
-        self.assertEqual(found[0]["url"], "https://cdn/subtitles/eng-2.vtt")
+        self.assertEqual([item["lang"] for item in found], ["en", "es", "it"])
+        self.assertEqual(
+            found[0]["url"],
+            "https://cdn/subtitles/c94416bbb318bd2baa7ac6c3ab7117b9.vtt",
+        )
         self.assertEqual(found[0]["referer"], "https://kotoplay.to/")
         # the list is cached: asking again does not re-resolve the episode
         provider._tracks = lambda *args: self.fail("re-resolved")
-        self.assertEqual(len(provider.subtitles("tt0000001", 1, 1)), 2)
+        self.assertEqual(len(provider.subtitles("tt0000001", 1, 1)), 3)
 
     def test_stats_read_the_index_through_the_property(self):
         # reading the private attribute reported "never ready" and left the
