@@ -29,6 +29,7 @@ import os
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -394,19 +395,31 @@ class Registry:
         """Every provider's renditions for one coordinate, best first.
 
         A provider that cannot answer is skipped rather than failing the list:
-        one source being down must not hide the others' renditions.
+        one source being down must not hide the others' renditions. The
+        providers are independent, so they are asked together: this is the call
+        a client makes before it can start playing, and asking a timeout-prone
+        source after a slow one paid the sum of their latencies.
         """
-        found = []
-        for provider in self.providers:
-            if media.kind not in provider.kinds:
-                continue
+        usable = [p for p in self.providers if media.kind in p.kinds]
+
+        def collect(provider) -> list:
             try:
-                found.extend(provider.variants(media))
+                return list(provider.variants(media))
             except Exception as exc:  # a source that is down is simply absent
                 self.log(
                     f"variants: {provider.name} unavailable for "
                     f"{media.kind} {media.tmdb}: {type(exc).__name__}: {exc}"
                 )
+                return []
+
+        if len(usable) > 1:
+            # map keeps the providers' configured order, which is what ties
+            # are broken on below
+            with ThreadPoolExecutor(max_workers=len(usable)) as pool:
+                batches = list(pool.map(collect, usable))
+        else:
+            batches = [collect(provider) for provider in usable]
+        found = [variant for batch in batches for variant in batch]
         # best rendition first; ties keep the providers' own order, which is
         # the order they are configured in
         found.sort(key=lambda variant: (-(variant.height or 0), -variant.bandwidth))

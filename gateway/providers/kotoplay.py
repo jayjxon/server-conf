@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
@@ -229,14 +230,15 @@ class KotoPlay(Provider):
 
     def variants(self, media: Media) -> list:
         show, number = self._target(media)
-        found = []
-        for lang in self._langs(show):
+        langs = self._langs(show)
+
+        def ladder(lang: str) -> list:
             try:
                 manifest, referer = self.resolve_manifest(show.slug, number, lang)
                 text = self._text(manifest, referer)
             except (NoSource, ProviderError) as exc:
                 self.log(f"kotoplay {lang} unavailable for {show.slug}: {exc}")
-                continue
+                return []
             rungs = playlist_rungs(text) or (
                 [{"height": 0, "width": 0, "bandwidth": 0,
                   "codec": "", "level": 0, "uri": ""}]
@@ -244,24 +246,32 @@ class KotoPlay(Provider):
                 else []
             )
             seconds = self._runtime(manifest, referer, text, rungs)
-            for rung in rungs:
-                bandwidth = rung["bandwidth"]
-                found.append(
-                    Variant(
-                        source=self.name,
-                        label=self.label,
-                        height=tier_height(rung["height"]),
-                        width=rung["width"],
-                        bandwidth=bandwidth,
-                        codec=rung["codec"],
-                        level=rung["level"],
-                        size=int(bandwidth * seconds / 8)
-                        if bandwidth and seconds
-                        else 0,
-                        lang=lang,
-                    )
+            return [
+                Variant(
+                    source=self.name,
+                    label=self.label,
+                    height=tier_height(rung["height"]),
+                    width=rung["width"],
+                    bandwidth=rung["bandwidth"],
+                    codec=rung["codec"],
+                    level=rung["level"],
+                    size=int(rung["bandwidth"] * seconds / 8)
+                    if rung["bandwidth"] and seconds
+                    else 0,
+                    lang=lang,
                 )
-        return found
+                for rung in rungs
+            ]
+
+        # each track costs its own resolve, master and runtime fetch, and the
+        # tracks are independent: read them together instead of one after the
+        # other, which halved the variants answer for every anime
+        if len(langs) > 1:
+            with ThreadPoolExecutor(max_workers=len(langs)) as pool:
+                batches = list(pool.map(ladder, langs))
+        else:
+            batches = [ladder(lang) for lang in langs]
+        return [variant for batch in batches for variant in batch]
 
     def _runtime(self, base: str, referer: str, text: str, rungs: list) -> float:
         """How long the title runs, read from one rendition's own playlist."""

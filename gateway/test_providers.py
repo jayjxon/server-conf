@@ -397,9 +397,10 @@ class PressTests(unittest.TestCase):
         press = self.build()
 
         def choose(*args, **kwargs):
-            press.chosen_source = "cno"
-            press.chosen_text = master
-            return "https://api/master"
+            return Playlist(
+                provider="press", text=master, base="https://api/master",
+                fields={"source": "cno"},
+            )
 
         press.choose_stream = choose
         press._text = lambda url: (rendition, url)
@@ -436,6 +437,38 @@ class PressTests(unittest.TestCase):
         self.assertFalse(press.cno_transport("https://cno.to/x"))
         self.assertEqual(press.stats()["cno_gate"], False)
         self.assertEqual(press.token("https://cno.to/x", "r", ""), {})
+
+    def test_one_resolution_serves_the_variant_list_and_the_play(self):
+        press = self.build()
+        calls = []
+
+        def choose_once(*args, **kwargs):
+            calls.append(args)
+            return Playlist(
+                provider="press", text=MASTER, base="https://api/master",
+                fields={"source": "cno"},
+            )
+
+        press._choose_once = choose_once
+        first = press.choose_stream("movie", 1)
+        second = press.choose_stream("movie", 1)
+        self.assertIs(first, second)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(first.fields["source"], "cno")
+
+    def test_a_miss_is_remembered_for_its_shorter_ttl(self):
+        press = self.build()
+        calls = []
+
+        def fail(*args, **kwargs):
+            calls.append(args)
+            raise NoSource("nothing here")
+
+        press._choose_once = fail
+        for _ in range(3):
+            with self.assertRaises(NoSource):
+                press.choose_stream("movie", 1)
+        self.assertEqual(len(calls), 1)
 
 
 class KotoIndexTests(unittest.TestCase):

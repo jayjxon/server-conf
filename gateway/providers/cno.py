@@ -31,6 +31,7 @@ from urllib.error import URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from providers import (
+    Cache,
     Media,
     NoSource,
     Playlist,
@@ -135,19 +136,10 @@ SOURCE_KEY_RE = re.compile(r"\{key:`([a-z0-9]{2,16})`,label:`[^`]*`,lang:")
 BUNDLE_SRC_RE = re.compile(r"/assets/[A-Za-z0-9._-]+\.js")
 # the landing page does not load the app; its demo links are title pages that do
 TITLE_LINK_RE = re.compile(r'href="(/(?:movie|tv)/\d+[^"]*)"')
-DEFAULT_SOURCE_TTL = 6 * 3600
 
 
 def log(message: str) -> None:
     print(f"[{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
-
-
-SOURCE_LABELS = {"cno": "CNO"}
-
-
-def source_label(source: str) -> str:
-    """The mirror's name as a viewer should read it."""
-    return SOURCE_LABELS.get(source.lower(), source.capitalize())
 
 
 def _parse_list(value) -> list:
@@ -325,9 +317,16 @@ class Press(Provider):
         # per-host Origin/Referer learned from a proxy wrapper's `data` blob
         self._upstream = {}
         self._upstream_lock = threading.Lock()
-        # which upstream the last resolution settled on, for the variant list
-        self.chosen_source = ""
-        self.chosen_text = ""
+        # a resolution walks every mirror and downloads a probe segment to
+        # validate it, and the same coordinate is asked for by /api/variants
+        # and again when it is played: keep the answer, the miss briefly
+        self._choose_cache = Cache(
+            float(os.environ.get("PRESS_CHOOSE_TTL", "1800")), size=2048
+        )
+        self._choose_miss = Cache(
+            float(os.environ.get("PRESS_CHOOSE_MISS_TTL", "60")), size=2048
+        )
+        self._last_errors = []
         # hosts that want a particular Referer; CNO's CDN rejects VidNest's
         self._host_referers = {}
         self.gate_token = ""
@@ -831,7 +830,6 @@ class Press(Provider):
         A retry is for the one-source case (a pinned quality): when the mirrors
         are asked together, another one covers a stale URL faster than a retry.
         """
-        last: PressError | None = None
         started = time.time()
         try:
             return self._source_url(
@@ -884,12 +882,13 @@ class Press(Provider):
 
     def variants(self, media: Media) -> list:
         """Each rendition of the winning mirror, with what a player is shown."""
-        base = self.choose_stream(
+        playlist = self.choose_stream(
             media.media_type, media.tmdb,
             season=media.season, episode=media.episode,
         )
-        source = self.chosen_source or ""
-        text = self.chosen_text or ""
+        base = playlist.base
+        source = playlist.fields.get("source") or ""
+        text = playlist.text or ""
         rungs = playlist_rungs(text) or (
             [{
                 "height": 0, "width": 0, "bandwidth": 0,
@@ -938,13 +937,13 @@ class Press(Provider):
 
     def open(self, media: Media, variant: Variant | None) -> Playlist:
         """The winning mirror's master, and the headers its CDN wants."""
-        base = self.choose_stream(
+        chosen = self.choose_stream(
             media.media_type, media.tmdb,
             season=media.season, episode=media.episode,
             only_source=(variant.source or None) if variant else None,
             probe_height=variant.height if variant else None,
         )
-        text = self.chosen_text
+        text, base = chosen.text, chosen.base
         if not text:
             text, base = self._text(base)
         return Playlist(
@@ -1010,13 +1009,53 @@ class Press(Provider):
         }
 
     def choose_stream(self, media_type: str, tmdb_id: int, season=None, episode=None,
-                      only_source=None, probe_height=None) -> str:
-        """Return a playable HLS playlist URL, or raise NoSource.
+                      only_source=None, probe_height=None) -> Playlist:
+        """The first playable master for a coordinate, or raise NoSource.
+
+        The answer is cached per coordinate (`PRESS_CHOOSE_TTL`, and the miss
+        for the shorter `PRESS_CHOOSE_MISS_TTL`): resolving walks every mirror
+        and downloads a probe segment, and the same title is resolved again for
+        `/api/variants` and again when it is played.
+
+        The winning mirror travels in `fields["source"]` rather than on the
+        provider. With more than one request in flight, "the last resolution"
+        as shared state let one title be told about another's playlist and
+        quality — three viewers are enough to hit that.
 
         `probe_height` is the rendition to try first: validating a title costs
         one playlist plus one segment, so probing the 4K rung when the default
         is 1080p spends seconds (and megabytes) to learn the same thing.
         """
+        key = (media_type, int(tmdb_id), season, episode, only_source)
+        missed = self._choose_miss.get(key)
+        if missed is not None:
+            raise missed
+        cached = self._choose_cache.get(key)
+        if cached is not None:
+            return cached
+        try:
+            playlist = self._choose_once(
+                media_type, tmdb_id, season, episode, only_source, probe_height
+            )
+        except ProviderError as exc:
+            self._choose_miss.set(key, exc)
+            raise
+        self._choose_cache.set(key, playlist)
+        return playlist
+
+    def _playlist(self, text: str, base: str, source: str) -> Playlist:
+        """The Playlist a validated master becomes, with its CDN's headers."""
+        return Playlist(
+            provider=self.name,
+            text=text,
+            base=base,
+            referer=self.referer_for(base),
+            transport="curl" if self.cno_transport(base) else "",
+            fields={"source": source},
+        )
+
+    def _choose_once(self, media_type, tmdb_id, season, episode,
+                     only_source, probe_height) -> Playlist:
         last_error = None
         preferred = probe_height or 1080
         for url, source in self._candidates(
@@ -1044,9 +1083,7 @@ class Press(Provider):
                 if not ok:
                     last_error = NoSource(f"{source}: {reason}: {url}")
                     continue
-                self.chosen_source = source
-                self.chosen_text = text
-                return base
+                return self._playlist(text, base, source)
 
             # the master is parsed by the shared reader, so a rendition is
             # known by the same tier/codec rules every provider uses
@@ -1102,10 +1139,8 @@ class Press(Provider):
                     continue
                 # hand the player the master, not the one rendition we just
                 # tested: that is what lets it pick or switch quality itself
-                self.chosen_source = source
-                self.chosen_text = text
-                return base
-        errors = "; ".join(getattr(self, "_last_errors", []) or [])
+                return self._playlist(text, base, source)
+        errors = "; ".join(self._last_errors or [])
         raise NoSource(
             f"no HLS stream for {media_type} {tmdb_id}"
             + (f" S{int(season):02d}E{int(episode):02d}" if season and episode else "")
