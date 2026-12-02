@@ -17,6 +17,7 @@ Only the Python standard library is used.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -28,12 +29,14 @@ from urllib.request import Request, urlopen
 import koto
 import koto_index
 from providers import (
+    Cache,
     Media,
     NoSource,
     Playlist,
     Provider,
     ProviderError,
     Variant,
+    origin,
     playlist_rungs,
     playlist_seconds,
     tier_height,
@@ -47,6 +50,11 @@ LANGS = ("sub", "dub")
 # source that was missing an episode may be fixed upstream
 RESOLVE_TTL = 3600.0
 RESOLVE_MISS_TTL = 300.0
+# the track list next to an episode does not change once it is published, and a
+# player asks for it again when the subtitle menu is opened
+SUB_TTL = 6 * 3600.0
+# the player serves its captions under `/subtitles/<code>-<n>.vtt`
+_SUBTITLE_URL_RE = re.compile(r"/([a-z]{3})-\d*\.(?:vtt|srt)(?:\?|$)", re.I)
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
@@ -74,6 +82,10 @@ class KotoPlay(Provider):
 
     name = "kotoplay"
     label = "KotoPlay"
+    # an anime's own track, sub or dub, is preferred over a mirror's copy of
+    # the same episode: the press sources hand out one audio track per title
+    # and label every rendition with a height, which used to outrank this
+    rank = 10
     base = DEFAULT_BASE
     lang = DEFAULT_LANG
 
@@ -96,6 +108,7 @@ class KotoPlay(Provider):
         self._index_lock = threading.Lock()
         self._cache = {}
         self._lock = threading.Lock()
+        self._subtitles = Cache(SUB_TTL)
 
     @property
     def index(self) -> koto_index.Index:
@@ -315,6 +328,68 @@ class KotoPlay(Provider):
                 fields={"lang": lang},
             )
         raise NoSource(f"kotoplay has no {wanted} stream for {show.title}")
+
+    def subtitles(self, imdb: str, season=None, episode=None) -> list:
+        """The caption tracks the episode carries, or none.
+
+        A player asks for subtitles with a series' IMDb id and an episode
+        number, which the index maps back to the show. The tracks are the same
+        ones the `.strm` writer saves next to the file, so a request that is
+        repeated costs a cache hit.
+        """
+        entry = self.index.lookup_imdb(imdb, season)
+        if entry is None:
+            return []
+        number = episode if episode not in (None, "", 0) else None
+        key = (entry["slug"], str(number or ""), self.lang)
+        cached = self._subtitles.get(key)
+        if cached is not None:
+            return list(cached)
+        tracks = self._tracks(entry, number)
+        self._subtitles.set(key, tracks)
+        return list(tracks)
+
+    def _tracks(self, entry: dict, number) -> list:
+        """Every caption track the show offers for one episode."""
+        show = self.catalog.show(entry["slug"])
+        if number is None:
+            episodes = show.episodes
+            if not episodes:
+                return []
+            number = episodes[0].number
+        found = []
+        for lang in self._langs(show):
+            try:
+                server = show.episode(number).server(lang=lang)
+                tracks = server.subtitles()
+            except (koto.CatalogError, koto.NoStream, OSError) as exc:
+                self.log(f"kotoplay subtitles {lang} failed for {show.slug}: {exc}")
+                continue
+            # the player's own page, as its CDN wants a Referer: a bare
+            # origin answers 403 for the caption file
+            page = origin(server.url)
+            referer = page.rstrip("/") + "/" if page else ""
+            for track in tracks:
+                url = track.get("url") or ""
+                if not url:
+                    continue
+                found.append(
+                    {
+                        "lang": self._language(track),
+                        "label": track.get("label") or "",
+                        "url": url,
+                        "referer": referer,
+                    }
+                )
+            if found:
+                return found
+        return found
+
+    @staticmethod
+    def _language(track: dict) -> str:
+        """The ISO code a track's own URL names (`eng-2.vtt` -> `eng`)."""
+        match = _SUBTITLE_URL_RE.search(str(track.get("url") or ""))
+        return match.group(1).lower() if match else ""
 
     def fetch(self, url: str, referer: str, transport: str,
               extra: dict | None = None, byte_range: str = "") -> bytes:

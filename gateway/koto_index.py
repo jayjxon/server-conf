@@ -51,6 +51,14 @@ def _read_cache(path: Path, ttl: float):
     return data if data is not None else None
 
 
+def _imdb_ids(entry: dict) -> list:
+    """Every IMDb id an entry carries, in the dataset's own form."""
+    value = entry.get("imdb_id")
+    if isinstance(value, str):
+        value = [value]
+    return [str(code).strip().lower() for code in (value or []) if str(code).strip()]
+
+
 def _write_cache(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
@@ -80,7 +88,8 @@ class Index:
         self.ttl = float(ttl)
         self.lists_ttl = float(lists_ttl)
         self.log = log or (lambda message: None)
-        self._seasons = {}          # (kind, tmdb, season) -> mal_id
+        self._seasons = {}          # "kind,tmdb,season" -> [kind, mal_id]
+        self._imdb = {}             # "imdb,season" -> [kind, mal_id]
         self._shows = {}            # mal_id -> {slug, title, episodes}
         self._lock = threading.Lock()
         self._ready = threading.Event()
@@ -109,21 +118,29 @@ class Index:
                         (self.dir / name).unlink()
                     except OSError:
                         pass
-            seasons = _read_cache(self.dir / "anime-list.json", self.lists_ttl)
-            if seasons is None:
-                seasons = self._load_seasons()
-                _write_cache(self.dir / "anime-list.json", seasons)
+            cached = _read_cache(self.dir / "anime-list.json", self.lists_ttl)
+            if isinstance(cached, dict) and "seasons" in cached:
+                seasons, imdb = cached["seasons"], cached.get("imdb") or {}
+            else:
+                # an older cache held the season map alone, and one fetch of the
+                # raw dataset rebuilds both from it
+                seasons, imdb = self._load_lists()
+                _write_cache(
+                    self.dir / "anime-list.json",
+                    {"seasons": seasons, "imdb": imdb},
+                )
             shows = _read_cache(self.dir / "shows.json", self.ttl)
             if shows is None:
                 shows = self._scan_shows()
                 _write_cache(self.dir / "shows.json", shows)
             with self._lock:
                 self._seasons = dict(seasons)
+                self._imdb = dict(imdb)
                 self._shows = {int(key): value for key, value in shows.items()}
             self._error = ""
             self.log(
                 f"koto index ready: {len(self._seasons)} tmdb seasons, "
-                f"{len(self._shows)} shows"
+                f"{len(self._imdb)} imdb ids, {len(self._shows)} shows"
             )
         except Exception as exc:  # the source simply stays unavailable
             self._error = f"{type(exc).__name__}: {exc}"
@@ -135,8 +152,13 @@ class Index:
 
     # -- the two maps ------------------------------------------------------
 
-    def _load_seasons(self) -> dict:
-        """`"kind,tmdb,season": mal_id` for every entry with a TMDB id."""
+    def _load_lists(self) -> tuple:
+        """`(seasons, imdb)`: the two maps one pass over the dataset builds.
+
+        `seasons` answers a TMDB coordinate. `imdb` answers the id a player's
+        own subtitle lookup arrives with: it names a season of a show rather
+        than a coordinate, so it is keyed the same way.
+        """
         request_path = self.dir / "anime-list-full.json"
         raw = None
         try:
@@ -154,7 +176,7 @@ class Index:
             except OSError:
                 pass
         entries = json.loads(raw)
-        seasons = {}
+        seasons, imdb = {}, {}
         for entry in entries if isinstance(entries, list) else []:
             mal = entry.get("mal_id")
             ids = entry.get("themoviedb_id")
@@ -164,9 +186,11 @@ class Index:
             for kind, tmdb in ids.items():
                 if kind not in ("tv", "movie") or not tmdb:
                     continue
-                key = f"{kind},{tmdb},{season if kind == 'tv' else 0}"
-                seasons.setdefault(key, int(mal))
-        return seasons
+                number = season if kind == "tv" else 0
+                seasons.setdefault(f"{kind},{tmdb},{number}", [kind, int(mal)])
+                for code in _imdb_ids(entry):
+                    imdb.setdefault(f"{code},{number}", [kind, int(mal)])
+        return seasons, imdb
 
     def _scan_shows(self) -> dict:
         """`mal_id -> {slug, title, episodes}` from the browse listing."""
@@ -211,14 +235,40 @@ class Index:
             return None
         key = f"{kind},{int(tmdb)},{int(season or 0) if kind == 'tv' else 0}"
         with self._lock:
-            mal = self._seasons.get(key)
-        if not mal:
+            entry = self._seasons.get(key)
+        return self._show(entry)
+
+    def lookup_imdb(self, imdb, season=None, wait: float = 10.0) -> dict | None:
+        """The show an IMDb id and season name, or None if KotoPlay has none.
+
+        A player asks for subtitles with a series' IMDb id and an episode
+        number, so this is the only coordinate that lookup can answer.
+        """
+        if not self._ready.wait(wait):
             return None
-        show = self._shows.get(mal)
+        if not self._shows:
+            return None
+        code = str(imdb or "").strip().lower()
+        if not code:
+            return None
+        with self._lock:
+            entry = self._imdb.get(f"{code},{int(season or 0)}")
+            if entry is None:
+                entry = self._imdb.get(f"{code},0")
+        return self._show(entry)
+
+    def _show(self, entry) -> dict | None:
+        """The `{kind, slug, title, episodes}` a matched entry names."""
+        if not entry:
+            return None
+        kind, mal = entry
+        with self._lock:
+            show = self._shows.get(int(mal))
         if not show:
             return None
         return {
-            "mal_id": mal,
+            "kind": kind,
+            "mal_id": int(mal),
             "slug": show["slug"],
             "title": show["title"],
             "episodes": show["episodes"],
@@ -229,5 +279,6 @@ class Index:
             "ready": self.ready,
             "error": self._error,
             "tmdb_seasons": len(self._seasons),
+            "imdb_ids": len(self._imdb),
             "shows": len(self._shows),
         }

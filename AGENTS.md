@@ -533,7 +533,13 @@ streams from another.
     **priority 20** with `stream` and `subtitles` only, so it answers as the gateway fallback:
     `https://scraper.DOMAINNAME/PLAY_PATH/play/movie/<tmdb>` (or
     `/play/tv/<tmdb>/<s>/<e>`), a gateway URL rather than a file. It carries no catalogue or
-    metadata; those come from the TMDB addon.
+    metadata; those come from the TMDB addon. The source list is handed over **in the gateway's
+    order** and only a 4K rendition is moved behind the rest, because the order is a
+    preference: `Registry` ranks a provider (`Provider.rank`, KotoPlay 10, the press mirrors 0)
+    and then the audio track, dub before sub, so an anime reads `Auto • KotoPlay • dub`,
+    `Auto • KotoPlay • sub`, then the CNO ladder — KotoPlay's own encode ahead of a mirror's
+    copy of the same episode, even though only the mirror declares a height. Auto-play follows
+    the same rank and, unpinned, asks KotoPlay for the `ANIME_LANG` track (default `dub`).
 -   **PenguPlay** (`pengu.uk`) is the preferred stream source, registered at **priority 0**
     from the personal addon URL in `PENGUPLAY_URL`. It is a Stremio addon with no public
     instance: the URL carries a per-account `auth_token` you get by signing in, so it is a
@@ -616,7 +622,18 @@ streams from another.
         mid-header to ffprobe no matter what UA asks, so Remux reports 500 when nothing in the
         list probes. The proxy cannot fix that; movies sampled 6/6 and series with live
         providers (e.g. *12 Monkeys*, *1923*) play normally.
--   Subtitles come from the addon's `subtitles` resource, which proxies
+-   The addon asks the gateway first for the tracks the source itself publishes
+    (`GET {LIBRARY_URL}/api/subtitles?imdb=&season=&episode=`), and merges them ahead of the
+    search. The search alone leaves an anime episode with no English at all — Chainsaw Man
+    S01E01 answers 15 tracks with one Spanish and zero English — while KotoPlay publishes
+    `eng`, `spa`, `fre`, `ara`, `ger`… next to every episode. An IMDb id is the only coordinate
+    a player's lookup carries, so the index keeps an `imdb,season` map beside the TMDB one
+    (built from the same anime-lists file, 8.2k of 39.8k entries carry an `imdb_id`). Each
+    track is served as `<public>/p/<token>.vtt`, the token signed with the `Referer` the CDN
+    demands (`https://megaplay.buzz/`; a bare origin is `403`), and `/p/` answers it as
+    `text/vtt`. Verified 2026-12-01: `eng` first, proxied URL returns `WEBVTT` English for
+    Chainsaw Man S01E01.
+-   Subtitles otherwise come from the addon's `subtitles` resource, which proxies
     `opensubtitles-v3.strem.io` by **IMDb id**, which Remux takes from the TMDB addon's
     metadata. English and Spanish only: the addon filters its own answers, and Remux
     is given `SubtitleLanguages: ["en","es"]` through `/system/configuration`, which is an

@@ -645,6 +645,45 @@ class App:
             register=playlist.base,
         )
 
+    def subtitles(self, imdb: str, season=None, episode=None) -> list:
+        """Every caption track the sources can name for an IMDb id.
+
+        A player's own subtitle lookup arrives with an IMDb id alone, and the
+        tracks worth having are a source's own (KotoPlay publishes them next to
+        every episode), so they are handed over as proxied URLs signed with the
+        referer their CDN demands.
+        """
+        if not imdb:
+            return []
+        found = []
+        for provider in self.registry.providers:
+            try:
+                tracks = provider.subtitles(imdb, season, episode)
+            except Exception as exc:  # one source being down is not the whole
+                self.log(
+                    f"subtitles: {provider.name} failed for {imdb}: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                continue
+            for track in tracks or []:
+                url = track.get("url") or ""
+                if not url:
+                    continue
+                referer = track.get("referer") or ""
+                payload = {"u": url, "p": provider.name, "r": referer}
+                payload.update(provider.token(url, referer, ""))
+                found.append(
+                    {
+                        "lang": track.get("lang") or "",
+                        "label": track.get("label") or "",
+                        "url": (
+                            f"{self.writer.public_url}/p/"
+                            f"{self.signer.dumps(payload)}.vtt"
+                        ),
+                    }
+                )
+        return found
+
     def rewrite_manifest(self, text: str, base_url: str, referer: str,
                          provider_name: str, transport: str = "",
                          register: str = "") -> str:
@@ -793,6 +832,19 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 if path.startswith("/api/variants/"):
                     return self._variants(path)
+                if path == "/api/subtitles":
+                    params = {
+                        key: values[0]
+                        for key, values in parse_qs(parsed.query).items()
+                    }
+                    return self._json(
+                        200,
+                        {"subtitles": app.subtitles(
+                            params.get("imdb") or "",
+                            _int(params.get("season")),
+                            _int(params.get("episode")),
+                        )},
+                    )
                 if path.startswith("/play/"):
                     return self._play(path, parsed.query)
                 if path.startswith("/p/"):
@@ -957,7 +1009,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_bytes(
             200,
             text.encode("utf-8"),
-            "text/plain; charset=utf-8",
+            # a caption track the player fetches itself, by token
+            "text/vtt; charset=utf-8" if raw_path.endswith(".vtt")
+            else "text/plain; charset=utf-8",
             head_only=head_only,
         )
 
