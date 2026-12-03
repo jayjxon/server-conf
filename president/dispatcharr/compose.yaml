@@ -49,17 +49,22 @@ services:
             # authenticates with its own password, the HLS/timeshift outputs, and the artwork
             # proxies dispatcharr rewrites every poster to. The image actions and XC routes are
             # AllowAny in the app, so only those bytes are public.
+            # every line sits at the same indentation: in a `>-` block a line indented
+            # deeper than the first is kept literally, newlines and all, and traefik
+            # cannot parse a rule that spans lines. that left this router out of the
+            # config entirely, so every Xtream request fell to the host rule above and
+            # got the 302 to the portal instead of an answer
             traefik.http.routers.dispatcharr-public-rtr.rule: >-
                 Host(`dispatcharr.${DOMAINNAME}`) && (
-                    PathPrefix(`/proxy/vod/`) ||
-                    PathPrefix(`/live/`) ||
-                    PathPrefix(`/movie/`) ||
-                    PathPrefix(`/series/`) ||
-                    PathPrefix(`/timeshift/`) ||
-                    PathPrefix(`/streaming/timeshift.php`) ||
-                    PathPrefix(`/api/vod/vodlogos/`) ||
-                    PathRegexp(`^/api/vod/(movies|series|episodes)/[0-9]+/image/?$`) ||
-                    PathRegexp(`^/(get|player_api|panel_api|xmltv)\.php$`)
+                PathPrefix(`/proxy/vod/`) ||
+                PathPrefix(`/live/`) ||
+                PathPrefix(`/movie/`) ||
+                PathPrefix(`/series/`) ||
+                PathPrefix(`/timeshift/`) ||
+                PathPrefix(`/streaming/timeshift.php`) ||
+                PathPrefix(`/api/vod/vodlogos/`) ||
+                PathRegexp(`^/api/vod/(movies|series|episodes)/[0-9]+/image/?$`) ||
+                PathRegexp(`^/(get|player_api|panel_api|xmltv)\.php$`)
                 )
             traefik.http.routers.dispatcharr-public-rtr.priority: 100
             traefik.http.routers.dispatcharr-public-rtr.middlewares: dispatcharr-strip-identity@docker
