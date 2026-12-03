@@ -22,17 +22,41 @@ linked into `~/.local/bin` and configured by `/home/jj/github/turnbell/.env` —
 that mirrors to the watch and carries a Reply action. The reply is typed back into whichever
 zellij pane is running freebuff, so it arrives in the session as a message from `[Jay]`.
 
--   Send updates **early and often**: when you start something long, at each meaningful
-    checkpoint, when you change direction, and when it is done. Do not wait for the end of the
-    turn.
--   Put **plenty of info** in each one — what changed, which file or host, what the command
+-   **A prompt that came from Slack can only be answered in Slack.** Its sender is away
+    from the terminal and cannot read the session, so anything the answer needs — the
+    finding, the files, the commands run and what they returned, what is left — goes
+    through `turnbell-say` as well, not only into the chat reply.
+
+-   **Before the turn ends, send a wrapup in Slack.** A prompt that came from Slack gets a
+    final `turnbell-say` message with the details of the answer — what changed, what the
+    checks returned, what is left — not only the chat reply. The sender is watching the
+    Slack thread, not the session, and an answer that ends without one reads as unfinished.
+
+-   **Every action and decision gets an update, not every command.** Before or as you do
+    it, say what you are doing and why: opening a log, reading a file, checking a config,
+    changing a file, running a test, building or deploying. When you write a fix, say what is
+    wrong, what you will change and why that fixes it, without the code (or with only the few
+    lines that matter). A result still gets its own update; do not narrate every shell command
+    inside one batch.
+-   Send one **every time new information arrives** — a command's result, a file you just
+    read, a finding that changes the plan — and say what you are doing with it, before you
+    start the next step. Not only at checkpoints, and never held back to the end of the turn:
+    an update that lands after the work has moved on is too late to be useful.
+-   Put **one fact in each one** — what changed, which file or host, what the command
     returned. A notification that only says "working on it" tells the reader nothing.
+-   **Keep each message under about 280 characters**, two short sentences. If there is more to
+    say, send several messages, one per fact, rather than one long one: the watch shows a few
+    lines, and a long message is unreadable there.
 -   **Acknowledge what arrives.** When a message comes from the watch, confirm it in the same
     turn through `turnbell-say` ("got it — doing X"), so the sender knows it landed and knows
     what is happening to it.
 -   **Every prompt that arrives over Slack gets a Slack message back.** Send it as the first
     thing in the turn, before the work starts and not only when it finishes — even a one-line
     "on it". A prompt with no message back reads as one that was never received.
+-   **A message mid-task does not end the task.** Unless it says otherwise, do what it asks
+    and then go back to what you were doing before it arrived: a request about how updates
+    are written is not a request to drop the work those updates were about. Finish that, and
+    say where it stands, in the same turn.
 -   No `turnbell:` prefix on the text: the DM is already turnbell.
 
 ## Running things here
@@ -406,8 +430,10 @@ Known gaps, currently deliberate rather than fixed:
     `X-authentik-username: jayjxon`. A dispatcharr-only network would close the reachability
     itself. The same holds for the other gated apps: they are reached through traefik, and
     authentik's identity headers are only produced by the outpost.
--   Images carry `latest`/`stable` tags (`caddy`, `dispatcharr`, `headscale`,
-    `error-pages`, `pingvin`, `gluetun`, `tailscale`), so any `pull` is an unreviewed upgrade.
+-   Images carry `latest`/`stable` tags (`caddy`, `headscale`, `error-pages`, `pingvin`,
+    `gluetun`, `tailscale`), so any `pull` is an unreviewed upgrade. Dispatcharr was one of
+    them: its `latest` moved to a build that fixed Jellyfin's tuner probe and the running
+    container never saw it, so it is digest-pinned now.
 
 ## Library and the stream gateway
 
@@ -930,8 +956,18 @@ Both hosts deploy from this repository:
 git pull --ff-only
 cd president        # or media
 docker compose config -q
+docker compose pull <service>    # only when that service's image changed
 docker compose up -d --remove-orphans
 ```
+
+`docker compose pull <service>` is what makes an image change land: `up -d` reuses an image
+already present on the host, so a `latest` that was rebuilt upstream (or a digest that was
+bumped here) never arrives on its own. Pull one service by name rather than the whole stack:
+a blanket pull also moves the `latest`-tagged images that nothing asked to upgrade.
+
+Dispatcharr is pinned by digest for that reason: its `latest` is rebuilt from `main`, and the
+build that fixed Jellyfin's tuner probe (0.34.0, answering HEAD on an extensionless live URL)
+reached hosts only when someone pulled deliberately.
 
 `--remove-orphans` matters when a service is deleted from a compose file: otherwise its
 container keeps running and still holds its ports. `--build` matters when a service's own

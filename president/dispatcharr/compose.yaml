@@ -1,8 +1,19 @@
 services:
     dispatcharr:
         # all-in-one image: postgres, redis, nginx and the app all live in this container,
-        # so it has no dependency on anything outside the VPS
-        image: ghcr.io/dispatcharr/dispatcharr:latest
+        # so it has no dependency on anything outside the VPS.
+        # Pinned by digest to 0.34.1 (build 20261117232533), because `latest` is
+        # rebuilt from `main` and a pull is then an unreviewed upgrade of the live
+        # TV path. Two fixes in the 0.34 line are what a channel needs:
+        #   * 0.34.0 answers HEAD on an extensionless live URL with a content
+        #     type without opening a stream. Jellyfin's tuner probes a channel
+        #     before it enables it, so on an older image it gave up and the 24/7
+        #     channel stayed unusable;
+        #   * the default profiles no longer run `-fflags nobuffer` and probe for
+        #     3s with a larger size, so the first packets are not discarded while
+        #     the codecs are identified. A 24/7 channel takes ~12s to report
+        #     stream info, which is exactly that case.
+        image: ghcr.io/dispatcharr/dispatcharr@sha256:3716ebb0aba133fe8b3d311505dc49966b7fddff742d9ab710ccd19d04658195
         container_name: dispatcharr
         restart: unless-stopped
         security_opt:
@@ -86,7 +97,9 @@ services:
     # fresh volume never serves the first-run setup page. runs on every `up -d`, no-op after
     # the first time
     dispatcharr-init:
-        image: ghcr.io/dispatcharr/dispatcharr:latest
+        # same digest as dispatcharr, so the app that writes the rows and the app
+        # that reads them cannot be two versions apart
+        image: ghcr.io/dispatcharr/dispatcharr@sha256:3716ebb0aba133fe8b3d311505dc49966b7fddff742d9ab710ccd19d04658195
         container_name: dispatcharr-init
         network_mode: 'service:dispatcharr'
         restart: 'no'
