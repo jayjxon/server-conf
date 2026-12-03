@@ -67,6 +67,11 @@ ADDON_TIMEOUT_SECS = int(os.environ.get("REMUX_ADDON_TIMEOUT_SECS") or 30)
 # E-AC3 plus a private-data track). At the 20s default the first play after
 # idle dies with "stream probe failed - no usable streams"; 60s covers it
 PROBE_TIMEOUT_SECS = int(os.environ.get("REMUX_PROBE_TIMEOUT_SECS") or 60)
+# A stream list only describes a title, and asking again on every view spends a
+# PenguPlay request that answers 428/429 in a burst (which reads as "no
+# streams"). The server clamps this to 10..3600 s; upstream made it a setting
+# (#826), so the 300 s the fork used to compile in is now set here instead.
+STREAM_TTL_SECS = int(os.environ.get("REMUX_STREAM_TTL_SECS") or 300)
 # PlaybackInfo probes only the first source before it answers (playback/probe.rs:
 # `probe_candidates`), and a client gives up after 10 s. Every ranking mode reads
 # the probe cache before quality, so the source probed last keeps winning;
@@ -393,10 +398,15 @@ def configure_server(token: str) -> None:
     if sort_mode != SORT_MEDIA_SOURCES:
         config["SortMediaSources"] = SORT_MEDIA_SOURCES
         changed = True
+    stream_ttl = int(field(config, "streamTtlSecs", "StreamTtlSecs") or 0)
+    if stream_ttl != STREAM_TTL_SECS:
+        config["StreamTtlSecs"] = STREAM_TTL_SECS
+        changed = True
     if not changed:
         log(
             f"server settings already {SUBTITLE_LANGS}, {timeout}s addon timeout, "
-            f"{probe_timeout}s probe timeout, {sort_mode} source order"
+            f"{probe_timeout}s probe timeout, {stream_ttl}s stream TTL, "
+            f"{sort_mode} source order"
         )
         return
     status, body = request("POST", "/system/configuration", config, token=token)
@@ -406,7 +416,7 @@ def configure_server(token: str) -> None:
     log(
         f"server settings -> subtitles {SUBTITLE_LANGS}, addon timeout "
         f"{ADDON_TIMEOUT_SECS}s, probe timeout {PROBE_TIMEOUT_SECS}s, "
-        f"source order {SORT_MEDIA_SOURCES}"
+        f"stream TTL {STREAM_TTL_SECS}s, source order {SORT_MEDIA_SOURCES}"
     )
 
 
