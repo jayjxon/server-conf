@@ -342,6 +342,14 @@ own. The docker image is pinned to `0.8.2` and needs headscale >= 0.27 (it reads
 
 ## Dispatcharr
 
+-   The image is pinned by digest to 0.34.1 (build 20261117232533), because that is
+    where #1899 (`4c9da231`) started answering HEAD on `live/<user>/<pass>/<id>` and
+    `/proxy/ts/stream/<id>`: `401`/`404` with `Allow: GET, OPTIONS, HEAD` instead of a
+    `405`. That HEAD is exactly what Jellyfin's tuner probes before it enables a channel,
+    so an older image leaves a 24/7 channel dead in Jellyfin while it still plays in
+    dispatcharr's own player. Bump the digest deliberately, and on the host
+    `docker compose pull dispatcharr` before `up -d`: `up -d` reuses an image that is
+    already there.
 -   It keeps no login of its own. The router carries authentik's forward-auth **plus** a
     headers middleware that sets `X-authentik-username`; dispatcharr's `reverse_proxy_auth`
     CoreSettings row names that header and its SPA calls `POST /api/accounts/auth/proxy-login/`
