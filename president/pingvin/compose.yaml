@@ -62,7 +62,10 @@ configs:
                 allowUnauthenticatedShares: 'false'
                 maxExpiration: '0 days'
                 shareIdLength: '8'
-                maxSize: '1000000000'
+                # the largest single share, in bytes; pingvin's size helper divides by 1e3,
+                # so this reads as 25 GB in the UI (the file replaces the value, it does not
+                # merge into it, and a changed value needs `up -d --force-recreate`)
+                maxSize: '25000000000'
                 zipCompressionLevel: '9'
                 chunkSize: '10000000'
                 autoOpenShareModal: 'false'
