@@ -600,15 +600,24 @@ its SQLite database, logs and bundled web client. The catalogue comes from one p
 streams from another.
 
 -   The image is a **fork**, `ghcr.io/jayjxon/remux:item-media-sources`, built by the fork's
-    `fork-image` workflow from upstream `main` plus two changes: the still-open
-    [#799](https://github.com/lostb1t/remux/pull/799), which keeps a stream that needs request
-    headers on the relay instead of 302'ing the client at it, and a 300 s addon-stream cache
-    instead of the 60 s default (fork-only; no PR) because PenguPlay rate-limits. Everything
-    the first build carried is upstream now: #798 (`requestHeaders` to ffprobe), #800
-    (`behaviorHints.proxyHeaders`), #801 (`behaviorHints.notWebReady`) and #797's detail
-    sources, which upstream replaced with "single-item routes ignore `Fields`"
-    (`bc7c4ecf`) and no setting at all. Go back to upstream once #799 is merged and a release
-    carries it.
+    `fork-image` workflow from upstream `main`. #799 (keep a stream that needs request headers
+    on the relay instead of 302'ing the client at it) merged upstream on 2026-12-03, as did
+    every other patch the first builds carried: #798 (`requestHeaders` to ffprobe), #800
+    (`behaviorHints.proxyHeaders`), #801 (`behaviorHints.notWebReady`), #797's detail sources
+    (replaced upstream by "single-item routes ignore `Fields`", `bc7c4ecf`), #848, #849, #851
+    and #866. The 300 s addon-stream cache is a patch no more: #826 made the TTL a server
+    setting (`StreamTtlSecs`, clamped to 10–3600 s) and `remux-init` sets it to 300, because
+    PenguPlay rate-limits. The one patch the fork still carries is #832 (still open: a recorded
+    title starts ffmpeg on its first segment request, which is what stops a resumed play from
+    restarting the transcode every few seconds), in `api/hls.rs` and `playback/engine.rs`.
+    #850 (serve a stale stream list and refresh it behind the request) was dropped in the
+    2026-12-03 sync: it gives `AddonService::refresh_streams` an `allow_stale` argument that
+    upstream's newer call sites do not pass, and #851 covers the empty-answer case it existed
+    for.
+    No release carries #799 yet — `v0.42.1` predates it and the 2026-12-03 nightly's
+    `gc916603f` is two commits behind the merge — so go back to upstream only once a release
+    or nightly includes it. `fork-image` is refreshed with `git merge upstream/main`; on a
+    conflict in `api/hls.rs` keep the fork's file, since #832 rewrites that restart path.
 
 -   The library comes from Remux's **built-in TMDB addon**: `popular_*`, `top_rated_*` and
     `trending_*` for movies and series, enabled with `maxItems` (5,000 movies, 2,000 series)
