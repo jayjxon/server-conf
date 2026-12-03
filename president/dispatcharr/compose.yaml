@@ -5,8 +5,8 @@ services:
         # Pinned by digest to 0.34.1 (build 20261117232533), because `latest` is
         # rebuilt from `main` and a pull is then an unreviewed upgrade of the live
         # TV path. Two fixes in the 0.34 line are what a channel needs:
-        #   * 0.34.0 answers HEAD on an extensionless live URL with a content
-        #     type without opening a stream. Jellyfin's tuner probes a channel
+        #   * #1899 (4c9da231, in 0.34.0) answers HEAD on a live URL with a
+        #     content type without opening a stream. Jellyfin's tuner probes a channel
         #     before it enables it, so on an older image it gave up and the 24/7
         #     channel stayed unusable;
         #   * the default profiles no longer run `-fflags nobuffer` and probe for
