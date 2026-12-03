@@ -100,10 +100,14 @@ configs:
                 fieldNameMemberOf: 'memberOf'
                 fieldNameEmail: 'userPrincipalName'
             oauth:
-                # pingvin is reachable without authentik in front of it, so auto-provisioning
-                # would hand any identity authentik ever authenticates an account with upload
-                # rights. the admin account is the only one that should exist
-                allowRegistration: 'false'
+                # on, because there is no other way in: signIn looks up an existing
+                # oAuthUser by provider and sub, and otherwise calls signUp, which answers
+                # pingvin's `no_user` error page unless this is true. only the authentik
+                # admin can authenticate here (GitHub `jayjxon`; the source has no
+                # enrollment flow, so it will match nobody else), and that login either
+                # links the pingvin account with its email or creates it — a brand-new
+                # first user is made admin (auth.service: `isAdmin ?? isFirstUser`)
+                allowRegistration: 'true'
                 ignoreTotp: 'true'
                 disablePassword: 'false'
                 github-enabled: 'false'
@@ -126,11 +130,19 @@ configs:
                 # slug is fixed to `pingvin` by the blueprint
                 oidc-discoveryUri: 'https://open.${DOMAINNAME}/application/o/pingvin/.well-known/openid-configuration'
                 oidc-signOut: 'true'
+                # `groups` comes from authentik's profile mapping (which is attached to
+                # the provider), and it is what the role mapping below reads
                 oidc-scope: 'openid email profile groups'
                 oidc-usernameClaim: ''
-                oidc-rolePath: ''
+                # the id token carries the user's groups, so `authentik Admins` is what
+                # makes this account admin on every login (`updateIsAdmin` only ever
+                # promotes). that does not depend on being the first user, which matters
+                # because a blank user created by a quoted initUser flag already made
+                # `isFirstUser` false on this database (`isAdmin ?? isFirstUser`).
+                # roleGeneralAccess stays empty: any other group is refused outright
+                oidc-rolePath: 'groups'
                 oidc-roleGeneralAccess: ''
-                oidc-roleAdminAccess: ''
+                oidc-roleAdminAccess: 'authentik Admins'
                 oidc-clientId: 'pingvin'
                 oidc-clientSecret: '${PINGVIN_OIDC_CLIENT_SECRET:?}'
             s3:
@@ -142,12 +154,20 @@ configs:
                 key: ''
                 secret: ''
                 useChecksum: 'true'
-            # read straight from the file by migrateInitUser, so the section has to exist
+            # read straight from the file by migrateInitUser, so the section has to
+            # exist. `enabled` is tested as `!enabled`, so a *quoted* 'false' is
+            # truthy: a fresh database then gets a blank non-admin user, which makes
+            # `isAdmin ?? isFirstUser` hand the account that signs up next a plain
+            # user, and the next boot dies on the unique email with `Unique
+            # constraint failed on the fields: (email)` — the backend stays down and
+            # nginx answers 502. unquoted, yaml.parse returns a boolean and the
+            # section is off
             initUser:
-                enabled: 'false'
+                enabled: false
                 email: ''
                 username: ''
                 password: ''
+                isAdmin: true
             legal:
                 enabled: 'false'
                 imprintText: ''
