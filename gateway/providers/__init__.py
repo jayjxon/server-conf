@@ -178,6 +178,110 @@ def playlist_seconds(text: str) -> float:
     return total
 
 
+_MEDIA_ATTR_RE = re.compile(r'([A-Z0-9-]+)=("([^"]*)"|[^,]*)')
+_WEBVTT_HEADER = "WEBVTT"
+
+
+def media_attributes(line: str) -> dict:
+    """The attributes one `#EXT-X-MEDIA` line declares."""
+    found = {}
+    for match in _MEDIA_ATTR_RE.finditer(line or ""):
+        value = match.group(3) if match.group(3) is not None else match.group(2)
+        found[match.group(1)] = value
+    return found
+
+
+def subtitle_groups(text: str) -> list:
+    """Every caption rendition a master declares, in the order it lists them.
+
+    A source that publishes captions next to its stream names them here, and
+    they are cut for that encode — which is the whole reason they are worth
+    preferring over a track searched for by title, since a searched track was
+    cut for another release and drifts by however much the two releases differ.
+    """
+    groups = []
+    for line in (text or "").splitlines():
+        if not line.startswith("#EXT-X-MEDIA:"):
+            continue
+        attributes = media_attributes(line)
+        # `TYPE=SUBTITLES` is written unquoted by every source here, and a
+        # quoted one by some masters, so the attribute itself is what decides
+        if attributes.get("TYPE", "").strip('"').upper() != "SUBTITLES":
+            continue
+        if not attributes.get("URI"):
+            continue
+        label = attributes.get("NAME", "")
+        # a master may tag its server onto the name (`English · BigBang`), and
+        # that tag is not part of the language
+        name = label.split(" · ")[0].strip()
+        groups.append(
+            {
+                "uri": attributes.get("URI", ""),
+                "lang": language_code(attributes.get("LANGUAGE", ""), name),
+                "label": label,
+                "default": attributes.get("DEFAULT", "").upper() == "YES",
+            }
+        )
+    return groups
+
+
+def playlist_segments(text: str) -> list:
+    """Every segment URI a media playlist lists (tags and comments skipped)."""
+    return [
+        line.strip()
+        for line in (text or "").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+
+
+def join_webvtt(documents) -> str:
+    """One WebVTT document from fragments that each carry their own header.
+
+    A caption rendition under HLS is a list of WebVTT files and every fragment
+    starts with its own `WEBVTT` line, so a client asking the gateway for a
+    single `.vtt` gets the cues joined rather than the header repeated per
+    fragment, which no parser accepts.
+    """
+    body = []
+    for document in documents:
+        lines = (
+            str(document or "")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .split("\n")
+        )
+        start = 0
+        if lines and lines[0].strip().upper().startswith(_WEBVTT_HEADER):
+            start = 1
+            # a fragment's own metadata (`X-TIMESTAMP-MAP=…`) is not shared
+            while start < len(lines) and lines[start].strip() and ":" in lines[start]:
+                start += 1
+        body.extend(lines[start:])
+    text = "\n".join(body).strip("\n")
+    while "\n\n\n" in text:
+        text = text.replace("\n\n\n", "\n\n")
+    return f"{_WEBVTT_HEADER}\n\n{text}\n" if text else f"{_WEBVTT_HEADER}\n"
+
+
+def srt_to_vtt(text: str) -> str:
+    """An SRT caption file as WebVTT.
+
+    A `.srt` re-served under a `.vtt` token is not readable by the player that
+    asked for it: the document has to open with `WEBVTT` and its timestamps use
+    a `.` before the milliseconds. Sources that publish SRT get converted here
+    so the track is still the source's own.
+    """
+    document = str(text or "").lstrip("\ufeff")
+    if document.lstrip().upper().startswith(_WEBVTT_HEADER):
+        return document
+    lines = []
+    for line in document.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if "-->" in line:
+            line = line.replace(",", ".")
+        lines.append(line)
+    return f"{_WEBVTT_HEADER}\n\n" + "\n".join(lines).strip("\n") + "\n"
+
+
 def codec_name(codecs: str) -> str:
     """The codec a master's CODECS attribute names, as a viewer reads it."""
     for code in (part.strip().lower() for part in str(codecs or "").split(",")):
@@ -455,13 +559,16 @@ class Provider:
         """One playable master playlist, or raise `NoSource`."""
         raise NotImplementedError
 
-    def subtitles(self, imdb: str, season=None, episode=None) -> list:
-        """Caption tracks this source can name for an IMDb id (may be empty).
+    def subtitles(self, imdb: str, season=None, episode=None,
+                  tmdb=None) -> list:
+        """Caption tracks this source can name for a title (may be empty).
 
-        A player's own subtitle lookup arrives with an IMDb id alone, so a source
-        whose index is keyed by one can answer it: each track is
-        `{"lang", "label", "url", "referer"}`, the URL being the source's
-        own caption file rather than anything this library serves.
+        A player's own subtitle lookup arrives with an IMDb id alone, so the
+        library maps that id to TMDB and passes it as `tmdb` for the sources
+        that resolve by it; a source whose own index is keyed by IMDb ignores
+        it. Each track is `{"lang", "label", "url", "referer"}`, plus an
+        optional `extra` the proxy token carries to this source's `fetch` — the
+        URL is the source's own caption file, not anything this library serves.
         """
         return []
 

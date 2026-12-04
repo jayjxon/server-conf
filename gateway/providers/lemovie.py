@@ -50,12 +50,17 @@ from providers import (
     Variant,
     allowed_url,
     https_context,
+    join_webvtt,
     playlist_rungs,
     playlist_seconds,
+    playlist_segments,
+    subtitle_groups,
     tier_height,
 )
 
 DEFAULT_BASE = "https://embed.lemovie.site"
+# a caption track is the same file for the whole title, so it is kept
+SUB_TTL = 3600.0
 # the catalogue page the embed is opened from, and the Referer the CDN wants
 DEFAULT_SITE = "https://lemovie.site"
 USER_AGENT = (
@@ -124,6 +129,7 @@ class LeMovie(Provider):
         self.timeout = float(timeout)
         self.ttl = _float_env("LEMOVIE_TTL", DEFAULT_TTL)
         self._cache = Cache(self.ttl, size=1024)
+        self._subtitles = Cache(SUB_TTL, size=256)
         self._context = https_context()
         self._last_error = ""
 
@@ -260,6 +266,42 @@ class LeMovie(Provider):
             height=variant.height if variant else 0,
         )
 
+    def subtitles(self, imdb: str, season=None, episode=None,
+                  tmdb=None) -> list:
+        """The caption renditions the master declares, one document each.
+
+        The embed's master names a `#EXT-X-MEDIA:TYPE=SUBTITLES` per language
+        next to its video rungs, and they are cut for this encode — the same
+        film's track searched by title was cut for another release and drifts
+        by however much the two releases differ. Each playlist URI travels in
+        the proxy token and `fetch_text` answers the joined document, so a
+        player is handed one `.vtt` per language.
+        """
+        if not tmdb:
+            return []
+        media = Media(
+            "series" if season is not None else "movie",
+            int(tmdb),
+            season,
+            episode,
+        )
+        try:
+            playlist = self._choose(media)
+        except (NoSource, ProviderError) as exc:
+            log(f"lemovie subtitles unavailable: {exc}")
+            return []
+        return [
+            {
+                "lang": group["lang"],
+                "label": group["label"],
+                "url": urljoin(playlist.base, group["uri"]),
+                "referer": playlist.referer,
+                "extra": {"subs": True},
+            }
+            for group in subtitle_groups(playlist.text)
+            if group["uri"]
+        ]
+
     def token(self, url: str, referer: str, transport: str) -> dict:
         # the CDN wants the embed page as the Referer, which the token already
         # carries as `r`; nothing else is needed to fetch a fragment
@@ -272,7 +314,39 @@ class LeMovie(Provider):
 
     def fetch_text(self, url: str, referer: str, transport: str,
                    extra: dict | None = None) -> str:
+        if (extra or {}).get("subs"):
+            return self._subtitle_document(url, referer)
         return self._read(url, referer).decode("utf-8", "replace")
+
+    def _subtitle_document(self, url: str, referer: str) -> str:
+        """One WebVTT file from a caption rendition's fragments.
+
+        The fragments are ranges of a resource that is wrapped whole, and the
+        unwrap needs every byte of it, so each one is fetched entire and the
+        fragments are joined rather than requested by range — the document is a
+        few hundred kilobytes and it is kept once it is built.
+        """
+        cached = self._subtitles.get(url)
+        if cached is not None:
+            return cached
+        text = self._read(url, referer).decode("utf-8", "replace")
+        parts = []
+        for uri in playlist_segments(text):
+            try:
+                parts.append(
+                    unwrap(self._read(urljoin(url, uri), referer)).decode(
+                        "utf-8", "replace"
+                    )
+                )
+            except (NoSource, ProviderError) as exc:
+                log(f"lemovie subtitle fragment unavailable: {exc}")
+        if not parts:
+            # a track with no cues is worse than none: the client would list a
+            # caption stream that shows nothing
+            raise NoSource(f"no caption fragment in {url}")
+        document = join_webvtt(parts)
+        self._subtitles.set(url, document)
+        return document
 
     def forget(self, media_type: str, tmdb_id: int, season=None,
                episode=None) -> int:

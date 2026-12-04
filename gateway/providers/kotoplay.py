@@ -345,8 +345,12 @@ class KotoPlay(Provider):
             )
         raise NoSource(f"kotoplay has no {wanted} stream for {show.title}")
 
-    def subtitles(self, imdb: str, season=None, episode=None) -> list:
+    def subtitles(self, imdb: str, season=None, episode=None,
+                  tmdb=None) -> list:
         """The caption tracks the episode carries, or none.
+
+        `tmdb` is ignored: this index is keyed by the IMDb id the lookup
+        arrives with, which is the coordinate the streaming library needs.
 
         A player asks for subtitles with a series' IMDb id and an episode
         number, which the index maps back to the show. The tracks are the same

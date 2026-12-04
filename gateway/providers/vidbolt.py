@@ -57,11 +57,17 @@ from providers import (
     Variant,
     allowed_url,
     https_context,
+    join_webvtt,
+    language_code,
     playlist_rungs,
     playlist_seconds,
+    playlist_segments,
+    subtitle_groups,
     tier_height,
 )
 
+# a caption track is the same file for the whole title, so it is kept
+SUB_TTL = 3600.0
 DEFAULT_BASE = "https://vidbolt.xyz"
 USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -107,6 +113,7 @@ class VidBolt(Provider):
         # a coordinate costs one API call and, once, one rendition playlist to
         # learn the runtime; `/api/variants` asks and so does the play
         self._cache = Cache(self.ttl, size=1024)
+        self._subtitles = Cache(SUB_TTL, size=256)
         self._last_server = ""
         self._last_error = ""
 
@@ -379,6 +386,40 @@ class VidBolt(Provider):
             fields=dict(playlist.fields),
         )
 
+    def subtitles(self, imdb: str, season=None, episode=None,
+                  tmdb=None) -> list:
+        """The caption rendition the backend's master declares.
+
+        Reelix's watch page plays the CDN's own `subtitles_englishcc` track
+        next to the video, so it is cut for this encode; a track searched by
+        title was cut for another release and drifts. The playlist URL travels
+        in the proxy token and `fetch_text` answers the joined document.
+        """
+        if not tmdb:
+            return []
+        media = Media(
+            "series" if season is not None else "movie",
+            int(tmdb),
+            season,
+            episode,
+        )
+        try:
+            playlist = self._choose(media)
+        except (NoSource, ProviderError) as exc:
+            log(f"vidbolt subtitles unavailable: {exc}")
+            return []
+        return [
+            {
+                "lang": group["lang"],
+                "label": group["label"],
+                "url": urljoin(playlist.base, group["uri"]),
+                "referer": playlist.referer,
+                "extra": {"subs": True},
+            }
+            for group in subtitle_groups(playlist.text)
+            if group["uri"]
+        ]
+
     def token(self, url: str, referer: str, transport: str) -> dict:
         # the CDN serves a rendition and its segments without a Referer or key
         return {}
@@ -394,12 +435,41 @@ class VidBolt(Provider):
 
     def fetch_text(self, url: str, referer: str, transport: str,
                    extra: dict | None = None) -> str:
+        if (extra or {}).get("subs"):
+            return self._subtitle_document(url)
         headers = {
             "User-Agent": USER_AGENT,
             "Accept": "application/vnd.apple.mpegurl,*/*",
             "Accept-Encoding": "identity",
         }
         return self._read(url, headers).decode("utf-8", "replace")
+
+    def _subtitle_document(self, url: str) -> str:
+        """One WebVTT file from a caption rendition's fragments."""
+        cached = self._subtitles.get(url)
+        if cached is not None:
+            return cached
+        text = self._read(url, self._headers(url)).decode("utf-8", "replace")
+        # the caption playlist's own URIs need the key that rides on its query,
+        # exactly like the master's rungs do
+        text = self._keyed(text, url)
+        parts = []
+        for uri in playlist_segments(text):
+            try:
+                parts.append(
+                    self._read(urljoin(url, uri), self._headers(url)).decode(
+                        "utf-8", "replace"
+                    )
+                )
+            except (NoSource, ProviderError) as exc:
+                log(f"vidbolt subtitle fragment unavailable: {exc}")
+        if not parts:
+            # a track with no cues is worse than none: the client would list a
+            # caption stream that shows nothing
+            raise NoSource(f"no caption fragment in {url}")
+        document = join_webvtt(parts)
+        self._subtitles.set(url, document)
+        return document
 
     def forget(self, media_type: str, tmdb_id: int, season=None,
                episode=None) -> int:

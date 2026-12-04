@@ -783,7 +783,11 @@ class Addon:
             request = Request(
                 url, headers={"Accept": "application/json", "User-Agent": USER_AGENT}
             )
-            with urlopen(request, timeout=8) as response:
+            # the gateway asks every source at once, and a cold coordinate
+            # costs it ~6 s (measured for Fury, 2026-12-04); the 8 s this used
+            # to allow is close enough that a busy moment dropped the tracks,
+            # and the merged answer is then cached as if there were none
+            with urlopen(request, timeout=15) as response:
                 payload = json.loads(response.read() or b"{}")
         except (HTTPError, URLError, OSError, ValueError) as exc:
             log(f"source subtitles unavailable for {imdb}: {type(exc).__name__}: {exc}")
