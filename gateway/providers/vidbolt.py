@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from urllib.error import HTTPError, URLError
@@ -73,6 +74,9 @@ SERVER_ORDER = ("orion", "callisto", "luna", "quantum", "vega", "dracula")
 # most this long: a signed CDN URL does go stale, and a play that fails for a
 # stale one would offer nothing until the TTL ran out
 DEFAULT_TTL = 1800.0
+# a master's URIs are relative and the key rides on the master's own query; a
+# `urljoin` drops it, and the CDN then answers 403 for the rendition
+URI_ATTR_RE = re.compile(r'URI="([^"]+)"')
 
 
 def log(message: str) -> None:
@@ -232,6 +236,41 @@ class VidBolt(Provider):
             + (f" ({'; '.join(failures)})" if failures else "")
         )
 
+    def _keyed(self, text: str, base: str) -> str:
+        """Give the master's own URIs the key that rides on its query.
+
+        `tiles.m3u8` is relative and `?api_key=…` belongs to `index.m3u8`, so a
+        plain join asks the CDN for a keyless rendition, which it answers with
+        403 — the whole ladder would fail while the title still listed. Every
+        URI on the master's host is made absolute with that query attached;
+        anything else is left as published.
+        """
+        query = urlsplit(base).query
+        if not query:
+            return text
+        host = urlsplit(base).netloc.lower()
+
+        def fixed(value: str) -> str:
+            absolute = urljoin(base, value)
+            parts = urlsplit(absolute)
+            if parts.netloc.lower() != host or parts.query:
+                return value
+            return f"{absolute}?{query}"
+
+        output = []
+        for line in text.splitlines():
+            if not line:
+                output.append(line)
+            elif line.startswith("#"):
+                output.append(
+                    URI_ATTR_RE.sub(
+                        lambda match: 'URI="' + fixed(match.group(1)) + '"', line
+                    )
+                )
+            else:
+                output.append(fixed(line.strip()))
+        return "\n".join(output) + "\n"
+
     def _master_text(self, source: dict) -> str:
         """The master playlist, inline when the API sent it."""
         text = str(source.get("master") or "")
@@ -276,6 +315,7 @@ class VidBolt(Provider):
         if not text.lstrip().startswith("#EXTM3U"):
             raise ProviderError(f"not an HLS playlist: {source.get('url')}")
         base = str(source["url"])
+        text = self._keyed(text, base)
         rungs = playlist_rungs(text)
         seconds = self._seconds(text, base, rungs)
         playlist = Playlist(
