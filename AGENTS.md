@@ -393,6 +393,17 @@ own. The docker image is pinned to `0.8.2` and needs headscale >= 0.27 (it reads
     dispatcharr's `channel_shutdown_delay` to 60s in `dispatcharr-init`, the latter because
     at the 0s default the channel is torn down between the probe's close and playback's
     reopen and the reopen gets a `503` (`Teardown or pending shutdown`).
+-   Three more proxy settings are floors `dispatcharr-init` raises, guarded like the delay
+    so a value raised in the UI stays: `connection_timeout` to 25s, `stream_startup_timeout`
+    to 20s, `max_retries` to 5 and `stream_retry_timeout` to 5. At the 10s connection
+    default that provider's healthy 8–15s stutter reads as `Stream unhealthy … no data for
+    10.3s` and fires a health switch that restarts the upstream reader; at the 8s startup
+    default it asks for a switch `after 8.0s with no startup data` on a stream that then
+    works. `new_client_behind_seconds` is **not** set there: it is how far behind live a new
+    client starts, so it is also exactly how much every reconnect replays — 30s (default 5)
+    replayed 33.7s of already-watched content on a reconnect (measured 2026-12-04), and the
+    cushion cannot exceed `redis_chunk_ttl` (60s), past which a client starts at the oldest
+    retained chunk instead. Lowered to 15 by hand; 0 removes the repeat and the cushion.
 
 ## What is public
 

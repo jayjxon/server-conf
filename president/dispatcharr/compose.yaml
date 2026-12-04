@@ -188,6 +188,32 @@ configs:
                         )
                         print("dispatcharr-init: channel shutdown delay 60s")
 
+                    # a slow 24/7 provider goes quiet for 8-15 s at a time and
+                    # drops the socket about every 90 s. at the 10 s default
+                    # every healthy stutter reads as unhealthy and the health
+                    # switch restarts the upstream reader, which on a channel
+                    # with a single stream only costs a reconnect; 25 s trips on
+                    # a real failure instead. the 8 s startup timeout is shorter
+                    # than that provider needs just to connect, so it asks for a
+                    # switch on a stream that then works. these are floors: a
+                    # value raised in the UI stays
+                    timeouts = {
+                        "connection_timeout": 25,
+                        "stream_startup_timeout": 20,
+                        "max_retries": 5,
+                        "stream_retry_timeout": 5,
+                    }
+                    raised = {
+                        key: value
+                        for key, value in timeouts.items()
+                        if int(proxy_settings.get(key) or 0) < value
+                    }
+                    if raised:
+                        CoreSettings._update_group(
+                            PROXY_SETTINGS_KEY, "Proxy Settings", raised
+                        )
+                        print("dispatcharr-init: raised", raised)
+
                     # xtream api clients (remux live tv) authenticate against
                     # custom_properties.xc_password, not the django password, and
                     # the playlist routes require user_level >= 10
