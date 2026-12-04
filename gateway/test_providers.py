@@ -232,11 +232,9 @@ class SourceSubtitleTests(unittest.TestCase):
         self.assertTrue(tracks[0]["extra"]["subs"])
         self.assertEqual(provider.subtitles("tt0000001"), [])
 
-    def test_the_press_tracks_follow_behind_when_cnos_own_stream_plays(self):
+    def test_cnos_own_tracks_lead_whatever_has_resolved(self):
         provider = Press()
         provider.refresh_sources = lambda: ["vidora"]
-        # nothing has resolved for this coordinate, and the order must not wait
-        provider._prime_resolution = lambda *args, **kwargs: None
         provider._json = lambda url: {
             "sources": [
                 {"tracks": [{"label": "English", "file": "https://cdn/en.srt"}]}
@@ -247,54 +245,36 @@ class SourceSubtitleTests(unittest.TestCase):
             b"WEBVTT\n\n00:00:58.981 --> 00:01:01.443\nHello\n"
         )
         # measured on Project Hail Mary: the VidNest file is ~8 s off CNO's own
-        # encode, so it must not lead the list once CNO is what plays — and
-        # before anything has resolved, CNO's files are offered behind it
-        # rather than absent from a picker that opened before playback
-        first = provider.subtitles("tt0000001", tmdb=228150)
-        self.assertEqual([track["prefer"] for track in first], [False, False, True])
-        self.assertEqual(first[0]["source"], "CNO")
-
-        provider._choose_cache.set(
-            ("movie", 228150, None, None, None),
-            Playlist(
-                provider="press",
-                text="#EXTM3U\n",
-                base="https://beta.cno.to/screen/master/movie/228150",
-                fields={"source": "cno"},
-            ),
-        )
+        # encode, and a player asks for subtitles before anything resolved, so
+        # the order cannot wait to learn which source plays
         tracks = provider.subtitles("tt0000001", tmdb=228150)
-        # the file CNO's player loads leads, the mirror's follows behind
+        self.assertEqual(len(tracks), 3)  # en, es from CNO, then the mirror's
         self.assertEqual(tracks[0]["url"],
                          "https://beta.cno.to/screen/subs/movie/228150/en.vtt?hi=0")
         self.assertEqual(tracks[0]["lang"], "en")
+        self.assertEqual(tracks[0]["source"], "CNO")
         self.assertTrue(tracks[0]["prefer"])
-        self.assertEqual(len(tracks), 3)  # en, es from CNO, then the mirror's
         self.assertFalse(tracks[-1]["prefer"])
         self.assertEqual(tracks[-1]["url"], "https://cdn/en.srt")
-        # a mirror stream leaves them ahead: they are cut for that encode
-        provider._choose_cache.set(
-            ("movie", 228150, None, None, None),
-            Playlist(
-                provider="press",
-                text="#EXTM3U\n",
-                base="https://cdn/m.m3u8",
-                fields={"source": "vidora"},
-            ),
-        )
-        tracks = provider.subtitles("tt0000001", tmdb=228150)
-        self.assertEqual(len(tracks), 3)
-        # the mirror's file leads when the mirror plays; CNO's stay in the list
-        # because they are still the answer if the player falls back to it
-        self.assertEqual(tracks[-1]["url"], "https://cdn/en.srt")
-        self.assertTrue(tracks[-1]["prefer"])
-        self.assertFalse(tracks[0]["prefer"])
-        self.assertEqual(tracks[0]["source"], "CNO")
+
+        # a resolution for either source leaves that order alone: it is read
+        # from the caption files, not from what the resolution happened to pick
+        for source, base in (
+            ("cno", "https://beta.cno.to/screen/master/movie/228150"),
+            ("vidora", "https://cdn/m.m3u8"),
+        ):
+            provider._choose_cache.set(
+                ("movie", 228150, None, None, None),
+                Playlist(provider="press", text="#EXTM3U\n", base=base,
+                         fields={"source": source}),
+            )
+            again = provider.subtitles("tt0000001", tmdb=228150)
+            self.assertEqual([t["source"] for t in again], ["CNO", "CNO", "VidNest"])
+            self.assertEqual([t["prefer"] for t in again], [True, True, False])
 
     def test_the_press_tracks_are_labelled_deduped_and_converted(self):
         provider = Press()
         provider.refresh_sources = lambda: ["f3xr"]
-        provider._prime_resolution = lambda *args, **kwargs: None
         provider._json = lambda url: {
             "sources": [
                 {
