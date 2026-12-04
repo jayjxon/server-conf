@@ -836,6 +836,15 @@ Gotchas worth remembering before editing any of it:
 -   `AddonFetchTimeoutSecs` defaults to **5 s**, which was short enough for our stream and
     subtitle replies during an import (`premature end of input` at column 5927).
     `remux-init` raises it to 30 s.
+-   Subtitle deduplication is **off** (`DeduplicateSubtitleTracks`, with
+    `MaxExternalSubtitlesPerLanguage` 4, both set by `remux-init`). On, Remux attaches one
+    addon subtitle per language and picks it by list position out of its own ranking
+    (`subtitle_selection.rs`: language, local sidecar, release-name fit, flags, position), so a
+    player's menu showed a single unnamed `en - WEBVTT - External` and which file it was
+    depended on the addon's order. Off, up to four candidates per language are attached, each
+    named by the source that cut it. The setting is server state in `${APP_ROOT}/remux`, not
+    repo state; `docker compose up -d remux-init` reapplies it, and a client sees it on the
+    next PlaybackInfo (the addon list itself is cached 5 minutes).
 -   The gateway's streams are listed one per source and quality — `1080p • CNO`, `720p •
     CNO`, … — not as a single opaque entry. Each entry names the same details PenguPlay's
     streams do, in the same shape and minus the label and movie title:
