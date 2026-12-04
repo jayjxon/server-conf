@@ -232,6 +232,41 @@ class SourceSubtitleTests(unittest.TestCase):
         self.assertTrue(tracks[0]["extra"]["subs"])
         self.assertEqual(provider.subtitles("tt0000001"), [])
 
+    def test_the_press_tracks_follow_behind_when_cnos_own_stream_plays(self):
+        provider = Press()
+        provider.refresh_sources = lambda: ["vidora"]
+        provider._json = lambda url: {
+            "sources": [
+                {"tracks": [{"label": "English", "file": "https://cdn/en.srt"}]}
+            ]
+        }
+        # measured on Project Hail Mary: the VidNest file is ~8 s off CNO's own
+        # encode, so it must not lead the list once CNO is what plays
+        self.assertTrue(provider.subtitles("tt0000001", tmdb=228150)[0]["prefer"])
+
+        provider._choose_cache.set(
+            ("movie", 228150, None, None, None),
+            Playlist(
+                provider="press",
+                text="#EXTM3U\n",
+                base="https://beta.cno.to/screen/master/movie/228150",
+                fields={"source": "cno"},
+            ),
+        )
+        track = provider.subtitles("tt0000001", tmdb=228150)[0]
+        self.assertFalse(track["prefer"])
+        # a mirror stream leaves them ahead: they are cut for that encode
+        provider._choose_cache.set(
+            ("movie", 228150, None, None, None),
+            Playlist(
+                provider="press",
+                text="#EXTM3U\n",
+                base="https://cdn/m.m3u8",
+                fields={"source": "vidora"},
+            ),
+        )
+        self.assertTrue(provider.subtitles("tt0000001", tmdb=228150)[0]["prefer"])
+
     def test_the_press_tracks_are_labelled_deduped_and_converted(self):
         provider = Press()
         provider.refresh_sources = lambda: ["f3xr"]
@@ -1264,6 +1299,26 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(payload["u"], "https://cdn/en.vtt")
         self.assertEqual(payload["p"], "kotoplay")
         self.assertEqual(payload["r"], "https://play/")
+
+    def test_a_track_cut_for_another_encode_is_listed_last(self):
+        data_dir = pathlib.Path(tempfile.mkdtemp())
+        writer = library.LibraryWriter(
+            data_dir / "media", "https://scraper.example/pat", data_dir / "state.json"
+        )
+        registry = Registry([
+            FakeProvider("press", subtitles=[
+                {"lang": "en", "label": "English", "url": "https://cdn/press.srt",
+                 "referer": "", "prefer": False},
+            ]),
+            FakeProvider("vidbolt", subtitles=[
+                {"lang": "en", "label": "English  [CC]", "url": "https://cdn/cc.m3u8",
+                 "referer": ""},
+            ]),
+        ])
+        app = library.App(registry, writer, data_dir, max_height=0)
+        app._imdb_cache.set(("tt0000001", "movie"), 999)
+        found = app.subtitles("tt0000001")
+        self.assertEqual([track["label"] for track in found], ["English  [CC]", "English"])
 
     def test_tokens_carry_the_coordinate_they_were_resolved_for(self):
         app, _provider, _writer = self.build()
