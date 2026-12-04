@@ -755,6 +755,10 @@ class App:
 
         The sources are asked together: this sits in front of a player's
         subtitle menu, and one slow source must not delay the others' answer.
+
+        A track is only ever timed to the encode it was cut for, so a source
+        that knows its files belong to a different rendition than the one this
+        title plays marks them `prefer: false` and they are listed last.
         """
         if not imdb:
             return []
@@ -780,7 +784,7 @@ class App:
         else:
             batches = [collect(provider) for provider in providers]
         found = []
-        for provider, tracks in zip(providers, batches):
+        for order, (provider, tracks) in enumerate(zip(providers, batches)):
             for track in tracks:
                 url = track.get("url") or ""
                 if not url:
@@ -796,16 +800,24 @@ class App:
                     merged.update(extra)
                     payload["h"] = merged
                 found.append(
-                    {
-                        "lang": track.get("lang") or "",
-                        "label": track.get("label") or "",
-                        "url": (
-                            f"{self.writer.public_url}/p/"
-                            f"{self.signer.dumps(payload)}.vtt"
-                        ),
-                    }
+                    (
+                        0 if track.get("prefer", True) else 1,
+                        order,
+                        {
+                            "lang": track.get("lang") or "",
+                            "label": track.get("label") or "",
+                            "url": (
+                                f"{self.writer.public_url}/p/"
+                                f"{self.signer.dumps(payload)}.vtt"
+                            ),
+                        },
+                    )
                 )
-        return found
+        # A source can say its own tracks are timed to a different encode than
+        # the one this title plays (`prefer` false); those still belong in the
+        # list, just after the ones that may match.
+        found.sort(key=lambda item: (item[0], item[1]))
+        return [entry for _prefer, _order, entry in found]
 
     def rewrite_manifest(self, text: str, base_url: str, referer: str,
                          provider_name: str, transport: str = "",

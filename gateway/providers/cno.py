@@ -994,23 +994,47 @@ class Press(Provider):
             height=variant.height if variant else 0,
         )
 
+    def _play_is_cno(self, media_type, tmdb_id, season, episode) -> bool:
+        """Whether the rendition that plays comes from CNO's own master.
+
+        The `tracks` a mirror answers with are timed to that mirror's encode,
+        which is not the one CNO serves: measured on *Project Hail Mary*, the
+        VidNest file puts the first line 8.3 s after CNO's audio has it, while
+        Reelix's own caption track sits on CNO's onsets to within 0.2 s. So
+        when CNO's master is what plays, these files are still worth offering
+        but must not lead the list.
+        """
+        cached = self._choose_cache.get(
+            (media_type, int(tmdb_id), season, episode, None)
+        )
+        if cached is None:
+            return False
+        return (cached.fields or {}).get("source") == "cno"
+
     def subtitles(self, imdb: str, season=None, episode=None,
                   tmdb=None) -> list:
         """The caption files a source publishes beside its stream.
 
         Every entry of a stream answer carries a `tracks` list — the same files
-        CNO's own player shows, cut for that encode — while a track searched by
-        title was cut for another release and drifts by however much the two
-        releases differ. They are served as SRT, so the token asks the proxy to
-        convert.
+        the source's own player shows, cut for that encode — while a track
+        searched by title was cut for another release and drifts by however much
+        the two releases differ. They are served as SRT, so the token asks the
+        proxy to convert.
         """
         if not tmdb:
             return []
         media_type = "tv" if season is not None else "movie"
         key = (media_type, int(tmdb), season, episode)
+        # the flag is not cached: whether these files match what plays depends
+        # on the resolution made after them, and that answer is the cache's own
+        prefer = not self._play_is_cno(media_type, tmdb, season, episode)
+
+        def answer(tracks) -> list:
+            return [{**track, "prefer": prefer} for track in tracks]
+
         cached = self._subtitles.get(key)
         if cached is not None:
-            return list(cached)
+            return answer(cached)
         if self._subtitle_miss.get(key) is not None:
             return []
         found = []
@@ -1048,7 +1072,7 @@ class Press(Provider):
             self._subtitles.set(key, found)
         else:
             self._subtitle_miss.set(key, True)
-        return list(found)
+        return answer(found)
 
     def token(self, url: str, referer: str, transport: str) -> dict:
         payload = {}
