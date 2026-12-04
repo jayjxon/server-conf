@@ -245,8 +245,12 @@ class SourceSubtitleTests(unittest.TestCase):
             b"WEBVTT\n\n00:00:58.981 --> 00:01:01.443\nHello\n"
         )
         # measured on Project Hail Mary: the VidNest file is ~8 s off CNO's own
-        # encode, so it must not lead the list once CNO is what plays
-        self.assertTrue(provider.subtitles("tt0000001", tmdb=228150)[0]["prefer"])
+        # encode, so it must not lead the list once CNO is what plays — and
+        # before anything has resolved, CNO's files are offered behind it
+        # rather than absent from a picker that opened before playback
+        first = provider.subtitles("tt0000001", tmdb=228150)
+        self.assertEqual([track["prefer"] for track in first], [False, False, True])
+        self.assertEqual(first[0]["source"], "CNO")
 
         provider._choose_cache.set(
             ("movie", 228150, None, None, None),
@@ -277,9 +281,13 @@ class SourceSubtitleTests(unittest.TestCase):
             ),
         )
         tracks = provider.subtitles("tt0000001", tmdb=228150)
-        self.assertEqual(len(tracks), 1)
-        self.assertEqual(tracks[0]["url"], "https://cdn/en.srt")
-        self.assertTrue(tracks[0]["prefer"])
+        self.assertEqual(len(tracks), 3)
+        # the mirror's file leads when the mirror plays; CNO's stay in the list
+        # because they are still the answer if the player falls back to it
+        self.assertEqual(tracks[-1]["url"], "https://cdn/en.srt")
+        self.assertTrue(tracks[-1]["prefer"])
+        self.assertFalse(tracks[0]["prefer"])
+        self.assertEqual(tracks[0]["source"], "CNO")
 
     def test_the_press_tracks_are_labelled_deduped_and_converted(self):
         provider = Press()
@@ -296,6 +304,8 @@ class SourceSubtitleTests(unittest.TestCase):
                 }
             ]
         }
+        # CNO carries nothing for this one, so only the mirror's tracks remain
+        provider._curl_bytes = lambda *args, **kwargs: b""
         tracks = provider.subtitles("tt0000001", tmdb=228150)
         self.assertEqual(
             [(track["lang"], track["url"]) for track in tracks],

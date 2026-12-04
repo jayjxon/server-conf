@@ -338,6 +338,10 @@ class Press(Provider):
             float(os.environ.get("PRESS_SUBTITLE_TTL", "21600")), size=1024
         )
         self._subtitle_miss = Cache(600.0, size=1024)
+        # CNO's own caption files, fetched per coordinate: two requests a title
+        self._own_subtitles_cache = Cache(
+            float(os.environ.get("PRESS_SUBTITLE_TTL", "21600")), size=1024
+        )
         self._last_errors = []
         # hosts that want a particular Referer; CNO's CDN rejects VidNest's
         self._host_referers = {}
@@ -679,6 +683,7 @@ class Press(Provider):
             + self._choose_miss.drop(matches)
             + self._subtitles.drop(matches)
             + self._subtitle_miss.drop(matches)
+            + self._own_subtitles_cache.drop(matches)
         )
 
     def segment_bytes(self, url: str, referer: str = "",
@@ -997,6 +1002,18 @@ class Press(Provider):
             height=variant.height if variant else 0,
         )
 
+    def _own_subtitles(self, media_type, tmdb_id, season, episode) -> list:
+        """`_cno_subtitles`, answered from a cache after the first lookup."""
+        key = (media_type, int(tmdb_id), season, episode)
+        cached = self._own_subtitles_cache.get(key)
+        if cached is not None:
+            return cached
+        found = self._cno_subtitles(media_type, tmdb_id, season, episode)
+        # a language it does not carry is absent, not unknown, so an empty
+        # answer is worth keeping too
+        self._own_subtitles_cache.set(key, found)
+        return found
+
     def _cno_subtitles(self, media_type, tmdb_id, season, episode) -> list:
         """The caption files CNO's own player loads for a title.
 
@@ -1076,18 +1093,17 @@ class Press(Provider):
         def answer(tracks, prefer: bool) -> list:
             return [{**track, "prefer": prefer} for track in tracks]
 
-        # when CNO's own rendition is what plays, the captions its player loads
-        # are the only ones cut for that encode, so they lead
-        own = (
-            self._cno_subtitles(media_type, tmdb, season, episode)
-            if cno_plays
-            else []
-        )
+        # CNO's own caption files are the only ones cut for the encode its
+        # player streams, so they lead when that encode is what plays. Before
+        # anything has resolved there is no answer yet: they are still offered,
+        # behind the mirrors, because a picker opened from the item page arrives
+        # before playback and dropping them left nothing for the right encode.
+        own = answer(self._own_subtitles(media_type, tmdb, season, episode), cno_plays)
         cached = self._subtitles.get(key)
         if cached is not None:
-            return answer(own, True) + answer(cached, not cno_plays)
+            return own + answer(cached, not cno_plays)
         if self._subtitle_miss.get(key) is not None:
-            return []
+            return own
         found = []
         seen = set()
         for source in self.refresh_sources():
@@ -1124,7 +1140,7 @@ class Press(Provider):
             self._subtitles.set(key, found)
         else:
             self._subtitle_miss.set(key, True)
-        return answer(own, True) + answer(found, not cno_plays)
+        return own + answer(found, not cno_plays)
 
     def token(self, url: str, referer: str, transport: str) -> dict:
         payload = {}
