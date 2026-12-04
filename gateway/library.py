@@ -806,6 +806,9 @@ class App:
                         {
                             "lang": track.get("lang") or "",
                             "label": track.get("label") or "",
+                            # which source cut this track; a player shows it so
+                            # two sources' English entries can be told apart
+                            "source": track.get("source") or provider.label,
                             "url": (
                                 f"{self.writer.public_url}/p/"
                                 f"{self.signer.dumps(payload)}.vtt"

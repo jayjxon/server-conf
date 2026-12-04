@@ -797,8 +797,22 @@ class Addon:
             lang = canonical_language(item.get("lang") or "")
             if not item.get("url") or lang not in SUBTITLE_LANGS:
                 continue
+            # Remux names a subtitle in a player's picker from
+            # `subtitleFileName` alone (addons/stremio.rs: filename =
+            # subtitle_file_name.or(movie_release_name)). Without it every
+            # source's English entry reads exactly alike, so a dead searched
+            # one cannot be told from the track cut for the encode playing.
+            source = str(item.get("source") or "Gateway").strip() or "Gateway"
+            slug = re.sub(r"[^a-z0-9]+", "-", source.lower()).strip("-") or "source"
             found.append(
-                {"id": f"source-{index}", "url": item["url"], "lang": lang}
+                {
+                    # the id also names the download cache entry, so it has to
+                    # differ per title as well as per track
+                    "id": f"{imdb}-{slug}-{index}",
+                    "url": item["url"],
+                    "lang": lang,
+                    "subtitleFileName": source,
+                }
             )
         return found
 

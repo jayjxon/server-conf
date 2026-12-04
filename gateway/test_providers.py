@@ -1307,6 +1307,9 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["lang"], "eng")
         self.assertEqual(found[0]["label"], "English")
+        # a player lists the source's name in its subtitle picker, which is the
+        # only way to tell two sources' English entries apart
+        self.assertEqual(found[0]["source"], "KOTOPLAY")
         self.assertTrue(found[0]["url"].startswith("https://scraper.example/pat/p/"))
         token = found[0]["url"].split("/p/", 1)[1][: -len(".vtt")]
         payload = app.signer.loads(token)
