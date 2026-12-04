@@ -240,6 +240,10 @@ class SourceSubtitleTests(unittest.TestCase):
                 {"tracks": [{"label": "English", "file": "https://cdn/en.srt"}]}
             ]
         }
+        # CNO's own caption endpoint, which its player loads
+        provider._curl_bytes = lambda url, referer="", byte_range="": (
+            b"WEBVTT\n\n00:00:58.981 --> 00:01:01.443\nHello\n"
+        )
         # measured on Project Hail Mary: the VidNest file is ~8 s off CNO's own
         # encode, so it must not lead the list once CNO is what plays
         self.assertTrue(provider.subtitles("tt0000001", tmdb=228150)[0]["prefer"])
@@ -253,8 +257,15 @@ class SourceSubtitleTests(unittest.TestCase):
                 fields={"source": "cno"},
             ),
         )
-        track = provider.subtitles("tt0000001", tmdb=228150)[0]
-        self.assertFalse(track["prefer"])
+        tracks = provider.subtitles("tt0000001", tmdb=228150)
+        # the file CNO's player loads leads, the mirror's follows behind
+        self.assertEqual(tracks[0]["url"],
+                         "https://beta.cno.to/screen/subs/movie/228150/en.vtt?hi=0")
+        self.assertEqual(tracks[0]["lang"], "en")
+        self.assertTrue(tracks[0]["prefer"])
+        self.assertEqual(len(tracks), 3)  # en, es from CNO, then the mirror's
+        self.assertFalse(tracks[-1]["prefer"])
+        self.assertEqual(tracks[-1]["url"], "https://cdn/en.srt")
         # a mirror stream leaves them ahead: they are cut for that encode
         provider._choose_cache.set(
             ("movie", 228150, None, None, None),
@@ -265,7 +276,10 @@ class SourceSubtitleTests(unittest.TestCase):
                 fields={"source": "vidora"},
             ),
         )
-        self.assertTrue(provider.subtitles("tt0000001", tmdb=228150)[0]["prefer"])
+        tracks = provider.subtitles("tt0000001", tmdb=228150)
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0]["url"], "https://cdn/en.srt")
+        self.assertTrue(tracks[0]["prefer"])
 
     def test_the_press_tracks_are_labelled_deduped_and_converted(self):
         provider = Press()
