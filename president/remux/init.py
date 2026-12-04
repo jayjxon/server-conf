@@ -78,6 +78,14 @@ STREAM_TTL_SECS = int(os.environ.get("REMUX_STREAM_TTL_SECS") or 300)
 # `Disabled` leaves the order the addon sent, which is 1080p-first, so the one
 # probe that runs is a cheap one
 SORT_MEDIA_SOURCES = os.environ.get("REMUX_SORT_MEDIA_SOURCES") or "Disabled"
+# Remux keeps one addon subtitle per language by default (`deduplicate_subtitle_tracks`),
+# so a player's menu shows a single English line and the list order decides which
+# source's file it gets. Off, and with a cap above one, every source's own track is
+# listed and named (CNO's cut for the encode that plays, the mirrors', the searched
+# ones), which is the only way to pick a file timed to the stream being watched.
+# Embedding a track is not capped by this: a source carries one per language.
+DEDUPLICATE_SUBTITLES = False
+MAX_EXTERNAL_SUBTITLES = int(os.environ.get("REMUX_MAX_EXTERNAL_SUBTITLES") or 4)
 # the built-in TMDB addon ships fixed discover lists; a large max_items walks
 # the popularity pages instead of stopping at its 100-item default
 TMDB_CATALOG_ITEMS = {
@@ -402,11 +410,29 @@ def configure_server(token: str) -> None:
     if stream_ttl != STREAM_TTL_SECS:
         config["StreamTtlSecs"] = STREAM_TTL_SECS
         changed = True
+    dedupe = field(
+        config, "deduplicateSubtitleTracks", "DeduplicateSubtitleTracks"
+    )
+    if dedupe is not DEDUPLICATE_SUBTITLES:
+        config["DeduplicateSubtitleTracks"] = DEDUPLICATE_SUBTITLES
+        changed = True
+    per_language = int(
+        field(
+            config,
+            "maxExternalSubtitlesPerLanguage",
+            "MaxExternalSubtitlesPerLanguage",
+        )
+        or 0
+    )
+    if per_language != MAX_EXTERNAL_SUBTITLES:
+        config["MaxExternalSubtitlesPerLanguage"] = MAX_EXTERNAL_SUBTITLES
+        changed = True
     if not changed:
         log(
             f"server settings already {SUBTITLE_LANGS}, {timeout}s addon timeout, "
             f"{probe_timeout}s probe timeout, {stream_ttl}s stream TTL, "
-            f"{sort_mode} source order"
+            f"{sort_mode} source order, dedupe {dedupe}, {per_language} external "
+            "subtitles per language"
         )
         return
     status, body = request("POST", "/system/configuration", config, token=token)
@@ -416,7 +442,9 @@ def configure_server(token: str) -> None:
     log(
         f"server settings -> subtitles {SUBTITLE_LANGS}, addon timeout "
         f"{ADDON_TIMEOUT_SECS}s, probe timeout {PROBE_TIMEOUT_SECS}s, "
-        f"stream TTL {STREAM_TTL_SECS}s, source order {SORT_MEDIA_SOURCES}"
+        f"stream TTL {STREAM_TTL_SECS}s, source order {SORT_MEDIA_SOURCES}, "
+        f"subtitle dedupe {DEDUPLICATE_SUBTITLES}, {MAX_EXTERNAL_SUBTITLES} "
+        "external subtitles per language"
     )
 
 
