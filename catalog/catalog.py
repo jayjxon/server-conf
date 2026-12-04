@@ -56,11 +56,15 @@ PENGUPLAY_MEDIA_BASE = (
     or PENGUPLAY_PROXY_BASE.replace("/penguplay", "/penguplay-media")
 ).rstrip("/")
 PENGUPLAY_PLAYLIST_URI_RE = re.compile(r'URI="([^"]+)"')
-# Remux probes only the first source before answering PlaybackInfo, and a
-# client abandons that request after 10 s (traefik logged 499 at 9993 ms). Its
-# own probe timeout is 60 s, so a stalled provider would hold the answer far
-# past the client's patience: give up sooner and let Remux try the next source.
-PROXY_TIMEOUT_SECS = 15
+# One timeout covers both the small fetches (stream list, playlist) and the
+# byte-range relay of a 30 GB MKV. Remux probes only the first source before
+# answering PlaybackInfo, and a client abandons that request after 10 s (traefik
+# logged 499 at 9993 ms), so a stall here is spent out of the client's patience;
+# at 15 s a long relay was cut mid-body instead, which ffmpeg reads as a clean
+# EOF and the session then "ends" with no error. 60 s keeps a relay alive across
+# a provider's stall; the cost is that a dead provider can hold a probe for a
+# minute before Remux falls through to the next source.
+PROXY_TIMEOUT_SECS = 60
 # Remux refetches the addon's stream list inside every PlaybackInfo request, so
 # the provider's own latency is spent out of the client's 10 s. pengu.uk has
 # answered that list in 0.3 s and in 7.2 s on different calls; serve a recent
