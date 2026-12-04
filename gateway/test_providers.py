@@ -13,6 +13,7 @@ from __future__ import annotations
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -168,6 +169,17 @@ class LanguageCodeTests(unittest.TestCase):
 class SourceSubtitleTests(unittest.TestCase):
     """A source's own caption tracks, as each provider reads them."""
 
+    def wait_for_mirrors(self, provider, tmdb, timeout=3.0):
+        """Block until the background mirror walk has cached its answer."""
+        key = ("movie", int(tmdb), None, None)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if (provider._subtitles.get(key) is not None
+                    or provider._subtitle_miss.get(key) is not None):
+                return
+            time.sleep(0.01)
+        self.fail("the mirror walk never finished")
+
     SUBTITLE_MASTER = (
         "#EXTM3U\n"
         '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",'
@@ -246,7 +258,13 @@ class SourceSubtitleTests(unittest.TestCase):
         )
         # measured on Project Hail Mary: the VidNest file is ~8 s off CNO's own
         # encode, and a player asks for subtitles before anything resolved, so
-        # the order cannot wait to learn which source plays
+        # the order cannot wait to learn which source plays. CNO's files are
+        # answered at once and the mirror's walk lands behind that answer.
+        self.assertEqual(
+            [t["source"] for t in provider.subtitles("tt0000001", tmdb=228150)],
+            ["CNO", "CNO"],
+        )
+        self.wait_for_mirrors(provider, 228150)
         tracks = provider.subtitles("tt0000001", tmdb=228150)
         self.assertEqual(len(tracks), 3)  # en, es from CNO, then the mirror's
         self.assertEqual(tracks[0]["url"],
@@ -287,8 +305,11 @@ class SourceSubtitleTests(unittest.TestCase):
                 }
             ]
         }
-        # CNO carries nothing for this one, so only the mirror's tracks remain
+        # CNO carries nothing for this one, so the first answer is empty and
+        # only the mirror's tracks remain once its walk has landed
         provider._curl_bytes = lambda *args, **kwargs: b""
+        self.assertEqual(provider.subtitles("tt0000001", tmdb=228150), [])
+        self.wait_for_mirrors(provider, 228150)
         tracks = provider.subtitles("tt0000001", tmdb=228150)
         self.assertEqual(
             [(track["lang"], track["url"]) for track in tracks],
@@ -321,9 +342,9 @@ class SourceSubtitleTests(unittest.TestCase):
             }
 
         provider._json = lookup
-        # CNO carries nothing for this one, so only the mirror's tracks remain
-        provider._curl_bytes = lambda *args, **kwargs: b""
-        tracks = provider.subtitles("tt0000001", tmdb=228150)
+        # the walk itself, not the request path: the answer is returned while
+        # this runs on a worker
+        tracks = provider._mirror_tracks("movie", 228150, None, None)
         # both mirrors are asked even though the first had nothing to give:
         # asked in turn they cost their sum, and Remux abandons a subtitle
         # answer after 5 s

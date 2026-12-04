@@ -792,11 +792,15 @@ streams from another.
     (`SUBTITLE_ADDON_TIMEOUT` in `addons.rs`; `AddonFetchTimeoutSecs` does not apply to it),
     and it caches whatever came back — a timeout is cached as *no tracks* for five minutes,
     so a title whose first request is dropped opens with an empty subtitle menu until that
-    expires. The addon therefore has to answer inside 5 s, which is why its library lookup
-    and its OpenSubtitles search run together and the press adapter asks the VidNest mirrors
-    together instead of walking them: measured cold on *Fury* (2026-12-04), the walk alone
-    was 4.4 s and the two sequential lookups overran the budget (`subtitle addon timed out
-    addon=Gateway timeout=5s`, `subtitles fetched subs=0`).
+    expires. The addon therefore has to answer inside 5 s: its library lookup and its
+    OpenSubtitles search run together, and the press adapter answers with CNO's own files
+    while the VidNest mirror walk runs on a worker thread and is cached for the next request
+    (`PRESS_SUBTITLE_TTL`, 6 h; a miss, 10 min). Measured cold on *Fury* (2026-12-04), that
+    walk was 4.9 s — mirrors 0.40/0.28/3.78/1.57 s, and only the 3.78 s one carries tracks at
+    all — so waiting for it overran the budget (`subtitle addon timed out addon=Gateway
+    timeout=5s`, `subtitles fetched subs=0`) no matter how the mirrors were ordered.
+    The catalogue addon's own subtitle cache is 180 s for that reason: the mirror tracks land
+    after the first answer, and a longer TTL would hide them until it expired.
 -   Subtitles otherwise come from the addon's `subtitles` resource, which proxies
     `opensubtitles-v3.strem.io` by **IMDb id**, which Remux takes from the TMDB addon's
     metadata. English and Spanish only: the addon filters its own answers, and Remux
