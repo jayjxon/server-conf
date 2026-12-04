@@ -135,6 +135,9 @@ process.stdout.write(JSON.stringify({ token: sandbox.__tok || '', why: sandbox._
 """
 # the player's source menu entries look like {key:`j5wq`,label:`Raven`,lang:...
 SOURCE_KEY_RE = re.compile(r"\{key:`([a-z0-9]{2,16})`,label:`[^`]*`,lang:")
+# CNO's player asks `/screen/subs/<kind>/<id>/<lang>.vtt` for its own captions
+CNO_SUBTITLE_LANGS = ("en", "es")
+CNO_SUBTITLE_LABELS = {"en": "English", "es": "Spanish"}
 BUNDLE_SRC_RE = re.compile(r"/assets/[A-Za-z0-9._-]+\.js")
 # the landing page does not load the app; its demo links are title pages that do
 TITLE_LINK_RE = re.compile(r'href="(/(?:movie|tv)/\d+[^"]*)"')
@@ -994,6 +997,46 @@ class Press(Provider):
             height=variant.height if variant else 0,
         )
 
+    def _cno_subtitles(self, media_type, tmdb_id, season, episode) -> list:
+        """The caption files CNO's own player loads for a title.
+
+        Its player asks `/screen/subs/<kind>/<id>/<lang>.vtt`, and those files
+        are cut for the encode it streams — the same rendition `/play` hands a
+        player — so they sit on its audio where a mirror's file does not (on
+        *Project Hail Mary* this one opens at 58.98 s, Reelix's at 1:02.13 and
+        the VidNest mirror's at 1:10.47). A language it does not carry answers
+        404 and is simply absent.
+        """
+        if media_type == "movie":
+            path = f"movie/{int(tmdb_id)}"
+        elif season is not None and episode is not None:
+            path = f"tv/{int(tmdb_id)}/{int(season)}/{int(episode)}"
+        else:
+            return []
+        found = []
+        for lang in CNO_SUBTITLE_LANGS:
+            url = f"{self.cno_base}/screen/subs/{path}/{lang}.vtt?hi=0"
+            try:
+                text = self._curl_bytes(url, self.cno_referer).decode(
+                    "utf-8", "replace"
+                )
+            except (PressError, ProviderError):
+                continue
+            if "-->" not in text:
+                continue
+            found.append(
+                {
+                    "lang": lang,
+                    "label": CNO_SUBTITLE_LABELS.get(lang, lang),
+                    "url": url,
+                    "referer": self.cno_referer,
+                    # already WebVTT, so the conversion in `fetch_text` is a
+                    # no-op; it is carried so the token needs no second shape
+                    "extra": {"vtt": True},
+                }
+            )
+        return found
+
     def _play_is_cno(self, media_type, tmdb_id, season, episode) -> bool:
         """Whether the rendition that plays comes from CNO's own master.
 
@@ -1027,14 +1070,21 @@ class Press(Provider):
         key = (media_type, int(tmdb), season, episode)
         # the flag is not cached: whether these files match what plays depends
         # on the resolution made after them, and that answer is the cache's own
-        prefer = not self._play_is_cno(media_type, tmdb, season, episode)
+        cno_plays = self._play_is_cno(media_type, tmdb, season, episode)
 
-        def answer(tracks) -> list:
+        def answer(tracks, prefer: bool) -> list:
             return [{**track, "prefer": prefer} for track in tracks]
 
+        # when CNO's own rendition is what plays, the captions its player loads
+        # are the only ones cut for that encode, so they lead
+        own = (
+            self._cno_subtitles(media_type, tmdb, season, episode)
+            if cno_plays
+            else []
+        )
         cached = self._subtitles.get(key)
         if cached is not None:
-            return answer(cached)
+            return answer(own, True) + answer(cached, not cno_plays)
         if self._subtitle_miss.get(key) is not None:
             return []
         found = []
@@ -1072,7 +1122,7 @@ class Press(Provider):
             self._subtitles.set(key, found)
         else:
             self._subtitle_miss.set(key, True)
-        return answer(found)
+        return answer(own, True) + answer(found, not cno_plays)
 
     def token(self, url: str, referer: str, transport: str) -> dict:
         payload = {}
