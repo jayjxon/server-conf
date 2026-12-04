@@ -551,7 +551,10 @@ class Addon:
         ).rstrip("/")
         self.penguplay_base = penguplay_base.rstrip("/")
         self.penguplay_origin = penguplay_origin.rstrip("/")
-        self.subtitle_cache = Cache(1800)
+        # short, because the library fills a title's mirror tracks just after the
+        # first answer for it: a long-ish 180 s keeps the list fresh enough to
+        # pick them up without repeating the search on every open
+        self.subtitle_cache = Cache(180)
         # the gateway's per-quality list costs a resolution pass, and it is
         # asked for inside PlaybackInfo: serve the last answer and refresh it
         # behind the request rather than making the client wait

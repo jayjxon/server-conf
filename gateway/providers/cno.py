@@ -338,6 +338,10 @@ class Press(Provider):
             float(os.environ.get("PRESS_SUBTITLE_TTL", "21600")), size=1024
         )
         self._subtitle_miss = Cache(600.0, size=1024)
+        # coordinates whose mirror walk is running on a worker, so two requests
+        # for one title do not start two of them
+        self._mirror_loading = set()
+        self._mirror_loading_lock = threading.Lock()
         # CNO's own caption files, fetched per coordinate: two requests a title
         self._own_subtitles_cache = Cache(
             float(os.environ.get("PRESS_SUBTITLE_TTL", "21600")), size=1024
@@ -1079,13 +1083,25 @@ class Press(Provider):
         # before anything has resolved, and Remux attaches them in list order,
         # so gating this on the resolution left the first slots to mirrors whose
         # files are cut for another encode (*Project Hail Mary*: 1:10.470 where
-        # CNO's audio has the line at 0:58.981). The mirrors' files follow.
+        # CNO's audio has the line at 0:58.981). The mirrors' files follow once
+        # their walk behind the answer has landed.
         own = answer(self._own_subtitles(media_type, tmdb, season, episode), True)
         cached = self._subtitles.get(key)
         if cached is not None:
             return own + answer(cached, False)
         if self._subtitle_miss.get(key) is not None:
             return own
+        # The mirrors take seconds to answer and Remux abandons a subtitle
+        # request after a hardcoded 5 s, keeping the empty result for five
+        # minutes — which is what left *Fury* with no captions at all
+        # (2026-12-04). So they are fetched on a worker and kept for the next
+        # request: the files that matter are CNO's own, cut for its encode, and
+        # those are already in hand.
+        self._start_mirror_walk(key, media_type, tmdb, season, episode)
+        return own
+
+    def _mirror_tracks(self, media_type, tmdb, season, episode) -> list:
+        """The tracks a mirror publishes, asking every mirror together."""
         sources = self.refresh_sources()
         payloads = {}
 
@@ -1099,8 +1115,8 @@ class Press(Provider):
                 pass
 
         # The mirrors are asked together. One after the other they cost their
-        # sum, which is what made this 4.4 s cold for *Fury* (measured
-        # 2026-12-04) and pushed Remux's 5 s subtitle fetch over the edge.
+        # sum, and a single mirror can take seconds on its own (*Fury*,
+        # 2026-12-04: vidora 0.40 s, q7mv 502, f3xr 3.78 s, j5wq 1.57 s).
         if len(sources) > 1:
             with ThreadPoolExecutor(max_workers=len(sources)) as pool:
                 list(pool.map(ask, sources))
@@ -1137,11 +1153,35 @@ class Press(Provider):
                     )
             if found:
                 break
+        return found
+
+    def _start_mirror_walk(self, key, media_type, tmdb, season, episode) -> None:
+        """Fetch the mirrors for a coordinate off the request path."""
+        with self._mirror_loading_lock:
+            if key in self._mirror_loading:
+                return
+            self._mirror_loading.add(key)
+        threading.Thread(
+            target=self._walk_mirrors,
+            args=(key, media_type, tmdb, season, episode),
+            name="press-subtitles",
+            daemon=True,
+        ).start()
+
+    def _walk_mirrors(self, key, media_type, tmdb, season, episode) -> None:
+        """Fill the mirror cache for a coordinate."""
+        try:
+            found = self._mirror_tracks(media_type, tmdb, season, episode)
+        except Exception as exc:  # a worker must not take the process down
+            self._last_errors.append(f"subtitles: {type(exc).__name__}: {exc}")
+            found = []
+        finally:
+            with self._mirror_loading_lock:
+                self._mirror_loading.discard(key)
         if found:
             self._subtitles.set(key, found)
         else:
             self._subtitle_miss.set(key, True)
-        return own + answer(found, False)
 
     def token(self, url: str, referer: str, transport: str) -> dict:
         payload = {}
