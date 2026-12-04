@@ -190,6 +190,14 @@ def _size(size: int) -> str:
 # Streambar's Wi-Fi can carry.
 TV_MARK = "\U0001f4fa "  # 📺, in front of a source's first line
 TV_MAX_BPS = 25_000_000
+# What both boxes play as-is is a playlist, not a whole file behind a
+# byte-range. PenguPlay's second detail token names the container its relay
+# serves, and an MKV is the file itself: Safari has nothing to hand an AirPlay
+# receiver (it plays as audio only), and Remux has to start ffmpeg before a
+# first segment exists -- 34 s for a 21 GB BluRay (2026-12-03). 58 of the 116
+# marked sources for Spider-Man: Brand New Day were MKV, and every one of the
+# night's failed plays was one of them.
+FILE_CONTAINER = re.compile(r"\b(mkv|avi|wmv)\b", re.I)
 
 
 def _tv_height(text: str) -> int:
@@ -216,6 +224,8 @@ def tv_playable(details: str, avc_level: int = 0, width: int = 0) -> bool:
         return False
     lower = text.lower()
     if re.search(r"\bav1\b", lower):
+        return False
+    if FILE_CONTAINER.search(lower):
         return False
     if re.search(r"\b(dv|dovi|dolby vision)\b", lower):
         return False
