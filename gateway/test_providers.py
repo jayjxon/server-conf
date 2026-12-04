@@ -28,8 +28,19 @@ import providers  # noqa: E402
 from providers import cno  # noqa: E402
 from providers import Media, NoSource, Playlist, Registry, Variant  # noqa: E402
 from providers.kotoplay import KotoPlay  # noqa: E402
+from providers import movy  # noqa: E402
 from providers.lemovie import LeMovie, unwrap  # noqa: E402
 from providers.vidbolt import VidBolt  # noqa: E402
+
+MOVY_MASTER = (
+    "#EXTM3U\n"
+    '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=6152556,RESOLUTION=1920x1080,'
+    'FRAME-RATE=23.974,CODECS="avc1.640028,mp4a.40.2"\n'
+    "sd/136/index-s1080p-v1-a1.m3u8?s=1\n"
+    '#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=1322438,RESOLUTION=852x480,'
+    'FRAME-RATE=23.974,CODECS="avc1.4d401e,mp4a.40.2"\n'
+    "sd/136/index-s480p-v1-a1.m3u8?s=1\n"
+)
 
 MASTER = (
     "#EXTM3U\n"
@@ -936,6 +947,105 @@ class EntryPointTests(unittest.TestCase):
 
         self.assertTrue(issubclass(anime_library.CachingCatalog, koto.Catalog))
         self.assertTrue(callable(stream_gateway.main))
+
+
+class MovyTests(unittest.TestCase):
+    """Movy's encrypted API: the seed, the cipher, and the master behind it."""
+
+    SEED = "seed.for.the.test"
+    TMDB = 27205
+    LISTING = {
+        "sources": [
+            {"quality": "1080p", "url": "https://cdn.example/vd/id/index-s1080p.m3u8?s=1"},
+            {"quality": "480p", "url": "https://cdn.example/vd/id/index-s480p.m3u8?s=1"},
+        ],
+        "playlist": "https://cdn.example/vd/id/master.m3u8?s=1",
+        "subtitles": [{"lang": "eng", "url": "https://cdn.example/vd/id/subs/eng.vtt"}],
+    }
+
+    def seal(self, document, seed=SEED, media_id=TMDB):
+        """The body the API would answer: `mvm1` + JSON, XORed with the key."""
+        body = b"mvm1" + json.dumps(document).encode("utf-8")
+        key = movy._keystream(seed, media_id, len(body))
+        raw = bytes(byte ^ part for byte, part in zip(body, key))
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    def provider(self, document=None):
+        bolt = movy.Movy()
+        listing = self.LISTING if document is None else document
+
+        def read(url, byte_range=""):
+            if "/seed?" in url:
+                return json.dumps({"seed": self.SEED, "ttlMs": 30000}).encode()
+            if "/sources?" in url:
+                return self.seal(listing).encode()
+            if url == listing.get("playlist"):
+                return MOVY_MASTER.encode()
+            return MEDIA.encode()
+
+        bolt._read = read
+        return bolt
+
+    def test_the_keystream_matches_the_players_own_decoder(self):
+        """Recorded from the site's `STREAMCRYPTO` under node: a port that
+        drifts from the shared state deciphers nothing, silently."""
+        stream = movy._keystream("seed.for.the.test", 27205, 24)
+        words = [int.from_bytes(stream[i:i + 4], "little") for i in range(0, 24, 4)]
+        self.assertEqual(
+            words,
+            [0x803E467B, 0xFE4BF095, 0x3EEA823D, 0x49B98EB5, 0x68D22286, 0x53D443F8],
+        )
+
+    def test_a_payload_is_only_read_with_the_seed_it_belonged_to(self):
+        blob = self.seal({"sources": []})
+        self.assertEqual(movy.decode(self.SEED, self.TMDB, blob), {"sources": []})
+        # the media id is half the key: the same blob under another id is not it
+        with self.assertRaises(providers.ProviderError):
+            movy.decode(self.SEED, 1396, blob)
+        with self.assertRaises(providers.ProviderError):
+            movy.decode(self.SEED, self.TMDB, "not-base64-at-all!!")
+
+    def test_a_listing_lists_the_masters_rungs(self):
+        bolt = self.provider()
+        found = bolt.variants(Media("movie", self.TMDB))
+        self.assertEqual([item.height for item in found], [1080, 480])
+        self.assertEqual(found[0].source, "movy")
+        self.assertEqual(found[0].codec, "H.264")
+        # 6.15 Mbps over the 12 s the rendition lists, in bytes
+        self.assertEqual(found[0].size, 6_152_556 * 12 // 8)
+        playlist = bolt.open(Media("movie", self.TMDB), found[0])
+        self.assertEqual(playlist.base, "https://cdn.example/vd/id/master.m3u8?s=1")
+        # the CDN wants the catalogue as Referer, and every token carries it
+        self.assertEqual(playlist.referer, "https://www.movy.sx/")
+        self.assertEqual(playlist.height, 1080)
+
+    def test_an_episode_is_asked_by_season_and_episode_number(self):
+        bolt = movy.Movy()
+        movie = bolt._query(Media("movie", 27205))
+        self.assertEqual(movie, {"mediaType": "movie", "tmdbId": "27205"})
+        episode = bolt._query(Media("series", 1396, season=5, episode=14))
+        self.assertEqual(
+            episode,
+            {"mediaType": "tv", "tmdbId": "1396", "seasonId": "5", "episodeId": "14"},
+        )
+
+    def test_a_listing_with_no_playlist_is_made_into_a_master(self):
+        bolt = self.provider(
+            {
+                "sources": [
+                    {"quality": "720p", "url": "https://cdn.example/vd/id/index-s720p.m3u8"},
+                ]
+            }
+        )
+        found = bolt.variants(Media("movie", self.TMDB))
+        self.assertEqual([item.height for item in found], [720])
+        self.assertEqual(found[0].bandwidth, 0)
+
+    def test_forget_drops_the_cached_master(self):
+        bolt = self.provider()
+        bolt.variants(Media("movie", self.TMDB))
+        self.assertEqual(bolt.forget("movie", self.TMDB), 1)
+        self.assertEqual(bolt.forget("movie", self.TMDB), 0)
 
 
 class LibraryTests(unittest.TestCase):
