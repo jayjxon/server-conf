@@ -18,6 +18,8 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import base64  # noqa: E402
+import json  # noqa: E402
+import struct  # noqa: E402
 
 import hls  # noqa: E402
 import koto  # noqa: E402
@@ -26,6 +28,8 @@ import providers  # noqa: E402
 from providers import cno  # noqa: E402
 from providers import Media, NoSource, Playlist, Registry, Variant  # noqa: E402
 from providers.kotoplay import KotoPlay  # noqa: E402
+from providers.lemovie import LeMovie, unwrap  # noqa: E402
+from providers.vidbolt import VidBolt  # noqa: E402
 
 MASTER = (
     "#EXTM3U\n"
@@ -683,6 +687,232 @@ class KotoIndexTests(unittest.TestCase):
         index = self.build()
         self.assertEqual(index.lookup_imdb("tt22248376", wait=1)["slug"], "aot2")
         self.assertEqual(index.lookup_imdb("tt9999999", wait=1)["slug"], "the-movie")
+
+
+VB_MASTER = (
+    "#EXTM3U\n"
+    "#EXT-X-VERSION:3\n"
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="1. English",'
+    'DEFAULT=YES,URI="track_english.m3u8"\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO="aac",RESOLUTION=1920x1080\n'
+    "tiles.m3u8\n"
+    '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n'
+    "video_720p.m3u8\n"
+    '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\n'
+    "video_480p.m3u8\n"
+)
+VB_RENDITION = (
+    "#EXTM3U\n#EXTINF:10.0,\nvideo_720p/00000.png\n#EXTINF:10.0,\n"
+    "video_720p/00001.png\n"
+)
+VB_URL = "https://img.example/media/abc/index.m3u8?api_key=k"
+
+
+def vb_stream(master=VB_MASTER, kind="hls", server="orion"):
+    return json.dumps(
+        {
+            "stream": {
+                "server": server,
+                "sources": [
+                    {"url": VB_URL, "kind": kind, "quality": "1080p",
+                     "master": master}
+                ],
+                "freshUntil": 0,
+            }
+        }
+    ).encode()
+
+
+class VidBoltTests(unittest.TestCase):
+    """The Reelix embed server: one JSON call in, an HLS master out."""
+
+    def provider(self, answer):
+        bolt = VidBolt()
+        self.calls = []
+
+        def read(url, headers, byte_range=""):
+            self.calls.append((url, dict(headers)))
+            return answer(url, headers)
+
+        bolt._read = read
+        return bolt
+
+    def api_calls(self):
+        return [url for url, _headers in self.calls if "/api/resolve" in url]
+
+    def test_the_published_ladder_is_offered_as_published(self):
+        """The 1080p rung is `tiles.m3u8` upstream, and that is real video."""
+        bolt = self.provider(
+            lambda url, headers: (
+                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
+            )
+        )
+        found = bolt.variants(Media("movie", 27205))
+        self.assertEqual([item.height for item in found], [1080, 720, 480])
+        self.assertEqual({item.source for item in found}, {"vidbolt"})
+        # 5 Mbps over the 20 s the rendition lists, in bytes
+        self.assertEqual(found[0].size, 5_000_000 * 20 // 8)
+        playlist = bolt.open(Media("movie", 27205), found[0])
+        self.assertIn("tiles.m3u8", playlist.text)
+        self.assertEqual(playlist.base, VB_URL)
+
+    def test_the_api_call_looks_like_the_embed_pages_own_fetch(self):
+        """Without these headers the WAF answers 403 instead of the JSON."""
+        bolt = self.provider(
+            lambda url, headers: (
+                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
+            )
+        )
+        bolt.variants(Media("movie", 27205))
+        url, headers = self.calls[0]
+        self.assertIn("type=movie", url)
+        self.assertIn("id=27205", url)
+        self.assertEqual(headers["Referer"], "https://vidbolt.xyz/embed/movie/27205")
+        self.assertEqual(headers["Sec-Fetch-Site"], "same-origin")
+
+    def test_tv_names_the_episode_and_its_page(self):
+        bolt = self.provider(
+            lambda url, headers: (
+                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
+            )
+        )
+        bolt.variants(Media("series", 1396, 1, 1))
+        url, headers = self.calls[0]
+        self.assertIn("season=1", url)
+        self.assertIn("episode=1", url)
+        self.assertEqual(headers["Referer"], "https://vidbolt.xyz/embed/tv/1396/1/1")
+
+    def test_a_title_the_catalogue_does_not_have_is_a_miss(self):
+        bolt = self.provider(lambda url, headers: b'{"stream":null}')
+        with self.assertRaises(NoSource):
+            bolt.variants(Media("movie", 1))
+
+    def test_a_plain_mp4_backend_is_walked_past_for_one_with_hls(self):
+        def answer(url, headers):
+            if "prefer=callisto" in url:
+                return vb_stream(server="callisto")
+            return vb_stream(kind="mp4")  # the default backend's answer here
+
+        bolt = self.provider(
+            lambda url, headers: (
+                answer(url, headers) if "/api/resolve" in url
+                else VB_RENDITION.encode()
+            )
+        )
+        self.assertEqual(len(bolt.variants(Media("movie", 27205))), 3)
+        playlist = bolt.open(Media("movie", 27205), None)
+        self.assertEqual(playlist.fields["server"], "callisto")
+
+    def test_one_resolution_serves_the_variant_list_and_the_play(self):
+        bolt = self.provider(
+            lambda url, headers: (
+                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
+            )
+        )
+        bolt.variants(Media("movie", 1))
+        bolt.open(Media("movie", 1), None)
+        self.assertEqual(len(self.api_calls()), 1)
+
+    def test_forget_drops_the_cached_resolution(self):
+        bolt = self.provider(
+            lambda url, headers: (
+                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
+            )
+        )
+        bolt.variants(Media("movie", 1))
+        self.assertEqual(bolt.forget("movie", 1), 1)
+        bolt.variants(Media("movie", 1))
+        self.assertEqual(len(self.api_calls()), 2)
+
+
+LE_PAGE = (
+    '<script>\n'
+    '  const streamUrl = "/playlist-linode/movie/27205/master.m3u8?token=t";\n'
+    '</script>\n'
+)
+LE_MASTER = (
+    "#EXTM3U\n#EXT-X-VERSION:4\n"
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="English",DEFAULT=YES,URI="audio_0.m3u8?token=t"\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080,AUDIO="audio"\n'
+    "video_1080p.m3u8?token=t\n"
+)
+LE_RENDITION = "#EXTM3U\n" + "#EXTINF:10.0,\nseg.m4s\n" * 10 + "#EXT-X-ENDLIST\n"
+SEGMENT = b"\x00\x00\x00\x18styp" + b"\x00" * 64
+
+
+def le_wrapped(payload: bytes) -> bytes:
+    """The wrapper the CDN serves: a real PNG header, then XORed media."""
+    idat = struct.pack(">I", 4) + b"IDAT" + b"abcd" + b"\x00" * 4
+    iend = struct.pack(">I", 0) + b"IEND" + b"\x00" * 4
+    return b"\x89PNG\r\n\x1a\n" + idat + iend + bytes(b ^ 0xA5 for b in payload)
+
+
+class UnwrapTests(unittest.TestCase):
+    def test_the_png_wrapper_is_walked_to_iend_and_the_payload_descrambled(self):
+        self.assertEqual(unwrap(le_wrapped(SEGMENT)), SEGMENT)
+
+    def test_bytes_that_are_not_wrapped_are_left_alone(self):
+        self.assertEqual(unwrap(SEGMENT), SEGMENT)
+
+
+class LeMovieTests(unittest.TestCase):
+    """LE-Embed: a signed master from the page, wrapped fragments."""
+
+    def provider(self, page=LE_PAGE, master=LE_MASTER, rendition=LE_RENDITION):
+        bolt = LeMovie()
+        self.calls = []
+
+        def read(url, referer, byte_range=""):
+            self.calls.append(url)
+            if url.endswith("/embed/movie/27205"):
+                return page.encode()
+            if "master.m3u8" in url:
+                return master.encode()
+            if "video_1080p" in url:
+                return rendition.encode()
+            return le_wrapped(SEGMENT)
+
+        bolt._read = read
+        return bolt
+
+    def test_the_page_names_a_signed_master_and_it_is_offered_as_one_rung(self):
+        bolt = self.provider()
+        found = bolt.variants(Media("movie", 27205))
+        self.assertEqual([item.height for item in found], [1080])
+        self.assertEqual(found[0].source, "lemovie")
+        # 4.5 Mbps over the 100 s the rendition lists, in bytes
+        self.assertEqual(found[0].size, 4_500_000 * 100 // 8)
+        playlist = bolt.open(Media("movie", 27205), found[0])
+        self.assertEqual(
+            playlist.base,
+            "https://embed.lemovie.site/playlist-linode/movie/27205/"
+            "master.m3u8?token=t",
+        )
+        # the CDN answers 403 without the embed page as Referer
+        self.assertEqual(
+            playlist.referer,
+            "https://embed.lemovie.site/embed/movie/27205",
+        )
+
+    def test_a_page_with_no_player_is_a_miss(self):
+        bolt = self.provider(page="<html>no player here</html>")
+        with self.assertRaises(NoSource):
+            bolt.variants(Media("movie", 27205))
+
+    def test_a_fragment_is_unwrapped_before_it_leaves(self):
+        bolt = self.provider()
+        body = bolt.fetch("https://segments.lemovie.site/m/abc", "", "")
+        self.assertEqual(body, SEGMENT)
+
+    def test_forget_drops_the_cached_master(self):
+        bolt = self.provider()
+        bolt.variants(Media("movie", 27205))
+        self.assertEqual(bolt.forget("movie", 27205), 1)
+        bolt.variants(Media("movie", 27205))
+        self.assertEqual(
+            len([url for url in self.calls if url.endswith("/embed/movie/27205")]),
+            2,
+        )
 
 
 class EntryPointTests(unittest.TestCase):

@@ -27,6 +27,7 @@ import base64
 import ipaddress
 import os
 import re
+import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -264,6 +265,20 @@ def looks_like_media(head: bytes) -> bool:
         ):
             return True
     return False
+
+
+def https_context():
+    """A verifying TLS context without OpenSSL's strict-mode extras.
+
+    Some sources serve a chain with no Authority Key Identifier. Browsers and
+    curl accept it, and so does Python 3.12, but 3.13+ turns on X509 strict
+    mode and the handshake fails with CERTIFICATE_VERIFY_FAILED — which reads
+    as the source being down. The chain is still verified to a trusted root
+    and the hostname still has to match.
+    """
+    context = ssl.create_default_context()
+    context.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    return context
 
 
 def allowed_url(url: str) -> bool:
