@@ -27,6 +27,7 @@ import re
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
@@ -736,28 +737,41 @@ class Addon:
         cached = self.subtitle_cache.get(key)
         if cached is not None:
             return cached
-        # The source's own tracks come first: they are timed to the encode the
-        # player is watching, where a searched track was timed to another one.
-        entries = self.library_subtitles(imdb, season, episode)
         stremio_type = "movie" if kind == "movie" else "series"
         identifier = imdb if kind == "movie" else f"{imdb}:{int(season)}:{int(episode)}"
-        url = f"{SUBTITLE_ADDON}/subtitles/{stremio_type}/{identifier}.json"
-        try:
-            request = Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
-            with urlopen(request, timeout=20) as response:
-                payload = json.loads(response.read() or b"{}")
-        except (HTTPError, URLError, OSError, ValueError) as exc:
-            log(f"subtitle lookup failed for {identifier}: {type(exc).__name__}: {exc}")
-            payload = {}
-        for index, item in enumerate(payload.get("subtitles") or []):
-            if not item.get("url"):
-                continue
-            lang = canonical_language(item.get("lang") or "eng")
-            if lang not in SUBTITLE_LANGS:
-                continue
-            entries.append(
-                {"id": item.get("id") or f"{imdb}-{index}", "url": item.get("url"), "lang": lang}
-            )
+
+        def search() -> list:
+            """Tracks the subtitle addon finds for this title by IMDb id."""
+            url = f"{SUBTITLE_ADDON}/subtitles/{stremio_type}/{identifier}.json"
+            try:
+                request = Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+                with urlopen(request, timeout=20) as response:
+                    payload = json.loads(response.read() or b"{}")
+            except (HTTPError, URLError, OSError, ValueError) as exc:
+                log(f"subtitle lookup failed for {identifier}: {type(exc).__name__}: {exc}")
+                payload = {}
+            found = []
+            for index, item in enumerate(payload.get("subtitles") or []):
+                if not item.get("url"):
+                    continue
+                lang = canonical_language(item.get("lang") or "eng")
+                if lang not in SUBTITLE_LANGS:
+                    continue
+                found.append(
+                    {"id": item.get("id") or f"{imdb}-{index}", "url": item.get("url"), "lang": lang}
+                )
+            return found
+
+        # The source's own tracks come first: they are timed to the encode the
+        # player is watching, where a searched track was timed to another one.
+        # Both lookups go out together because Remux abandons a subtitle answer
+        # after a hardcoded 5 s, and one after the other the library's cold
+        # resolve plus the search overran it (*Fury* answered 0 tracks until
+        # this, 2026-12-04).
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            own = pool.submit(self.library_subtitles, imdb, season, episode)
+            searched = pool.submit(search)
+            entries = own.result() + searched.result()
         result = {"subtitles": entries}
         self.subtitle_cache.set(key, result)
         return result
