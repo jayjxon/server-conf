@@ -813,6 +813,17 @@ class VidBoltTests(unittest.TestCase):
         bolt.open(Media("movie", 1), None)
         self.assertEqual(len(self.api_calls()), 1)
 
+    def test_the_masters_key_is_carried_onto_its_own_uris(self):
+        """The CDN answers 403 for a keyless rendition, so the key travels."""
+        keyed = VidBolt()._keyed(VB_MASTER, VB_URL)
+        # every URI is made absolute with the master's own query attached
+        self.assertIn("https://img.example/media/abc/tiles.m3u8?api_key=k", keyed)
+        self.assertIn(
+            'URI="https://img.example/media/abc/track_english.m3u8?api_key=k"', keyed
+        )
+        # a master without a query is left exactly as published
+        self.assertEqual(VidBolt()._keyed(VB_MASTER, "https://c/x.m3u8"), VB_MASTER)
+
     def test_forget_drops_the_cached_resolution(self):
         bolt = self.provider(
             lambda url, headers: (
