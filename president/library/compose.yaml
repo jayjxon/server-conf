@@ -45,6 +45,10 @@ services:
             # LE-Embed (lemovie.site): a signed master whose fragments arrive
             # PNG-wrapped and XOR-scrambled, which the adapter undoes
             LEMOVIE_BASE: ${LEMOVIE_BASE:-https://embed.lemovie.site}
+            # Movy (movy.sx): its stream API encrypts the listing with a seed
+            # it hands out per request, which the adapter deciphers. empty
+            # leaves it out.
+            MOVY_API: ${MOVY_API:-https://api.wecollege.net}
             # the anime source behind the same stable URL: KotoPlay, reached by
             # TMDB coordinate through the anime-lists mapping. an empty origin
             # leaves it out and the press mirrors serve everything

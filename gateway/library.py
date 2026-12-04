@@ -58,6 +58,7 @@ from providers import (
 from providers.cno import Press
 from providers.kotoplay import KotoPlay
 from providers.lemovie import LeMovie
+from providers.movy import Movy
 from providers.vidbolt import VidBolt
 
 DEFAULT_PORT = 8789
@@ -1173,6 +1174,10 @@ def parse_args(argv=None):
         default=_env("LEMOVIE_BASE", default=LeMovie.base),
     )
     parser.add_argument(
+        "--movy-api",
+        default=_env("MOVY_API", default=Movy.api),
+    )
+    parser.add_argument(
         "--max-height",
         type=int,
         default=int(_env("PRESS_MAX_HEIGHT", default=DEFAULT_MAX_HEIGHT)),
@@ -1200,7 +1205,7 @@ def parse_args(argv=None):
 
 
 def build_registry(args, data_dir: Path) -> Registry:
-    """The sources to ask, in order: press mirrors, VidBolt, LE-Embed, KotoPlay.
+    """The sources to ask, in order: press mirrors, VidBolt, LE-Embed, Movy, KotoPlay.
 
     A source that cannot be built at all (a missing KotoPlay catalogue origin,
     say) is skipped rather than failing the service: the others still have to
@@ -1238,6 +1243,11 @@ def build_registry(args, data_dir: Path) -> Registry:
             sources.append(LeMovie(base=args.lemovie_base, timeout=args.timeout))
         except Exception as exc:
             log_fn(f"lemovie unavailable: {type(exc).__name__}: {exc}")
+    if args.movy_api:
+        try:
+            sources.append(Movy(api=args.movy_api, timeout=args.timeout))
+        except Exception as exc:
+            log_fn(f"movy unavailable: {type(exc).__name__}: {exc}")
     if args.anime_catalog_base:
         try:
             kotoplay = KotoPlay(

@@ -467,8 +467,8 @@ Known gaps, currently deliberate rather than fixed:
     where the sources live. The `stream-gateway`, `library` and `anime-library` compose services
     run that image with a different `command`.
 -   A source is a `Provider` in `providers/` — `cno.py` for the press mirrors and CNO,
-    `kotoplay.py` for anime, `vidbolt.py` for Reelix's HLS server, `lemovie.py` for LE-Embed —
-    and answers two questions
+    `kotoplay.py` for anime, `vidbolt.py` for Reelix's HLS server, `lemovie.py` for LE-Embed,
+    `movy.py` for Movy — and answers two questions
     for a TMDB coordinate: `variants(media)`
     (quality, codec, bitrate, estimated size, audio track) and `open(media, variant)` (a
     `Playlist`: manifest text, base URL, referer, transport). It also owns what a proxy token has
@@ -500,6 +500,24 @@ Known gaps, currently deliberate rather than fixed:
     and the library reports a placeholder). The CDN answers 403 without the embed page as Referer,
     which the playlist's `referer` carries into every token. The master names one video rendition
     plus separate audio and subtitle playlists, so a listing is `1080p • LE-Embed`.
+-   **Movy** (`MOVY_API`, `https://api.wecollege.net`) is the only source that **encrypts its
+    answers**, and its payload cipher is ported rather than run: `/seed?mediaId=<tmdb>` hands out
+    `{"seed", "ttlMs"}` for free, then `/<server>/sources` (miami, then boise — the two the site
+    itself calls) answers a base64url body that is a keystream XOR with a `mvm1` header, keyed by
+    the seed and the media id. `_keystream` is the player's own `STREAMCRYPTO` decoder, checked
+    against it word for word in `test_providers.py` (`node` and Python agree on
+    `0x803E467B 0xFE4BF095 …`). The decoder's state is a **sparse** 61-slot array in JS and
+    `d in S` decides a branch, so the port tracks which slots were written; zero-filling them
+    deciphers to garbage with no useful error. A bad or stale seed is refused by the API
+    (`401 STREAMCRYPTO_SEED_INVALID`), so it is re-minted, never retried.
+    `seasonId`/`episodeId` are the **season and episode numbers**, not TMDB ids, and a movie is
+    asked with neither. The listing names a real `master.m3u8` next to the per-quality
+    playlists (`sources`), so the adapter is an ordinary adaptive one: `variants()` reads the
+    master's `BANDWIDTH`/`RESOLUTION`/`CODECS` and the size is bitrate over the runtime of one
+    rendition (one extra fetch); a listing that ever names no `playlist` gets a synthetic master
+    with only `RESOLUTION`. Every URL there carries an `?s=` signature, and `open()` re-reads the
+    master so a lapsed one is re-resolved instead of handed to a player as a 403. The host's
+    chain has no Authority Key Identifier, hence `https_context()`.
 -   A pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>[/<lang>]`. The audio
     track is in the path, not the query, because Remux dedupes a plain-HTTP stream by URL with
     the query stripped and KotoPlay offers sub and dub at the same quality. Proxy tokens carry
