@@ -1055,6 +1055,32 @@ class Press(Provider):
             )
         return found
 
+    def _prime_resolution(self, media_type, tmdb_id, season, episode,
+                          wait: float = 6.0) -> None:
+        """Resolve the coordinate so the caption order knows what plays.
+
+        Which file is cut for the encode depends on the source the resolution
+        picks, and that answer is shared with `/play` and `/api/variants`
+        (`PRESS_CHOOSE_TTL`), so warming it here costs the play nothing. A
+        resolve slower than `wait` is left running to fill the cache for the
+        next caller rather than holding this answer.
+        """
+        key = (media_type, int(tmdb_id), season, episode, None)
+        if self._choose_cache.get(key) is not None:
+            return
+        if self._choose_miss.get(key) is not None:
+            return
+
+        def run() -> None:
+            try:
+                self.choose_stream(media_type, tmdb_id, season, episode)
+            except ProviderError:
+                pass
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(wait)
+
     def _play_is_cno(self, media_type, tmdb_id, season, episode) -> bool:
         """Whether the rendition that plays comes from CNO's own master.
 
@@ -1089,6 +1115,12 @@ class Press(Provider):
         # the flag is not cached: whether these files match what plays depends
         # on the resolution made after them, and that answer is the cache's own
         cno_plays = self._play_is_cno(media_type, tmdb, season, episode)
+        if not cno_plays:
+            # a player asks for subtitles before it has resolved anything, and
+            # Remux keeps one external track per language by list order: without
+            # this the first entry wins and its file is timed to another encode
+            self._prime_resolution(media_type, tmdb, season, episode)
+            cno_plays = self._play_is_cno(media_type, tmdb, season, episode)
 
         def answer(tracks, prefer: bool) -> list:
             return [{**track, "prefer": prefer} for track in tracks]

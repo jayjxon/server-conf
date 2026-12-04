@@ -235,6 +235,8 @@ class SourceSubtitleTests(unittest.TestCase):
     def test_the_press_tracks_follow_behind_when_cnos_own_stream_plays(self):
         provider = Press()
         provider.refresh_sources = lambda: ["vidora"]
+        # nothing has resolved for this coordinate, and the order must not wait
+        provider._prime_resolution = lambda *args, **kwargs: None
         provider._json = lambda url: {
             "sources": [
                 {"tracks": [{"label": "English", "file": "https://cdn/en.srt"}]}
@@ -292,6 +294,7 @@ class SourceSubtitleTests(unittest.TestCase):
     def test_the_press_tracks_are_labelled_deduped_and_converted(self):
         provider = Press()
         provider.refresh_sources = lambda: ["f3xr"]
+        provider._prime_resolution = lambda *args, **kwargs: None
         provider._json = lambda url: {
             "sources": [
                 {
