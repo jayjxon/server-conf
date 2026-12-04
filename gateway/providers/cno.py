@@ -1055,49 +1055,6 @@ class Press(Provider):
             )
         return found
 
-    def _prime_resolution(self, media_type, tmdb_id, season, episode,
-                          wait: float = 6.0) -> None:
-        """Resolve the coordinate so the caption order knows what plays.
-
-        Which file is cut for the encode depends on the source the resolution
-        picks, and that answer is shared with `/play` and `/api/variants`
-        (`PRESS_CHOOSE_TTL`), so warming it here costs the play nothing. A
-        resolve slower than `wait` is left running to fill the cache for the
-        next caller rather than holding this answer.
-        """
-        key = (media_type, int(tmdb_id), season, episode, None)
-        if self._choose_cache.get(key) is not None:
-            return
-        if self._choose_miss.get(key) is not None:
-            return
-
-        def run() -> None:
-            try:
-                self.choose_stream(media_type, tmdb_id, season, episode)
-            except ProviderError:
-                pass
-
-        worker = threading.Thread(target=run, daemon=True)
-        worker.start()
-        worker.join(wait)
-
-    def _play_is_cno(self, media_type, tmdb_id, season, episode) -> bool:
-        """Whether the rendition that plays comes from CNO's own master.
-
-        The `tracks` a mirror answers with are timed to that mirror's encode,
-        which is not the one CNO serves: measured on *Project Hail Mary*, the
-        VidNest file puts the first line 8.3 s after CNO's audio has it, while
-        Reelix's own caption track sits on CNO's onsets to within 0.2 s. So
-        when CNO's master is what plays, these files are still worth offering
-        but must not lead the list.
-        """
-        cached = self._choose_cache.get(
-            (media_type, int(tmdb_id), season, episode, None)
-        )
-        if cached is None:
-            return False
-        return (cached.fields or {}).get("source") == "cno"
-
     def subtitles(self, imdb: str, season=None, episode=None,
                   tmdb=None) -> list:
         """The caption files a source publishes beside its stream.
@@ -1112,28 +1069,21 @@ class Press(Provider):
             return []
         media_type = "tv" if season is not None else "movie"
         key = (media_type, int(tmdb), season, episode)
-        # the flag is not cached: whether these files match what plays depends
-        # on the resolution made after them, and that answer is the cache's own
-        cno_plays = self._play_is_cno(media_type, tmdb, season, episode)
-        if not cno_plays:
-            # a player asks for subtitles before it has resolved anything, and
-            # Remux keeps one external track per language by list order: without
-            # this the first entry wins and its file is timed to another encode
-            self._prime_resolution(media_type, tmdb, season, episode)
-            cno_plays = self._play_is_cno(media_type, tmdb, season, episode)
 
         def answer(tracks, prefer: bool) -> list:
             return [{**track, "prefer": prefer} for track in tracks]
 
-        # CNO's own caption files are the only ones cut for the encode its
-        # player streams, so they lead when that encode is what plays. Before
-        # anything has resolved there is no answer yet: they are still offered,
-        # behind the mirrors, because a picker opened from the item page arrives
-        # before playback and dropping them left nothing for the right encode.
-        own = answer(self._own_subtitles(media_type, tmdb, season, episode), cno_plays)
+        # CNO's own caption files are the only ones cut for the encode its own
+        # master serves, and that master leads the stream list, so they lead
+        # here too and do so unconditionally: a player asks for subtitles
+        # before anything has resolved, and Remux attaches them in list order,
+        # so gating this on the resolution left the first slots to mirrors whose
+        # files are cut for another encode (*Project Hail Mary*: 1:10.470 where
+        # CNO's audio has the line at 0:58.981). The mirrors' files follow.
+        own = answer(self._own_subtitles(media_type, tmdb, season, episode), True)
         cached = self._subtitles.get(key)
         if cached is not None:
-            return own + answer(cached, not cno_plays)
+            return own + answer(cached, False)
         if self._subtitle_miss.get(key) is not None:
             return own
         found = []
@@ -1172,7 +1122,7 @@ class Press(Provider):
             self._subtitles.set(key, found)
         else:
             self._subtitle_miss.set(key, True)
-        return own + answer(found, not cno_plays)
+        return own + answer(found, False)
 
     def token(self, url: str, referer: str, transport: str) -> dict:
         payload = {}
