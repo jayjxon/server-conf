@@ -57,6 +57,8 @@ from providers import (
 )
 from providers.cno import Press
 from providers.kotoplay import KotoPlay
+from providers.lemovie import LeMovie
+from providers.vidbolt import VidBolt
 
 DEFAULT_PORT = 8789
 # the upstreams hand segments over unevenly (measured 0.9-25 s for the same
@@ -1163,6 +1165,14 @@ def parse_args(argv=None):
         default=_env("PRESS_CNO_MEDIA_BASE", default=Press.cno_media_base),
     )
     parser.add_argument(
+        "--vidbolt-base",
+        default=_env("VIDBOLT_BASE", default=VidBolt.base),
+    )
+    parser.add_argument(
+        "--lemovie-base",
+        default=_env("LEMOVIE_BASE", default=LeMovie.base),
+    )
+    parser.add_argument(
         "--max-height",
         type=int,
         default=int(_env("PRESS_MAX_HEIGHT", default=DEFAULT_MAX_HEIGHT)),
@@ -1190,7 +1200,7 @@ def parse_args(argv=None):
 
 
 def build_registry(args, data_dir: Path) -> Registry:
-    """The sources to ask, in order: the press mirrors, then KotoPlay.
+    """The sources to ask, in order: press mirrors, VidBolt, LE-Embed, KotoPlay.
 
     A source that cannot be built at all (a missing KotoPlay catalogue origin,
     say) is skipped rather than failing the service: the others still have to
@@ -1218,6 +1228,16 @@ def build_registry(args, data_dir: Path) -> Registry:
             ).start()
     except Exception as exc:
         log_fn(f"press unavailable: {type(exc).__name__}: {exc}")
+    if args.vidbolt_base:
+        try:
+            sources.append(VidBolt(base=args.vidbolt_base, timeout=args.timeout))
+        except Exception as exc:
+            log_fn(f"vidbolt unavailable: {type(exc).__name__}: {exc}")
+    if args.lemovie_base:
+        try:
+            sources.append(LeMovie(base=args.lemovie_base, timeout=args.timeout))
+        except Exception as exc:
+            log_fn(f"lemovie unavailable: {type(exc).__name__}: {exc}")
     if args.anime_catalog_base:
         try:
             kotoplay = KotoPlay(

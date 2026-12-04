@@ -467,12 +467,39 @@ Known gaps, currently deliberate rather than fixed:
     where the sources live. The `stream-gateway`, `library` and `anime-library` compose services
     run that image with a different `command`.
 -   A source is a `Provider` in `providers/` — `cno.py` for the press mirrors and CNO,
-    `kotoplay.py` for anime — and answers two questions for a TMDB coordinate: `variants(media)`
+    `kotoplay.py` for anime, `vidbolt.py` for Reelix's HLS server, `lemovie.py` for LE-Embed —
+    and answers two questions
+    for a TMDB coordinate: `variants(media)`
     (quality, codec, bitrate, estimated size, audio track) and `open(media, variant)` (a
     `Playlist`: manifest text, base URL, referer, transport). It also owns what a proxy token has
     to carry (`token`) and how one of its URLs is fetched (`fetch`/`fetch_text`), so the library
     never has to learn a source's quirks. Adding one is a module and one entry in
     `library.build_registry`.
+-   **VidBolt** (`VIDBOLT_BASE`) is the HLS server Reelix's watch page plays: `reelix.ac` holds no
+    media, `/watch/movie/<tmdb>` just iframes one of several public players, and VidBolt is the one
+    with an API. `GET /api/resolve?type=movie&id=<tmdb>` (or `type=tv&id=&season=&episode=`) answers
+    `{"stream": {"server", "sources": [{"url", "kind", "master"}]}}` with the master inline, and
+    **refuses a request that does not look like the embed page's own fetch** — a `Referer` naming
+    that page plus `Sec-Fetch-Site`/`Mode`/`Dest`; without them it is the "Attention Required" 403,
+    which reads as the source being down. `prefer=<server>` picks one of six backends: the default
+    (`orion`) is the one that answers with HLS, and the walk only leaves it when a backend returns
+    a plain MP4, which a playlist-only gateway cannot offer. **Nothing on the ladder is renamed:**
+    the 1080p rung is `tiles.m3u8` and its segments `tiles/00000.png` (a TV episode's
+    `tiles_720p/00000.jpg`), every one of them real MPEG-TS served as `video/mp2t`, and the CDN
+    wants neither key nor referer on a rendition. The host and both CDNs serve a chain with no
+    Authority Key Identifier: the image's Python 3.12 accepts it, 3.13+ rejects it in OpenSSL
+    strict mode, so the adapter clears `VERIFY_X509_STRICT` on its own context and keeps the
+    chain-to-root and hostname checks.
+-   **LE-Embed** (`LEMOVIE_BASE`, the player `lemovie.site` embeds) is one rung and wrapped bytes.
+    Its page is server-rendered with `streamUrl` (a signed, expiring
+    `/playlist-linode/<kind>/…/master.m3u8?token=…`) and `XOR_KEY = 0xA5`, so the master is read
+    per resolution rather than constructed. A fragment on `segments.lemovie.site` arrives as a
+    **PNG whose payload is the media**: the header is walked to its IEND chunk and every byte after
+    it is XORed with `0xA5` — what that player's own hls.js `fLoader` does — so `fetch()` strips and
+    descrambles before the proxy sees it (handing the wrapped bytes on makes ffmpeg read an image,
+    and the library reports a placeholder). The CDN answers 403 without the embed page as Referer,
+    which the playlist's `referer` carries into every token. The master names one video rendition
+    plus separate audio and subtitle playlists, so a listing is `1080p • LE-Embed`.
 -   A pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>[/<lang>]`. The audio
     track is in the path, not the query, because Remux dedupes a plain-HTTP stream by URL with
     the query stripped and KotoPlay offers sub and dub at the same quality. Proxy tokens carry

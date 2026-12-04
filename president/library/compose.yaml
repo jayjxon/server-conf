@@ -39,6 +39,12 @@ services:
             # when this is unset or empty, and reads it once at start, so a new
             # value needs `docker compose up -d library`.
             PRESS_PLAYER_KEY: ${PRESS_PLAYER_KEY:-}
+            # VidBolt, the HLS server Reelix's watch page embeds: one TMDB
+            # coordinate in, a master playlist out. empty leaves it out.
+            VIDBOLT_BASE: ${VIDBOLT_BASE:-https://vidbolt.xyz}
+            # LE-Embed (lemovie.site): a signed master whose fragments arrive
+            # PNG-wrapped and XOR-scrambled, which the adapter undoes
+            LEMOVIE_BASE: ${LEMOVIE_BASE:-https://embed.lemovie.site}
             # the anime source behind the same stable URL: KotoPlay, reached by
             # TMDB coordinate through the anime-lists mapping. an empty origin
             # leaves it out and the press mirrors serve everything
