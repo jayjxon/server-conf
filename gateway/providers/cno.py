@@ -1028,6 +1028,7 @@ class Press(Provider):
                 {
                     "lang": lang,
                     "label": CNO_SUBTITLE_LABELS.get(lang, lang),
+                    "source": "CNO",
                     "url": url,
                     "referer": self.cno_referer,
                     # already WebVTT, so the conversion in `fetch_text` is a
@@ -1109,6 +1110,7 @@ class Press(Provider):
                         {
                             "lang": lang,
                             "label": label,
+                            "source": "VidNest",
                             "url": url,
                             # the CDN wants no Referer of ours, and the file is
                             # SRT, so the proxy converts it to WebVTT
