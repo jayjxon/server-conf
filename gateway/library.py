@@ -40,7 +40,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import Request, urlopen
 from xml.sax.saxutils import escape as xml_escape
 
 import hls
@@ -52,6 +54,7 @@ from providers import (
     ProviderError,
     Registry,
     Variant,
+    https_context,
     looks_like_placeholder,
     safe_name,
 )
@@ -75,6 +78,9 @@ USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 )
+# A player's caption lookup names the title by IMDb id, while every source
+# resolves by TMDB; Stremio's catalogue answers one for the other without a key.
+CINEMETA_URL = "https://v3-cinemeta.strem.io"
 
 
 def log(message: str) -> None:
@@ -505,6 +511,10 @@ class App:
         self._variant_cache = Cache(
             float(os.environ.get("PRESS_VARIANT_TTL", "21600"))
         )
+        # an IMDb-to-TMDB mapping never changes, so the first lookup is kept
+        self._imdb_cache = Cache(
+            float(os.environ.get("PRESS_IMDB_TTL", "21600")), size=4096
+        )
         self.verbose = False
         rewritten = self.writer.rewrite_stream_urls(
             self.writer.state["selections"].values()
@@ -699,33 +709,92 @@ class App:
             coordinate=(media_type, int(tmdb_id), season, episode),
         )
 
+    def _tmdb_for(self, imdb: str, kind: str):
+        """The TMDB coordinate an IMDb id stands for (``None`` when unknown).
+
+        A caption lookup arrives with an IMDb id alone and every stream source
+        resolves by TMDB, so the same id has to be mapped before a source's own
+        tracks can be offered at all. Stremio's catalogue carries both ids and
+        needs no key; a failure is remembered so a dead lookup is not repeated
+        for every title.
+        """
+        key = (imdb, kind)
+        cached = self._imdb_cache.get(key)
+        if cached is not None:
+            return cached or None
+        media = "series" if kind == "series" else "movie"
+        url = f"{CINEMETA_URL}/meta/{media}/{imdb}.json"
+        try:
+            request = Request(
+                url,
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            )
+            # this chain carries no Authority Key Identifier, like every
+            # source's (see `https_context`)
+            with urlopen(request, timeout=8, context=https_context()) as response:
+                payload = json.loads(response.read() or b"{}")
+        except (HTTPError, URLError, OSError, ValueError) as exc:
+            self.log(f"imdb {imdb}: no TMDB mapping ({type(exc).__name__}: {exc})")
+            self._imdb_cache.set(key, 0)
+            return None
+        meta = payload.get("meta") if isinstance(payload, dict) else None
+        tmdb = _int((meta or {}).get("moviedb_id"))
+        self._imdb_cache.set(key, tmdb or 0)
+        return tmdb or None
+
     def subtitles(self, imdb: str, season=None, episode=None) -> list:
         """Every caption track the sources can name for an IMDb id.
 
-        A player's own subtitle lookup arrives with an IMDb id alone, and the
-        tracks worth having are a source's own (KotoPlay publishes them next to
-        every episode), so they are handed over as proxied URLs signed with the
-        referer their CDN demands.
+        A player's own subtitle lookup arrives with an IMDb id alone: it is
+        mapped to TMDB first, and each source is then asked for its own tracks
+        at that coordinate. Those are the files cut for the encode that is
+        playing — KotoPlay's next to every episode, CNO's beside each stream,
+        LE-Embed's and Reelix's in their masters — while a track searched for by
+        title was cut for another release and sits tens of seconds off. They are
+        handed over as proxied URLs signed with the referer their CDN demands.
+
+        The sources are asked together: this sits in front of a player's
+        subtitle menu, and one slow source must not delay the others' answer.
         """
         if not imdb:
             return []
-        found = []
-        for provider in self.registry.providers:
+        kind = "series" if season is not None else "movie"
+        # sources that index by IMDb answer without the mapping, so a lookup
+        # that fails only costs the ones that resolve by TMDB
+        tmdb = self._tmdb_for(imdb, kind)
+        providers = [p for p in self.registry.providers if kind in p.kinds]
+
+        def collect(provider) -> list:
             try:
-                tracks = provider.subtitles(imdb, season, episode)
+                return list(provider.subtitles(imdb, season, episode, tmdb=tmdb))
             except Exception as exc:  # one source being down is not the whole
                 self.log(
                     f"subtitles: {provider.name} failed for {imdb}: "
                     f"{type(exc).__name__}: {exc}"
                 )
-                continue
-            for track in tracks or []:
+                return []
+
+        if len(providers) > 1:
+            with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+                batches = list(pool.map(collect, providers))
+        else:
+            batches = [collect(provider) for provider in providers]
+        found = []
+        for provider, tracks in zip(providers, batches):
+            for track in tracks:
                 url = track.get("url") or ""
                 if not url:
                     continue
                 referer = track.get("referer") or ""
                 payload = {"u": url, "p": provider.name, "r": referer}
                 payload.update(provider.token(url, referer, ""))
+                extra = track.get("extra")
+                if isinstance(extra, dict) and extra:
+                    # what this source's fetch needs on top of the URL: a
+                    # fragment's byte range, or a caption file to convert
+                    merged = dict(payload.get("h") or {})
+                    merged.update(extra)
+                    payload["h"] = merged
                 found.append(
                     {
                         "lang": track.get("lang") or "",

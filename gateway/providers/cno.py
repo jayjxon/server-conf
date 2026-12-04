@@ -39,10 +39,12 @@ from providers import (
     ProviderError,
     Variant,
     allowed_url,
+    language_code,
     looks_like_media,
     origin,
     playlist_rungs,
     playlist_seconds,
+    srt_to_vtt,
     tier_height,
 )
 
@@ -326,6 +328,13 @@ class Press(Provider):
         self._choose_miss = Cache(
             float(os.environ.get("PRESS_CHOOSE_MISS_TTL", "60")), size=2048
         )
+        # the caption files a source publishes beside its stream: those are cut
+        # for the same encode, and VidNest hands them out per source rather than
+        # per coordinate, so the answer is kept for the same title either way
+        self._subtitles = Cache(
+            float(os.environ.get("PRESS_SUBTITLE_TTL", "21600")), size=1024
+        )
+        self._subtitle_miss = Cache(600.0, size=1024)
         self._last_errors = []
         # hosts that want a particular Referer; CNO's CDN rejects VidNest's
         self._host_referers = {}
@@ -662,7 +671,12 @@ class Press(Provider):
         def matches(key) -> bool:
             return key[:4] == target
 
-        return self._choose_cache.drop(matches) + self._choose_miss.drop(matches)
+        return (
+            self._choose_cache.drop(matches)
+            + self._choose_miss.drop(matches)
+            + self._subtitles.drop(matches)
+            + self._subtitle_miss.drop(matches)
+        )
 
     def segment_bytes(self, url: str, referer: str = "",
                       transport: str = "") -> bytes:
@@ -980,6 +994,62 @@ class Press(Provider):
             height=variant.height if variant else 0,
         )
 
+    def subtitles(self, imdb: str, season=None, episode=None,
+                  tmdb=None) -> list:
+        """The caption files a source publishes beside its stream.
+
+        Every entry of a stream answer carries a `tracks` list — the same files
+        CNO's own player shows, cut for that encode — while a track searched by
+        title was cut for another release and drifts by however much the two
+        releases differ. They are served as SRT, so the token asks the proxy to
+        convert.
+        """
+        if not tmdb:
+            return []
+        media_type = "tv" if season is not None else "movie"
+        key = (media_type, int(tmdb), season, episode)
+        cached = self._subtitles.get(key)
+        if cached is not None:
+            return list(cached)
+        if self._subtitle_miss.get(key) is not None:
+            return []
+        found = []
+        seen = set()
+        for source in self.refresh_sources():
+            try:
+                payload = self._json(
+                    self._api_url(media_type, tmdb, season, episode, source)
+                )
+            except (PressError, ProviderError, NoSource):
+                # a mirror that is down still leaves the others to answer
+                continue
+            for entry in payload.get("sources") or []:
+                for track in entry.get("tracks") or []:
+                    url = str(track.get("file") or "").strip()
+                    label = str(track.get("label") or "").strip()
+                    lang = language_code(label)
+                    if not url or not lang or url in seen:
+                        continue
+                    seen.add(url)
+                    found.append(
+                        {
+                            "lang": lang,
+                            "label": label,
+                            "url": url,
+                            # the CDN wants no Referer of ours, and the file is
+                            # SRT, so the proxy converts it to WebVTT
+                            "referer": "",
+                            "extra": {"vtt": True},
+                        }
+                    )
+            if found:
+                break
+        if found:
+            self._subtitles.set(key, found)
+        else:
+            self._subtitle_miss.set(key, True)
+        return list(found)
+
     def token(self, url: str, referer: str, transport: str) -> dict:
         payload = {}
         if transport == "curl" and self.cno_referer:
@@ -1022,8 +1092,13 @@ class Press(Provider):
             # _text would fetch it through the pool with the VidNest referer,
             # which the CDNs answer with a 403
             body = self._curl_bytes(url, referer or self.referer_for(url))
-            return body.decode("utf-8", "replace")
-        text, _base = self._text(url)
+            text = body.decode("utf-8", "replace")
+        else:
+            text, _base = self._text(url)
+        if (extra or {}).get("vtt"):
+            # a caption file the source publishes as SRT, handed to the player
+            # as the `.vtt` it asked for
+            return srt_to_vtt(text)
         return text
 
     def stats(self) -> dict:

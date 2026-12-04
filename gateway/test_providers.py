@@ -29,6 +29,7 @@ from providers import cno  # noqa: E402
 from providers import Media, NoSource, Playlist, Registry, Variant  # noqa: E402
 from providers.kotoplay import KotoPlay  # noqa: E402
 from providers import movy  # noqa: E402
+from providers.cno import Press  # noqa: E402
 from providers.lemovie import LeMovie, unwrap  # noqa: E402
 from providers.vidbolt import VidBolt  # noqa: E402
 
@@ -128,7 +129,7 @@ class FakeProvider(providers.Provider):
         self._subtitles = list(subtitles)
         self.opens = []
 
-    def subtitles(self, imdb, season=None, episode=None):
+    def subtitles(self, imdb, season=None, episode=None, tmdb=None):
         return list(self._subtitles)
 
     def owns(self, source):
@@ -162,6 +163,102 @@ class LanguageCodeTests(unittest.TestCase):
     def test_the_first_value_that_names_a_language_wins(self):
         self.assertEqual(providers.language_code("", None, "ara", "Arabic"), "ar")
         self.assertEqual(providers.language_code("zzz", "French"), "fr")
+
+
+class SourceSubtitleTests(unittest.TestCase):
+    """A source's own caption tracks, as each provider reads them."""
+
+    SUBTITLE_MASTER = (
+        "#EXTM3U\n"
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",'
+        'LANGUAGE="en",DEFAULT=YES,URI="subs/en.m3u8"\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="en",'
+        'DEFAULT=YES,URI="aud/en.m3u8"\n'
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Spanish",'
+        'LANGUAGE="es",URI="https://cdn/subs/es.m3u8"\n'
+    )
+
+    def test_a_master_names_its_caption_renditions_and_not_its_audio(self):
+        groups = providers.subtitle_groups(self.SUBTITLE_MASTER)
+        self.assertEqual([group["lang"] for group in groups], ["en", "es"])
+        self.assertEqual(
+            [group["uri"] for group in groups],
+            ["subs/en.m3u8", "https://cdn/subs/es.m3u8"],
+        )
+        self.assertTrue(groups[0]["default"])
+        self.assertEqual(providers.subtitle_groups(MASTER), [])
+
+    def test_fragments_join_into_one_document_with_one_header(self):
+        first = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfirst\n"
+        second = (
+            "WEBVTT\n"
+            "X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000\n\n"
+            "00:00:03.000 --> 00:00:04.000\nsecond\n"
+        )
+        text = providers.join_webvtt([first, second])
+        self.assertEqual(text.count("WEBVTT"), 1)
+        self.assertNotIn("X-TIMESTAMP-MAP", text)
+        self.assertIn("first", text)
+        self.assertIn("second", text)
+        self.assertNotIn("\n\n\n", text)
+
+    def test_an_srt_file_becomes_webvtt(self):
+        srt = (
+            "1\r\n00:00:01,500 --> 00:00:03,000\r\nHello\r\n\r\n"
+            "2\r\n00:00:04,000 --> 00:00:05,000\r\nThere\r\n"
+        )
+        text = providers.srt_to_vtt(srt)
+        self.assertTrue(text.startswith("WEBVTT\n\n"))
+        self.assertIn("00:00:01.500 --> 00:00:03.000", text)
+        self.assertIn("Hello", text)
+        # a source that already publishes WebVTT hands it over untouched
+        self.assertEqual(providers.srt_to_vtt("WEBVTT\n\nx\n"), "WEBVTT\n\nx\n")
+
+    def test_le_embed_hands_over_the_groups_its_master_declares(self):
+        provider = LeMovie()
+        provider._choose = lambda media: Playlist(  # no page fetch in a test
+            provider="lemovie",
+            text=self.SUBTITLE_MASTER,
+            base="https://cdn/movie/master.m3u8",
+            referer="https://lemovie.site/",
+        )
+        tracks = provider.subtitles("tt0000001", tmdb=228150)
+        self.assertEqual([track["lang"] for track in tracks], ["en", "es"])
+        self.assertEqual(
+            [track["url"] for track in tracks],
+            ["https://cdn/movie/subs/en.m3u8", "https://cdn/subs/es.m3u8"],
+        )
+        self.assertEqual(tracks[0]["referer"], "https://lemovie.site/")
+        self.assertTrue(tracks[0]["extra"]["subs"])
+        self.assertEqual(provider.subtitles("tt0000001"), [])
+
+    def test_the_press_tracks_are_labelled_deduped_and_converted(self):
+        provider = Press()
+        provider.refresh_sources = lambda: ["f3xr"]
+        provider._json = lambda url: {
+            "sources": [
+                {
+                    "tracks": [
+                        {"label": "English", "file": "https://cdn/en.srt"},
+                        {"label": "Spanish", "file": "https://cdn/es.srt"},
+                        {"label": "English", "file": "https://cdn/en.srt"},
+                        {"label": "Klingon", "file": "https://cdn/tlh.srt"},
+                    ]
+                }
+            ]
+        }
+        tracks = provider.subtitles("tt0000001", tmdb=228150)
+        self.assertEqual(
+            [(track["lang"], track["url"]) for track in tracks],
+            [("en", "https://cdn/en.srt"), ("es", "https://cdn/es.srt")],
+        )
+        self.assertTrue(tracks[0]["extra"]["vtt"])
+
+        def asked_again(url):
+            raise AssertionError(f"the API was asked twice: {url}")
+
+        provider._json = asked_again
+        self.assertEqual(len(provider.subtitles("tt0000001", tmdb=228150)), 2)
 
 
 class RegistryTests(unittest.TestCase):
@@ -1060,6 +1157,10 @@ class LibraryTests(unittest.TestCase):
             data_dir / "media", "https://scraper.example/pat", data_dir / "state.json"
         )
         app = library.App(registry, writer, data_dir, max_height=0)
+        # the IMDb-to-TMDB mapping is a network lookup; seed it so the tests
+        # that reach `subtitles()` stay offline
+        app._imdb_cache.set(("tt0000001", "series"), 999)
+        app._imdb_cache.set(("tt0000001", "movie"), 999)
         return app, provider, writer
 
     def test_manifest_is_rewritten_and_tokens_name_their_provider(self):
