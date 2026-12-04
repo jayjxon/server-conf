@@ -65,6 +65,17 @@ PENGUPLAY_PLAYLIST_URI_RE = re.compile(r'URI="([^"]+)"')
 # a provider's stall; the cost is that a dead provider can hold a probe for a
 # minute before Remux falls through to the next source.
 PROXY_TIMEOUT_SECS = 60
+# A stream listing is not a relay: it is a small JSON document, and it is the
+# one request Remux holds an item open for. Remux gives up on an addon at
+# AddonFetchTimeoutSecs (30 s, raised from 5 by remux-init because a large
+# subtitle reply was cut mid-body), and it cannot be lowered back — the
+# gateway's own first-look wait (GATEWAY_VARIANT_WAIT, 20 s) is spent inside
+# that same budget. So a listing that hangs is pure loss: pengu.uk stalled one
+# for over 90 s on 2026-12-04 (Spider-Man: Brand New Day) and the source list
+# took the full 30 s to show, with the gateway's streams sitting ready the
+# whole time. Bound the listing tightly and answer with whatever is cached
+# instead; the 60 s relay timeout above stays for playlists and segments.
+STREAM_LIST_TIMEOUT = float(os.environ.get("PENGUPLAY_STREAM_TIMEOUT") or 10)
 # Remux refetches the addon's stream list inside every PlaybackInfo request, so
 # the provider's own latency is spent out of the client's 10 s. pengu.uk has
 # answered that list in 0.3 s and in 7.2 s on different calls; serve a recent
@@ -1004,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             response = urlopen(
                 Request(url, headers=headers, method="HEAD" if head_only else "GET"),
-                timeout=PROXY_TIMEOUT_SECS,
+                timeout=STREAM_LIST_TIMEOUT if cache_key else PROXY_TIMEOUT_SECS,
             )
         except HTTPError as exc:
             stale = _stream_list_get(cache_key, STREAM_LIST_STALE_MAX) if cache_key else None
@@ -1037,6 +1048,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_raw(stale[0], "application/json", stale[1], head_only)
                 return
             log(f"penguplay proxy failed for {path}: {type(exc).__name__}: {exc}")
+            if cache_key:
+                # nothing cached and the listing itself timed out or dropped:
+                # this source has nothing to offer right now, so say so at once
+                # rather than let Remux spend the rest of its 30 s waiting.
+                log(f"penguplay proxy {path} -> no listing, answering an empty list")
+                self._send(200, {"streams": []}, head_only)
+                return
             self._send(502, {"error": "penguplay unavailable"}, head_only)
             return
         try:

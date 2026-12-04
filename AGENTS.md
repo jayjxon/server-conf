@@ -715,7 +715,12 @@ streams from another.
         probe and the player fetch it. A master lists rungs, not segments, so it can be reused;
         media playlists and segments always go upstream, where a stale one would freeze a live
         edge. Measured: master 1.11 s cold, 0.04 s cached; variant 0.07 s; a segment head 0.03 s
-        warm.
+        warm. The listing is fetched with its own timeout (`PENGUPLAY_STREAM_TIMEOUT`, 10 s)
+        rather than the 60 s relay budget, because Remux holds the whole source list for an
+        addon answer up to `AddonFetchTimeoutSecs` (30 s): a listing pengu.uk hangs costs the
+        player all 30 s while the gateway's streams are already in hand (measured 2026-12-04,
+        *Spider-Man: Brand New Day*: 30 s, then 0.94 s once the upstream recovered). A listing
+        that times out with nothing cached answers an empty list at once instead of a 502.
     -   A stream's `name` is a five-line block from the addon: `🐧 PenguPlay 🧊 1080p • 2Peckle`,
         then `🍿 Resident Evil (2026)`, then `🎞️ 1080p • HLS • WEB-DL • DV • HDR10 • ~2.0 Mbps`,
         `🛰️ Source: 2Peckle`, `💾 1.29 GB`. The addon splits it: the label and quality are
