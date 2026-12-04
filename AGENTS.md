@@ -788,6 +788,15 @@ streams from another.
     demands (`https://megaplay.buzz/`; a bare origin is `403`), and `/p/` answers it as
     `text/vtt`. Verified 2026-12-01: `eng` first, proxied URL returns `WEBVTT` English for
     Chainsaw Man S01E01.
+-   Remux fetches every addon's subtitles with a **hardcoded 5 s** budget
+    (`SUBTITLE_ADDON_TIMEOUT` in `addons.rs`; `AddonFetchTimeoutSecs` does not apply to it),
+    and it caches whatever came back — a timeout is cached as *no tracks* for five minutes,
+    so a title whose first request is dropped opens with an empty subtitle menu until that
+    expires. The addon therefore has to answer inside 5 s, which is why its library lookup
+    and its OpenSubtitles search run together and the press adapter asks the VidNest mirrors
+    together instead of walking them: measured cold on *Fury* (2026-12-04), the walk alone
+    was 4.4 s and the two sequential lookups overran the budget (`subtitle addon timed out
+    addon=Gateway timeout=5s`, `subtitles fetched subs=0`).
 -   Subtitles otherwise come from the addon's `subtitles` resource, which proxies
     `opensubtitles-v3.strem.io` by **IMDb id**, which Remux takes from the TMDB addon's
     metadata. English and Spanish only: the addon filters its own answers, and Remux

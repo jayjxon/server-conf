@@ -302,6 +302,37 @@ class SourceSubtitleTests(unittest.TestCase):
         provider._json = asked_again
         self.assertEqual(len(provider.subtitles("tt0000001", tmdb=228150)), 2)
 
+    def test_every_mirror_is_asked_at_once_and_the_first_with_tracks_wins(self):
+        provider = Press()
+        provider.refresh_sources = lambda: ["vidora", "q7mv"]
+        asked = []
+
+        def lookup(url):
+            asked.append(url)
+            if "source=vidora" in url:
+                raise NoSource("nothing on this mirror")
+            return {
+                "sources": [
+                    {"tracks": [
+                        {"label": "English", "file": "https://cdn/en.srt"},
+                        {"label": "Spanish", "file": "https://cdn/es.srt"},
+                    ]}
+                ]
+            }
+
+        provider._json = lookup
+        # CNO carries nothing for this one, so only the mirror's tracks remain
+        provider._curl_bytes = lambda *args, **kwargs: b""
+        tracks = provider.subtitles("tt0000001", tmdb=228150)
+        # both mirrors are asked even though the first had nothing to give:
+        # asked in turn they cost their sum, and Remux abandons a subtitle
+        # answer after 5 s
+        self.assertEqual(len(asked), 2)
+        self.assertEqual(
+            [(track["lang"], track["url"]) for track in tracks],
+            [("en", "https://cdn/en.srt"), ("es", "https://cdn/es.srt")],
+        )
+
 
 class RegistryTests(unittest.TestCase):
     def test_variants_are_ranked_by_preference_not_by_height(self):

@@ -1086,15 +1086,34 @@ class Press(Provider):
             return own + answer(cached, False)
         if self._subtitle_miss.get(key) is not None:
             return own
-        found = []
-        seen = set()
-        for source in self.refresh_sources():
+        sources = self.refresh_sources()
+        payloads = {}
+
+        def ask(source):
             try:
-                payload = self._json(
+                payloads[source] = self._json(
                     self._api_url(media_type, tmdb, season, episode, source)
                 )
             except (PressError, ProviderError, NoSource):
                 # a mirror that is down still leaves the others to answer
+                pass
+
+        # The mirrors are asked together. One after the other they cost their
+        # sum, which is what made this 4.4 s cold for *Fury* (measured
+        # 2026-12-04) and pushed Remux's 5 s subtitle fetch over the edge.
+        if len(sources) > 1:
+            with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+                list(pool.map(ask, sources))
+        else:
+            for source in sources:
+                ask(source)
+        found = []
+        seen = set()
+        # the first mirror holding tracks is the one used, in the upstream's own
+        # order, so the list is the same one the old walk stopped at
+        for source in sources:
+            payload = payloads.get(source)
+            if not isinstance(payload, dict):
                 continue
             for entry in payload.get("sources") or []:
                 for track in entry.get("tracks") or []:
