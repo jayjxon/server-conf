@@ -1,0 +1,165 @@
+"""The 429 path of the pengu.uk proxy.
+
+pengu.uk's /play/ relay throttles a burst of master fetches, and a probe chain
+that gets 429 for every source fails PlaybackInfo outright. The proxy retries a
+throttled master, then serves the copy it already cached, and never relays the
+429 to ffprobe. These tests drive the real Handler over a socket, with the
+upstream fetch replaced.
+"""
+
+import email.message
+import http.client
+import io
+import json
+import threading
+import time
+import unittest
+from unittest import mock
+from urllib.error import HTTPError
+
+import catalog
+
+VARIANT = b"#EXTM3U\n#EXTINF:6.0,\nseg.mp4\n"
+MASTER = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080\nv1080.m3u8\n"
+PLAY = "https://pengu.uk/play/token"
+
+
+class Reply:
+    def __init__(self, body, content_type):
+        self.status = 200
+        self.body = body
+        self.headers = email.message.Message()
+        self.headers["Content-Type"] = content_type
+
+    def read(self):
+        return self.body
+
+    def close(self):
+        pass
+
+
+def throttled(url=PLAY):
+    return HTTPError(
+        url, 429, "Too Many Requests", email.message.Message(), io.BytesIO(b"{}")
+    )
+
+
+class Proxy429Test(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = catalog.AddonServer(
+            ("127.0.0.1", 0),
+            catalog.Addon(
+                "http://catalog:8791/penguplay/media",
+                penguplay_base="https://pengu.uk/api/auth",
+                penguplay_origin="https://pengu.uk",
+            ),
+        )
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.port = cls.server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        catalog._PLAYLISTS.clear()
+        catalog._STREAM_LISTS.clear()
+        self.delay = mock.patch.object(catalog, "PLAYLIST_RETRY_DELAY", 0)
+        self.delay.start()
+
+    def tearDown(self):
+        self.delay.stop()
+
+    def get(self, path):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        connection.request("GET", path)
+        response = connection.getresponse()
+        body = response.read()
+        connection.close()
+        return response.status, body
+
+    def test_a_throttled_master_is_retried_and_plays(self):
+        calls = []
+
+        def fake(url, timeout=None):
+            calls.append(url)
+            if len(calls) < 3:
+                raise throttled(url)
+            return Reply(VARIANT, "application/vnd.apple.mpegurl")
+
+        with mock.patch.object(catalog, "urlopen", fake):
+            status, body = self.get("/penguplay-media/play/token")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, VARIANT)
+        self.assertEqual(len(calls), 3)
+
+    def test_a_persistent_429_is_a_502_not_a_429(self):
+        calls = []
+
+        def fake(url, timeout=None):
+            calls.append(url)
+            raise throttled(url)
+
+        with mock.patch.object(catalog, "urlopen", fake):
+            status, body = self.get("/penguplay-media/play/token")
+
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body)["error"], "penguplay rate limited")
+        # two retries, then it gives up rather than looping on a rate limit
+        self.assertEqual(len(calls), 1 + catalog.PLAYLIST_RETRY_ATTEMPTS)
+
+    def test_a_fresh_master_short_circuits_the_upstream(self):
+        catalog._playlist_set(PLAY, MASTER)
+        calls = []
+
+        def fake(url, timeout=None):
+            calls.append(url)
+            raise throttled(url)
+
+        with mock.patch.object(catalog, "urlopen", fake):
+            status, body = self.get("/penguplay-media/play/token")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, MASTER)
+        self.assertEqual(calls, [])
+
+    def test_a_throttled_master_serves_the_cached_one(self):
+        cached = MASTER
+        # older than PLAYLIST_TTL, so the fresh-cache path misses, but inside
+        # PLAYLIST_STALE_MAX: this is the copy a throttled probe is served
+        catalog._PLAYLISTS[PLAY] = (time.time() - 120, cached)
+        self.assertIsNone(catalog._playlist_get(PLAY))
+        calls = []
+
+        def fake(url, timeout=None):
+            calls.append(url)
+            raise throttled(url)
+
+        with mock.patch.object(catalog, "urlopen", fake):
+            status, body = self.get("/penguplay-media/play/token")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, cached)
+        self.assertEqual(len(calls), 1 + catalog.PLAYLIST_RETRY_ATTEMPTS)
+
+    def test_a_listing_throttle_still_answers_an_empty_list(self):
+        calls = []
+
+        def fake(url, timeout=None):
+            calls.append(url)
+            raise throttled(url)
+
+        with mock.patch.object(catalog, "urlopen", fake):
+            status, body = self.get("/penguplay/stream/movie/tmdb:603.json")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"streams": []})
+        # the listing is the request remux holds the item open for: no retries
+        self.assertEqual(len(calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
