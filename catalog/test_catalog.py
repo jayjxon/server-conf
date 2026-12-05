@@ -212,22 +212,26 @@ class Proxy429Test(unittest.TestCase):
             calls.append(request.full_url)
             return Reply(fresh, "application/json")
 
+        # the patch has to stay open while the refresh thread runs, or the
+        # thread escapes to the real network after the request returns
         with mock.patch.object(catalog, "urlopen", fake):
             status, body = self.get("/penguplay/stream/movie/tmdb:603.json")
 
-        self.assertEqual(status, 200)
-        self.assertEqual(body, stale)
-        self.assertEqual(calls, [key])
-        # the refetch lands for the next request instead of being waited on
-        deadline = time.time() + 2
-        while time.time() < deadline:
-            entry = catalog._stream_list_get(key, catalog.STREAM_LIST_TTL)
-            if entry and entry[1] == fresh:
-                break
-            time.sleep(0.01)
+            self.assertEqual(status, 200)
+            self.assertEqual(body, stale)
+            # the refetch lands for the next request instead of being waited on
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                entry = catalog._stream_list_get(key, catalog.STREAM_LIST_TTL)
+                if entry and entry[1] == fresh:
+                    break
+                time.sleep(0.01)
+
         entry = catalog._stream_list_get(key, catalog.STREAM_LIST_TTL)
         self.assertIsNotNone(entry)
         self.assertEqual(entry[1], fresh)
+        # one refetch in total, and it happened off the request's thread
+        self.assertEqual(calls, [key])
 
 
 if __name__ == "__main__":
