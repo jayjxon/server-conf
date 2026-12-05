@@ -36,6 +36,10 @@ from urllib.request import Request, urlopen
 
 DEFAULT_PORT = 8790
 USER_AGENT = "gateway/1.0"
+# a master playlist is a few kilobytes; the body is buffered whole before it is
+# cached, so a source that answers the manifest URL with media (or with a body
+# that never ends) must not be able to allocate it (2026-12-04 OOM)
+MAX_MASTER_BYTES = 8 * 1024 * 1024
 # an item, plus the optional /<source>/<height> that pins one rendition
 MEDIA_PATH_RE = re.compile(
     r"^(/play/(?:movie/\d+|tv/\d+/\d+/\d+))(?:/[A-Za-z0-9_-]+/\d+(?:/[A-Za-z0-9_-]+)?)?/?$"
@@ -137,7 +141,9 @@ class Gateway:
                 with urlopen(
                     Request(url, headers=headers), timeout=30
                 ) as response:
-                    body = response.read()
+                    body = response.read(MAX_MASTER_BYTES + 1)
+                    if len(body) > MAX_MASTER_BYTES:
+                        raise ValueError("master playlist too large")
                     if response.status == 200 and body.lstrip().startswith(b"#EXTM3U"):
                         self._remember(path, body, name, now)
                         return 200, body, name

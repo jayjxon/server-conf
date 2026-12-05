@@ -12,6 +12,10 @@ services:
         # the library refresh and the IPTV import both fan out over HTTP; the
         # process itself is small but the task pool is not
         pids_limit: 400
+        # generous next to its ~2.8 GB working set, but bounded: an unbounded
+        # process here would otherwise take the host (and ssh) down with it
+        mem_limit: 8g
+        memswap_limit: 8g
         environment:
             TZ: ${TZ:-Etc/UTC}
             PUID: ${PUID:?}

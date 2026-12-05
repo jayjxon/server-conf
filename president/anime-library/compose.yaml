@@ -10,6 +10,10 @@ services:
         security_opt:
             - no-new-privileges:true
         pids_limit: 200
+        # same cap as the library: a leak here must not reach the host (see
+        # president/library/compose.yaml)
+        mem_limit: 2g
+        memswap_limit: 2g
         user: ${PUID}:${PGID}
         environment:
             TZ: ${TZ:-Etc/UTC}

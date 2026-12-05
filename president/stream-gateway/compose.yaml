@@ -8,6 +8,10 @@ services:
         security_opt:
             - no-new-privileges:true
         pids_limit: 100
+        # a cap keeps a runaway manifest fetch inside this container; sshd has
+        # to survive whatever the stack does (2026-12-04 OOM)
+        mem_limit: 1g
+        memswap_limit: 1g
         environment:
             TZ: ${TZ:-Etc/UTC}
             LIBRARY_URL: http://library:8789

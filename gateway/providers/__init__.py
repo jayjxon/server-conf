@@ -35,6 +35,18 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlsplit
 
+# A segment is a few megabytes: six seconds of 4K at 25 Mbps is ~19 MB, and an
+# init section is far smaller. The body is read whole before it is proxied or
+# prefetched, so a source that answers a segment URL with a whole file — or
+# with a stream that never ends — allocates all of it: on 2026-12-04 the kernel
+# OOM-killed a `python3` at 15-18 GB four times in ten minutes, and the
+# library's prefetch asks for four segments at once. Refusing anything past
+# this makes a broken segment fail like one, and the client moves to the next
+# source instead of the host dying.
+MAX_BODY_BYTES = int(
+    os.environ.get("PROXY_MAX_SEGMENT_BYTES") or 64 * 1024 * 1024
+)
+
 # The heights a client recognises. Upstream encodes are letterboxed crops of one
 # of these (a 2.39:1 4K arrives as 3840x1600, its 1080 rung as 1920x800), so a
 # rendition is labelled with the tier it belongs to instead of the row count the
@@ -486,7 +498,24 @@ class UpstreamPool:
             conn.close()
             raise UpstreamStatus(response.status, response.headers, body, url)
         try:
-            body = response.read(limit) if limit else response.read()
+            if limit:
+                body = response.read(limit)
+            else:
+                pieces = []
+                total = 0
+                while total < MAX_BODY_BYTES:
+                    chunk = response.read(min(65536, MAX_BODY_BYTES - total))
+                    if not chunk:
+                        break
+                    pieces.append(chunk)
+                    total += len(chunk)
+                if total >= MAX_BODY_BYTES and response.read(1):
+                    raise ProviderError(
+                        f"upstream body over {MAX_BODY_BYTES // (1024 * 1024)} MB "
+                        f"for {url}",
+                        transient=True,
+                    )
+                body = b"".join(pieces)
         except Exception:
             conn.close()
             raise

@@ -15,6 +15,10 @@ services:
         # one process, one thread per open connection; remux pools its
         # connections, so a small pid cap makes new requests fail mid-play
         pids_limit: 400
+        # see president/library/compose.yaml: the host OOM-killed sshd along
+        # with the leaking container on 2026-12-04
+        mem_limit: 1g
+        memswap_limit: 1g
         environment:
             TZ: ${TZ:-Etc/UTC}
             # the stable gateway route; a stream carries the unguessable segment
