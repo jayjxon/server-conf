@@ -29,6 +29,7 @@ URI_ATTR_RE = re.compile(r"""URI=(?:"([^"]+)"|'([^']+)')""")
 # the extension mismatch that failed ffmpeg's probe of the whole master
 SUBTITLES_ATTR_RE = re.compile(r"""TYPE=["']?SUBTITLES["']?""")
 SUBTITLES_GROUP_RE = re.compile(r',?SUBTITLES="[^"]*"')
+MEDIA_AUDIO_RE = re.compile(r"""TYPE=["']?AUDIO["']?""")
 
 
 class Signer:
@@ -208,6 +209,7 @@ def rewrite_manifest(
     signer: Signer,
     token_for=None,
     cap=None,
+    audio: str = "all",
     segment_suffix=None,
     on_segment=None,
     normalize=None,
@@ -216,7 +218,11 @@ def rewrite_manifest(
 
     `token_for(absolute_url, suffix)` builds the signed token; by default it
     signs the URL alone, which is what a source with one CDN and one referer
-    needs. `cap(lines)` may drop lines before rewriting (a rendition ceiling),
+    needs. `audio` decides which `#EXT-X-MEDIA` audio renditions survive:
+    `default` keeps only the provider's `DEFAULT=YES` track (a six-language
+    master otherwise makes every probe fetch six ~1.4 MB playlists), `all`
+    keeps them all. Caption renditions are always dropped: they are not media.
+    `cap(lines)` may drop lines before rewriting (a rendition ceiling),
     `segment_suffix(text)` decides what a media segment's proxied URL ends in,
     and `on_segment(url)` is called for every segment so a caller can prefetch
     it. Values are resolved against `base_url`, so a relative playlist works
@@ -224,6 +230,18 @@ def rewrite_manifest(
     """
     public = public_url.rstrip("/")
     master = "#EXT-X-STREAM-INF" in text
+    source_lines = cap(text.splitlines()) if cap else text.splitlines()
+    keep_audio = None
+    if audio != "all":
+        tracks = [
+            line
+            for line in source_lines
+            if line.startswith("#EXT-X-MEDIA") and MEDIA_AUDIO_RE.search(line)
+        ]
+        if tracks:
+            marked = [line for line in tracks if "DEFAULT=YES" in line]
+            # a master that marks no default still needs one track to play
+            keep_audio = set(marked or tracks[:1])
     if segment_suffix is None:
         suffix = ".m4s" if "#EXT-X-MAP" in text else ".ts"
         segment_suffix = lambda _text: suffix  # noqa: E731 - one constant
@@ -241,7 +259,7 @@ def rewrite_manifest(
         return f"{public}/p/{token}{suffix}"
 
     output = []
-    for line in (cap(text.splitlines()) if cap else text.splitlines()):
+    for line in source_lines:
         if not line:
             output.append(line)
             continue
@@ -254,6 +272,15 @@ def rewrite_manifest(
                 # playlist for ~10 s and then failed the whole source. Captions
                 # are served as their own tracks (the library's /api/subtitles),
                 # so the group is dropped here rather than advertised.
+                continue
+            if (
+                keep_audio is not None
+                and line.startswith("#EXT-X-MEDIA")
+                and MEDIA_AUDIO_RE.search(line)
+                and line not in keep_audio
+            ):
+                # every audio rendition costs a client a playlist fetch, and
+                # LE-Embed's are ~1.4 MB each
                 continue
             if line.startswith("#EXT-X-STREAM-INF"):
                 # the rendition group is gone, so its reference must go too

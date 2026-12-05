@@ -483,6 +483,10 @@ class App:
         self.registry = registry
         self.writer = writer
         self.max_height = int(max_height or 0)
+        # which of a master's audio renditions a player is offered; `default`
+        # keeps the provider's DEFAULT=YES track only, `all` keeps every
+        # language at the cost of a playlist fetch each
+        self.audio = (os.environ.get("PLAY_AUDIO") or "default").strip().lower()
         self.data_dir = Path(data_dir).expanduser().resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.signer = hls.Signer(self.data_dir / "proxy.secret")
@@ -857,6 +861,7 @@ class App:
             signer=self.signer,
             token_for=token_for,
             cap=lambda lines: hls.cap_master(lines, self.max_height),
+            audio=self.audio,
             on_segment=segments.append,
             normalize=provider.normalize,
             segment_suffix=(lambda _text: ".vtt") if subtitle else None,
@@ -878,6 +883,7 @@ class App:
             "sources": list(self.registry.stats().keys()),
             "providers": self.registry.stats(),
             "max_height": self.max_height or "unlimited",
+            "audio": self.audio,
             "adaptive": True,
             "prefetch": self.prefetch.stats(),
             "public_url": self.writer.public_url,
