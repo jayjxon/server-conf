@@ -1,8 +1,8 @@
-// headscale ACL policy. The only thing this tailnet needs is the tag ownership: a preauth
-// key minted with `--tags` is refused ("requested tags are invalid or not permitted")
-// unless the tag has an owner here. The two media ingress nodes (media/traefik/compose.yaml)
-// join with keys tagged tag:internal / tag:external, and the VPS (president/exit-node)
-// joins with tag:exit.
+// headscale ACL policy. The tag ownership is what the preauth keys need: a key minted
+// with `--tags` is refused ("requested tags are invalid or not permitted") unless the
+// tag has an owner here. The two media ingress nodes (media/traefik/compose.yaml) join
+// with keys tagged tag:internal / tag:external, and the VPS (president/exit-node) joins
+// with tag:exit.
 //
 // The ACL below is headscale's default behaviour made explicit: every node may reach every
 // other. Tighten it here if the two ingress tags should ever stop seeing each other.
@@ -23,6 +23,19 @@
             "action": "accept",
             "src": ["*"],
             "dst": ["*:*"],
+        },
+    ],
+    // Tailscale SSH is not covered by `acls`: that section is packet filtering. Without a
+    // rule here tailscaled reports "Tailscale SSH enabled, but access controls don't allow
+    // anyone to access this device". This lets the one account SSH into its own devices as
+    // any non-root user (the account that exists on them), and no further: a tagged node is
+    // not a source, and root is not a target.
+    "ssh": [
+        {
+            "action": "accept",
+            "src": ["autogroup:member"],
+            "dst": ["autogroup:self"],
+            "users": ["autogroup:nonroot"],
         },
     ],
 }
