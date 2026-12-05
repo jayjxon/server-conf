@@ -123,6 +123,17 @@ EMPTY_STREAM_LISTS = (b'{"streams":[]}', b'{"streams": []}')
 _PLAYLISTS: dict[str, tuple[float, bytes]] = {}
 _PLAYLISTS_LOCK = threading.Lock()
 PLAYLIST_TTL = float(os.environ.get("PENGUPLAY_PLAYLIST_TTL") or 30)
+# pengu.uk's /play/ relay rate-limits a burst: four master fetches in three
+# seconds -- remux's probe-fallback chain, one per source -- all came back 429
+# and PlaybackInfo died with "all probe attempts failed (tried 4 of 9 streams)"
+# (measured 2026-12-05). The refusal is momentary, so ask again twice with a
+# short pause, and never hand the 429 to ffprobe: remux reads it as "try again"
+# and spends the client's budget on the same source.
+PLAYLIST_RETRY_ATTEMPTS = int(os.environ.get("PENGUPLAY_429_RETRIES") or 2)
+PLAYLIST_RETRY_DELAY = float(os.environ.get("PENGUPLAY_429_DELAY") or 0.6)
+# a master older than PLAYLIST_TTL is still the same list of rungs, so a
+# throttled probe is better served the copy already in hand than with a failure
+PLAYLIST_STALE_MAX = float(os.environ.get("PENGUPLAY_MASTER_STALE") or 600)
 # A master whose rungs the provider deleted still lists them. ffprobe reads a
 # master it cannot load a variant from as a source with no streams at all, and
 # remux answers that with a transcode of nothing rather than the next source:
@@ -136,10 +147,11 @@ MASTER_CHECK_RUNGS = int(os.environ.get("PENGUPLAY_MASTER_CHECK_RUNGS") or 2)
 MASTER_CHECK_DEAD = (404, 410)
 
 
-def _playlist_get(key: str):
+def _playlist_get(key: str, max_age: float | None = None):
     with _PLAYLISTS_LOCK:
         entry = _PLAYLISTS.get(key)
-    if not entry or time.time() - entry[0] > PLAYLIST_TTL:
+    age = PLAYLIST_TTL if max_age is None else max_age
+    if not entry or time.time() - entry[0] > age:
         return None
     return entry[1]
 
@@ -1037,11 +1049,36 @@ class Handler(BaseHTTPRequestHandler):
                     200, "application/vnd.apple.mpegurl", cached_master, head_only
                 )
                 return
+        timeout = STREAM_LIST_TIMEOUT if cache_key else PROXY_TIMEOUT_SECS
+
+        def open_upstream():
+            """urlopen, asking again when the /play/ relay throttles a burst."""
+            tries = 0
+            while True:
+                try:
+                    return urlopen(
+                        Request(
+                            url,
+                            headers=headers,
+                            method="HEAD" if head_only else "GET",
+                        ),
+                        timeout=timeout,
+                    )
+                except HTTPError as exc:
+                    if (
+                        exc.code != 429
+                        or cache_key
+                        or not master_key
+                        or tries >= PLAYLIST_RETRY_ATTEMPTS
+                    ):
+                        raise
+                    tries += 1
+                    exc.close()
+                    log(f"penguplay proxy {path} -> 429, retry {tries}")
+                    time.sleep(PLAYLIST_RETRY_DELAY * tries)
+
         try:
-            response = urlopen(
-                Request(url, headers=headers, method="HEAD" if head_only else "GET"),
-                timeout=STREAM_LIST_TIMEOUT if cache_key else PROXY_TIMEOUT_SECS,
-            )
+            response = open_upstream()
         except HTTPError as exc:
             stale = _stream_list_get(cache_key, STREAM_LIST_STALE_MAX) if cache_key else None
             if stale:
@@ -1057,6 +1094,19 @@ class Handler(BaseHTTPRequestHandler):
                 # has nothing to offer right now; the other addons still answer.
                 log(f"penguplay proxy {path} -> 429, answering an empty list")
                 self._send_raw(200, "application/json", b'{"streams":[]}', head_only)
+                return
+            if exc.code == 429 and master_key:
+                cached = _playlist_get(master_key, PLAYLIST_STALE_MAX)
+                if cached:
+                    log(f"penguplay proxy {path} -> 429, serving cached master")
+                    self._send_raw(
+                        200, "application/vnd.apple.mpegurl", cached, head_only
+                    )
+                    return
+                # fail as an unreachable source rather than as a rate limit: a
+                # 429 here is what made four fallback probes fail in a row
+                log(f"penguplay proxy {path} -> 429, failing the source")
+                self._send(502, {"error": "penguplay rate limited"}, head_only)
                 return
             log(f"penguplay proxy {path} -> {exc.code}")
             self._send_raw(
