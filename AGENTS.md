@@ -485,7 +485,11 @@ Known gaps, currently deliberate rather than fixed:
     `Playlist`: manifest text, base URL, referer, transport). It also owns what a proxy token has
     to carry (`token`) and how one of its URLs is fetched (`fetch`/`fetch_text`), so the library
     never has to learn a source's quirks. Adding one is a module and one entry in
-    `library.build_registry`.
+    `library.build_registry`. Only press, LE-Embed and KotoPlay are registered there right
+    now: measured 2026-12-04 over eight titles, movy's `/seed` answered `403` for every one
+    and every VidSrc title came back captcha-gated, so both offered no rendition while
+    VidSrc still cost ~0.4 s of every listing. Their modules and tests stay; register them
+    again when those endpoints answer from this host.
 -   **LE-Embed** (`LEMOVIE_BASE`, the player `lemovie.site` embeds) is one rung and wrapped bytes.
     Its page is server-rendered with `streamUrl` (a signed, expiring
     `/playlist-linode/<kind>/…/master.m3u8?token=…`) and `XOR_KEY = 0xA5`, so the master is read
@@ -652,7 +656,11 @@ Known gaps, currently deliberate rather than fixed:
     megabytes to learn nothing extra; the rest of the ladder is only tried if the default fails.
     And the VidNest mirrors are asked **together**, taking whichever answers first, because one
     slow mirror used to hold a play request for the sum of four lookups. Measured on *The
-    Matrix*: cold `PlaybackInfo` 6.2 s before, 1.7 s after.
+    Matrix*: cold `PlaybackInfo` 6.2 s before, 1.7 s after. The mirror lookups also start
+    **before** CNO's own master is asked for, not after it fails: a title both sources miss
+    used to pay CNO's `404` (~1.3 s) and only then begin the walk, so the miss cost the sum
+    of the two waits (4.5 s on *Fight Club*, 3.2 s of it the walk). A walk that misses now
+    costs the slower of the two, not both.
 -   The representation the resolver already fetched travels with the cached resolution —
     `Press.choose_stream` returns a `Playlist` carrying `text`, and that answer is cached per
     coordinate (`PRESS_CHOOSE_TTL`, 1800 s; a miss for `PRESS_CHOOSE_MISS_TTL`, 60 s) — so
@@ -757,7 +765,12 @@ streams from another.
         probe and the player fetch it. A master lists rungs, not segments, so it can be reused;
         media playlists and segments always go upstream, where a stale one would freeze a live
         edge. Measured: master 1.11 s cold, 0.04 s cached; variant 0.07 s; a segment head 0.03 s
-        warm. The listing is fetched with its own timeout (`PENGUPLAY_STREAM_TIMEOUT`, 10 s)
+        warm. A listing aged past the 120 s TTL but inside the 15 min window is served **at
+        once** and refetched behind the request (`_refresh_stream_list`): pengu.uk's cost is
+        per title and on its first look, 1.7-8 s for a title it has not seen and 0.8-1.2 s for
+        a repeat (measured 2026-12-05: `tt0133093` 7.9 s then 1.25 s, `tt0068646` 1.74 s then
+        0.82 s), so a copy in hand keeps the item's source list off that wait. The listing is
+        fetched with its own timeout (`PENGUPLAY_STREAM_TIMEOUT`, 10 s)
         rather than the 60 s relay budget, because Remux holds the whole source list for an
         addon answer up to `AddonFetchTimeoutSecs` (30 s): a listing pengu.uk hangs costs the
         player all 30 s while the gateway's streams are already in hand (measured 2026-12-04,

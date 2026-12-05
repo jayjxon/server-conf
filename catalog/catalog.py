@@ -168,6 +168,41 @@ def _stream_list_set(key: str, status: int, body: bytes) -> None:
         if len(_STREAM_LISTS) > 512:
             _STREAM_LISTS.clear()
         _STREAM_LISTS[key] = (time.time(), status, body)
+
+
+# pengu.uk answers the first look at a title in 1.7-8 s and a repeat in
+# 0.8-1.2 s (measured 2026-12-05: tt0133093 7.9 s then 1.25 s, tt0068646 1.74 s
+# then 0.82 s), because it caches per title at its own edge. Remux holds the
+# item open for this one document, so waiting on that latency is the item's
+# whole source list; a copy already in hand is served at once and this refills
+# it behind the request, inside the same 15 min a failed refetch may use.
+_STREAM_REFRESH: set[str] = set()
+_STREAM_REFRESH_LOCK = threading.Lock()
+
+
+def _refresh_stream_list(key: str, headers: dict) -> None:
+    """Refetch a listing behind the request that was answered from a stale one."""
+    with _STREAM_REFRESH_LOCK:
+        if key in _STREAM_REFRESH:
+            return
+        _STREAM_REFRESH.add(key)
+
+    def work() -> None:
+        try:
+            response = urlopen(
+                Request(key, headers=headers), timeout=STREAM_LIST_TIMEOUT
+            )
+            body = response.read()
+            if body and body not in EMPTY_STREAM_LISTS:
+                _stream_list_set(key, response.status, body)
+                log(f"penguplay listing refreshed ({len(body)}B)")
+        except Exception as exc:
+            log(f"penguplay listing refresh failed: {type(exc).__name__}: {exc}")
+        finally:
+            with _STREAM_REFRESH_LOCK:
+                _STREAM_REFRESH.discard(key)
+
+    threading.Thread(target=work, name="penguplay-listing", daemon=True).start()
 # jellyfin-ffmpeg refuses an HLS segment whose URL extension is not on this
 # list (upstream names real fMP4 segments .jpg/.png), so rewritten segments
 # keep an allowed name
@@ -1036,6 +1071,15 @@ class Handler(BaseHTTPRequestHandler):
             if fresh:
                 log(f"penguplay proxy {path} -> {fresh[0]} cached")
                 self._send_raw(fresh[0], "application/json", fresh[1], head_only)
+                return
+            stale = _stream_list_get(cache_key, STREAM_LIST_STALE_MAX)
+            if stale:
+                # A copy from the last 15 min answers immediately and the
+                # refetch runs behind it: this request is the item's source
+                # list, and pengu.uk's cold look at a title costs seconds.
+                log(f"penguplay proxy {path} -> {stale[0]} stale, refreshing")
+                self._send_raw(stale[0], "application/json", stale[1], head_only)
+                _refresh_stream_list(cache_key, headers)
                 return
         master_key = None
         if not head_only and not wanted_range and (

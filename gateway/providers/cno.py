@@ -727,36 +727,21 @@ class Press(Provider):
         """
         errors = []
         sources = self.refresh_sources()
-        if self.cno_base and only_source in (None, "cno"):
-            # no gate token means CNO answers 403 "Open this from the site"
-            gate = ""
-            started = time.time()
-            try:
-                gate = self.gate()
-                log(f"cno gate {time.time() - started:.2f}s")
-            except PressError as exc:
-                log(f"cno gate failed after {time.time() - started:.2f}s: {exc}")
-                errors.append(f"cno: {exc}")
-            if gate:
-                suffix = "?" + urlencode({"g": gate})
-                if media_type == "movie":
-                    yield (
-                        f"{self.cno_base}/screen/master/movie/{int(tmdb_id)}{suffix}",
-                        "cno",
-                    )
-                elif media_type == "tv" and season is not None and episode is not None:
-                    yield (
-                        f"{self.cno_base}/screen/master/tv/{int(tmdb_id)}"
-                        f"/{int(season)}/{int(episode)}{suffix}",
-                        "cno",
-                    )
         wanted = [s for s in sources if not only_source or s == only_source]
+        # The mirrors answer the same question and each costs a round trip;
+        # asking them one after another made a title wait for the sum of
+        # their timeouts. Ask together and hand back whichever answers
+        # first: the caller only needs one usable URL, and a slow mirror
+        # must not hold the play request.
+        #
+        # They start before CNO's own master is asked for, not after it has
+        # failed: a title both of them miss used to pay CNO's 404 (~1.3 s) and
+        # only then begin the mirror walk, so the miss cost the sum of the two
+        # waits (measured 4.5 s on Fight Club, of which the mirrors were 3.2 s
+        # and CNO's own 404 the rest).
+        pool = None
+        futures = {}
         if wanted:
-            # The mirrors answer the same question and each costs a round trip;
-            # asking them one after another made a title wait for the sum of
-            # their timeouts. Ask together and hand back whichever answers
-            # first: the caller only needs one usable URL, and a slow mirror
-            # must not hold the play request.
             pool = ThreadPoolExecutor(max_workers=min(4, len(wanted)))
             futures = {
                 pool.submit(
@@ -766,18 +751,42 @@ class Press(Provider):
                 ): source
                 for source in wanted
             }
-            try:
-                for future in as_completed(futures):
-                    source = futures[future]
-                    try:
-                        value = future.result()
-                    except (NoSource, PressError) as exc:
-                        errors.append(f"{source}: {exc}")
-                        continue
-                    yield value, source
-            finally:
-                # the consumer stops as soon as it has a playable stream, and
-                # the lookups nobody needs should not keep running
+        try:
+            if self.cno_base and only_source in (None, "cno"):
+                # no gate token means CNO answers 403 "Open this from the site"
+                gate = ""
+                started = time.time()
+                try:
+                    gate = self.gate()
+                    log(f"cno gate {time.time() - started:.2f}s")
+                except PressError as exc:
+                    log(f"cno gate failed after {time.time() - started:.2f}s: {exc}")
+                    errors.append(f"cno: {exc}")
+                if gate:
+                    suffix = "?" + urlencode({"g": gate})
+                    if media_type == "movie":
+                        yield (
+                            f"{self.cno_base}/screen/master/movie/{int(tmdb_id)}{suffix}",
+                            "cno",
+                        )
+                    elif media_type == "tv" and season is not None and episode is not None:
+                        yield (
+                            f"{self.cno_base}/screen/master/tv/{int(tmdb_id)}"
+                            f"/{int(season)}/{int(episode)}{suffix}",
+                            "cno",
+                        )
+            for future in as_completed(futures):
+                source = futures[future]
+                try:
+                    value = future.result()
+                except (NoSource, PressError) as exc:
+                    errors.append(f"{source}: {exc}")
+                    continue
+                yield value, source
+        finally:
+            # the consumer stops as soon as it has a playable stream, and the
+            # lookups nobody needs should not keep running
+            if pool is not None:
                 pool.shutdown(wait=False, cancel_futures=True)
         self._last_errors = errors
 

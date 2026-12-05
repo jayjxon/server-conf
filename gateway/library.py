@@ -61,6 +61,7 @@ from providers import (
 from providers.cno import Press
 from providers.kotoplay import KotoPlay
 from providers.lemovie import LeMovie
+# not asked (see build_registry), but their CLI flags still default from these
 from providers.movy import Movy
 from providers.vidsrc import VidSrc
 
@@ -1339,16 +1340,11 @@ def build_registry(args, data_dir: Path) -> Registry:
             sources.append(LeMovie(base=args.lemovie_base, timeout=args.timeout))
         except Exception as exc:
             log_fn(f"lemovie unavailable: {type(exc).__name__}: {exc}")
-    if args.movy_api:
-        try:
-            sources.append(Movy(api=args.movy_api, timeout=args.timeout))
-        except Exception as exc:
-            log_fn(f"movy unavailable: {type(exc).__name__}: {exc}")
-    if args.vidsrc_base:
-        try:
-            sources.append(VidSrc(base=args.vidsrc_base, timeout=args.timeout))
-        except Exception as exc:
-            log_fn(f"vidsrc unavailable: {type(exc).__name__}: {exc}")
+    # Movy and VidSrc are not asked: measured 2026-12-04 over eight titles,
+    # movy's /seed answered 403 every time and every VidSrc title came back
+    # captcha-gated, so both offered nothing while vidsrc still cost ~0.4 s of
+    # every listing. Their modules and tests stay; the adapters are only left
+    # out of the registry until those endpoints answer from this host again.
     if args.anime_catalog_base:
         try:
             kotoplay = KotoPlay(
