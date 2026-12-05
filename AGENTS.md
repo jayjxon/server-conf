@@ -562,6 +562,17 @@ Known gaps, currently deliberate rather than fixed:
     (`rewrite_manifest`, with hooks for a token payload, a rendition cap, a segment callback and
     the per-line suffix ffmpeg needs), `pin_variant` and `cap_master`. Both providers rewrite
     through it; the library supplies the public URL and the signer.
+-   A rewritten master carries **no caption renditions**: the `#EXT-X-MEDIA TYPE=SUBTITLES`
+    lines (and the `SUBTITLES=` reference) are stripped. A caption rendition's segments are
+    WEBVTT, and ffmpeg refuses a master that names them like media — `detected format webvtt
+    … mismatches allowed extensions in url …` — so one bad group fails the whole source. LE-Embed
+    declares up to 13, which is why probing The Dark Knight walked them for ~12 s and then failed
+    and its cold `PlaybackInfo` took 27 s. Captions reach a player as their own tracks
+    (`/api/subtitles` → `/p/<token>.vtt`), never from the master.
+-   Only the **default audio rendition** is advertised: `PLAY_AUDIO` (default `default`) keeps
+    the provider's `DEFAULT=YES` track and drops the rest; `all` keeps every language. Each
+    rendition is one more playlist a probe must fetch, and LE-Embed's are ~1.4 MB of rewritten
+    segment tokens — six languages cost ~5 s of every probe. `/api/config` reports the setting.
 -   KotoPlay has no lookup by TMDB or MAL id (`/data/anime` takes a slug only), so
     `koto_index.Index` bridges it: the anime-lists dataset (`ANIME_LISTS_URL`) maps
     `(kind, tmdb, season)` to a MAL id, and a scan of `/data/browse` (empty keyword lists the

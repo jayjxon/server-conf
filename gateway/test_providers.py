@@ -92,6 +92,28 @@ class HlsTests(unittest.TestCase):
         self.assertIn(".mp4", text)  # the init section
         self.assertTrue(any(line.endswith(".m4s") for line in text.splitlines()))
 
+    def test_only_the_default_audio_rendition_is_advertised(self):
+        # each audio rendition is one more playlist a probe has to fetch, and
+        # LE-Embed's are ~1.4 MB: six languages cost ~5 s of every probe
+        master = (
+            "#EXTM3U\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\","
+            "DEFAULT=YES,URI=\"https://cdn/en.m3u8\"\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Spanish\","
+            "DEFAULT=NO,URI=\"https://cdn/es.m3u8\"\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720,AUDIO=\"a\"\n"
+            "v720.m3u8\n"
+        )
+        keep = dict(public_url="https://x", signer=signer())
+        one = hls.rewrite_manifest(
+            master, "https://cdn/v/master.m3u8", audio="default", **keep
+        )
+        self.assertEqual(one.count("TYPE=AUDIO"), 1)
+        self.assertIn("English", one)
+        self.assertIn('AUDIO="a"', one)
+        every = hls.rewrite_manifest(master, "https://cdn/v/master.m3u8", **keep)
+        self.assertEqual(every.count("TYPE=AUDIO"), 2)
+
     def test_caption_renditions_are_dropped_from_the_master(self):
         # a caption rendition costs every probe one extra playlist fetch per
         # language, and its WEBVTT segments failed ffmpeg's extension check:
