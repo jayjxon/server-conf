@@ -1124,6 +1124,30 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(payload["u"], "https://cdn/v/cropped.m3u8")
         self.assertIn("r", payload)
 
+    def test_a_subtitle_rendition_keeps_vtt_segments(self):
+        app, _provider, _writer = self.build()
+        playlist = (
+            "#EXTM3U\n#EXT-X-TARGETDURATION:0\n#EXTINF:6.0,\nsub.vtt\n"
+            "#EXT-X-ENDLIST\n"
+        )
+        text = app.rewrite_manifest(
+            playlist, "https://cdn/v/subs.m3u8", "https://play/",
+            "kotoplay", subtitle=True,
+        )
+        segments = [line for line in text.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(len(segments), 1)
+        # WEBVTT behind a `.ts` name is a hard ffmpeg error, not a warning:
+        # it failed LE-Embed's whole master and cost every probe ~12 s
+        self.assertTrue(segments[0].endswith(".vtt"), segments[0])
+        # media renditions keep the extension ffmpeg needs
+        text = app.rewrite_manifest(
+            MEDIA, "https://cdn/v/1.m3u8", "https://play/", "kotoplay",
+        )
+        self.assertTrue(
+            all(line.endswith(".ts") for line in text.splitlines()
+                if line and not line.startswith("#"))
+        )
+
     def test_a_pinned_height_hands_back_one_rendition(self):
         app, provider, _writer = self.build()
         text = app.manifest(

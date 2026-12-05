@@ -824,12 +824,19 @@ class App:
 
     def rewrite_manifest(self, text: str, base_url: str, referer: str,
                          provider_name: str, transport: str = "",
-                         register: str = "", coordinate=None) -> str:
+                         register: str = "", coordinate=None,
+                         subtitle: bool = False) -> str:
         """Point every URI back here, signed for the provider that served it.
 
         `coordinate` travels in each token so a segment request can say which
         title it belongs to; when its media turns out to be a placeholder, the
         resolution cached for that coordinate is what has to go.
+
+        `subtitle` says this playlist is a rendition of the master's
+        `TYPE=SUBTITLES` group, whose segments are WEBVTT rather than media: a
+        segment URL ending `.ts` makes ffmpeg refuse the playlist outright
+        (`detected format webvtt ... mismatches allowed extensions`), which
+        failed LE-Embed's whole master and cost every probe ~12 s.
         """
         provider = self.registry.get(provider_name)
         if provider is None:
@@ -852,6 +859,7 @@ class App:
             cap=lambda lines: hls.cap_master(lines, self.max_height),
             on_segment=segments.append,
             normalize=provider.normalize,
+            segment_suffix=(lambda _text: ".vtt") if subtitle else None,
         )
         if segments:
             # start pulling the first segments now, so the player's opening
@@ -1186,6 +1194,9 @@ class Handler(BaseHTTPRequestHandler):
             rewritten = app.rewrite_manifest(
                 text, url, referer, provider.name, transport,
                 coordinate=coordinate,
+                # this rendition was asked for by its `.vtt` name, so its
+                # segments are captions too
+                subtitle=raw_path.endswith(".vtt"),
             )
             return self._send_bytes(
                 200,
