@@ -676,6 +676,15 @@ Known gaps, currently deliberate rather than fixed:
     4) and writes nothing until they all pass, so a 20-episode season costs roughly a quarter
     of the time and a failure leaves no half-written tree. `Registry.variants` asks every
     provider at once for the same reason: a slow source must not delay another's answer.
+-   A rendition's **media playlist** is cached by the proxy too (`PLAY_PLAYLIST_TTL`, 120 s,
+    `PLAY_PLAYLIST_SIZE` 32). It is fetched twice in one play — Remux probes it before it
+    offers the source, then the client fetches it to start — and for a source that lists a
+    whole title in one document that is a large request: LE-Embed's is 1.28 MB and took 0.92 s
+    while each of its segments answered in 0.04-0.05 s (measured 2026-12-05), so LE-Embed's
+    probe read 2.45 s against CNO's 0.88 s and KotoPlay's 0.44 s. The rewritten body is kept
+    (its tokens never expire, and these are VOD playlists), so the second request answers in
+    ~0.002 s; a master is not stored here because the gateway already caches it. A caption
+    file fetched by token is passed through unrewritten and is part of the same key.
 -   Segments are fetched **ahead** of the player. Rewriting a rendition's playlist registers
     its segment order, and the adapter pulls the next `PRESS_PREFETCH_AHEAD` (6) with
     `PRESS_PREFETCH_WORKERS` (4) threads into a per-process LRU capped at `PRESS_PREFETCH_MB`
@@ -761,8 +770,9 @@ streams from another.
         stale fallback), and an **empty** listing is never stored or served: a throttled mirror
         answers with no streams, and caching that hid the whole source for two minutes —
         including the fallback Remux needs when the gateway has nothing. The **master playlist**
-        lives 30 s, because `/play/<token>` is the source's slowest hop (0.5-1.1 s) and both the
-        probe and the player fetch it. A master lists rungs, not segments, so it can be reused;
+        lives 120 s, because `/play/<token>` is the source's slowest hop (0.25-2.7 s for a
+        1.4 kB master, measured 2026-12-05) and the token is single-use, so the probe and the
+        player cannot split that hop between them. A master lists rungs, not segments, so it can be reused;
         media playlists and segments always go upstream, where a stale one would freeze a live
         edge. Measured: master 1.11 s cold, 0.04 s cached; variant 0.07 s; a segment head 0.03 s
         warm. A listing aged past the 120 s TTL but inside the 15 min window is served **at

@@ -520,6 +520,18 @@ class App:
         self._imdb_cache = Cache(
             float(os.environ.get("PRESS_IMDB_TTL", "21600")), size=4096
         )
+        # A rendition's media playlist is one hop in every play, and a source
+        # that lists a whole title in one document makes it a big request:
+        # LE-Embed's is 1.28 MB and took 0.92 s to fetch and rewrite (measured
+        # 2026-12-05), against 0.05 s for each of its segments. Remux probes a
+        # rendition and the client then fetches the same one to start, so it
+        # was paid twice per play. The tokens carry no expiry and these
+        # playlists are VOD, so the rewritten body is kept for a couple of
+        # minutes (bounded, because one entry can be over a megabyte).
+        self.playlists = Cache(
+            float(os.environ.get("PLAY_PLAYLIST_TTL", "120")),
+            size=_int(os.environ.get("PLAY_PLAYLIST_SIZE"), 32) or 32,
+        )
         self.verbose = False
         rewritten = self.writer.rewrite_stream_urls(
             self.writer.state["selections"].values()
@@ -826,6 +838,48 @@ class App:
         # list, just after the ones that may match.
         found.sort(key=lambda item: (item[0], item[1]))
         return [entry for _prefer, _order, entry in found]
+
+    def rendition_body(self, url: str, referer: str, provider_name: str,
+                       transport: str = "", coordinate=None,
+                       subtitle: bool = False, extra=None) -> tuple:
+        """One rendition playlist, rewritten, and reused for a short while.
+
+        The same rendition is asked for twice within seconds — Remux probes it
+        before it offers the source, then the client fetches it to start — and
+        a source can make that request expensive: LE-Embed's media playlist is
+        1.28 MB of segment entries (0.92 s through the proxy, 2026-12-05)
+        while each of its segments answers in 0.05 s. Rewriting it is
+        deterministic, its tokens never expire, and the sources are VOD, so
+        the body is cached rather than downloaded and re-signed per request.
+
+        Returns `(body, is_playlist)`: a caption track the player fetches by
+        token is not a playlist and is passed through unrewritten.
+        """
+        # a caption token can carry its own byte range, so the token's extra
+        # fields are part of what makes the body distinct
+        frozen = tuple(
+            sorted((str(key), str(value)) for key, value in (extra or {}).items())
+        )
+        key = (url, bool(subtitle), frozen)
+        cached = self.playlists.get(key)
+        if cached is not None:
+            self.log(f"playlist: {provider_name} cached ({len(cached)} B)")
+            return cached, True
+        provider = self.registry.get(provider_name)
+        if provider is None:
+            raise ProviderError(f"no provider named {provider_name!r}")
+        text = provider.fetch_text(url, referer, transport, extra)
+        if not text.lstrip().startswith("#EXTM3U"):
+            return text.encode("utf-8"), False
+        body = self.rewrite_manifest(
+            text, url, referer, provider_name, transport,
+            coordinate=coordinate, subtitle=subtitle,
+        ).encode("utf-8")
+        if "#EXT-X-STREAM-INF" not in text:
+            # a master is already the gateway's cached answer; a media
+            # playlist is the one that carries a source's whole segment list
+            self.playlists.set(key, body)
+        return body, True
 
     def rewrite_manifest(self, text: str, base_url: str, referer: str,
                          provider_name: str, transport: str = "",
@@ -1184,7 +1238,17 @@ class Handler(BaseHTTPRequestHandler):
                 200, body, content_type, head_only=head_only
             )
         try:
-            text = provider.fetch_text(url, referer, transport, extra)
+            # a rendition the player asked for by name: rewrite it too, so its
+            # segments keep the same source and headers. `subtitle` says this
+            # rendition was asked for by its `.vtt` name, so its segments are
+            # captions as well. The body is cached: the probe and the player
+            # ask for the same one seconds apart.
+            body, is_playlist = app.rendition_body(
+                url, referer, provider.name, transport,
+                coordinate=coordinate,
+                subtitle=raw_path.endswith(".vtt"),
+                extra=extra,
+            )
         except ProviderError as exc:
             app.log(
                 f"proxy: {provider.name} playlist failed in "
@@ -1193,28 +1257,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(502, str(exc))
         app.log(
             f"proxy: {provider.name} playlist in "
-            f"{time.monotonic() - started:.2f}s ({len(text)} B)"
+            f"{time.monotonic() - started:.2f}s ({len(body)} B)"
         )
-        if text.lstrip().startswith("#EXTM3U"):
-            # a rendition the player asked for by name: rewrite it too, so its
-            # segments keep the same source and headers
-            rewritten = app.rewrite_manifest(
-                text, url, referer, provider.name, transport,
-                coordinate=coordinate,
-                # this rendition was asked for by its `.vtt` name, so its
-                # segments are captions too
-                subtitle=raw_path.endswith(".vtt"),
-            )
+        if is_playlist:
             return self._send_bytes(
                 200,
-                rewritten.encode("utf-8"),
+                body,
                 "application/vnd.apple.mpegurl",
                 head_only=head_only,
                 cache="no-cache",
             )
         return self._send_bytes(
             200,
-            text.encode("utf-8"),
+            body,
             # a caption track the player fetches itself, by token
             "text/vtt; charset=utf-8" if raw_path.endswith(".vtt")
             else "text/plain; charset=utf-8",

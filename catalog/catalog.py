@@ -122,7 +122,14 @@ EMPTY_STREAM_LISTS = (b'{"streams":[]}', b'{"streams": []}')
 # the way a live media playlist does, and a probe and the player both fetch it
 _PLAYLISTS: dict[str, tuple[float, bytes]] = {}
 _PLAYLISTS_LOCK = threading.Lock()
-PLAYLIST_TTL = float(os.environ.get("PENGUPLAY_PLAYLIST_TTL") or 30)
+# pengu.uk's `/play/<token>` relay is the slowest hop in a PenguPlay play:
+# 0.25-2.7 s for a 1.4 kB master (measured 2026-12-05), and the token is
+# single-use, so it cannot be split between the probe and the player. A master
+# is a list of rungs, not segments, so keeping it for a couple of minutes means
+# only the first play of a title pays that hop; a removed rung is still caught
+# by `master_playable` on the next fresh fetch, and a 429 already falls back to
+# a 10-minute-old copy.
+PLAYLIST_TTL = float(os.environ.get("PENGUPLAY_PLAYLIST_TTL") or 120)
 # pengu.uk's /play/ relay rate-limits a burst: four master fetches in three
 # seconds -- remux's probe-fallback chain, one per source -- all came back 429
 # and PlaybackInfo died with "all probe attempts failed (tried 4 of 9 streams)"
