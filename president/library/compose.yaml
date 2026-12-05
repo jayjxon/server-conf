@@ -10,6 +10,10 @@ services:
         security_opt:
             - no-new-privileges:true
         pids_limit: 200
+        # a leaking python3 reached 15-18 GB and took sshd and traefik down with
+        # it (2026-12-04); the cap kills the container instead of the host
+        mem_limit: 2g
+        memswap_limit: 2g
         user: ${PUID}:${PGID}
         environment:
             TZ: ${TZ:-Etc/UTC}

@@ -1459,3 +1459,57 @@ class VidSrcTests(unittest.TestCase):
         source.variants(Media("movie", 1))
         source.open(Media("movie", 1), None)
         self.assertEqual(len([url for url in self.urls() if "api.php" in url]), 1)
+
+
+class UpstreamBodyCapTest(unittest.TestCase):
+    """A segment URL that answers with a whole file must not be buffered.
+
+    The library prefetches segments through UpstreamPool.fetch, and reading the
+    body whole is what put a python3 at 15-18 GB and OOM-killed the host on
+    2026-12-04. The cap has to return a normal body intact and refuse a body
+    that keeps coming.
+    """
+
+    class _Response:
+        status = 200
+        will_close = True
+        headers = {}
+
+        def __init__(self, size):
+            self.left = size
+
+        def read(self, amount=-1):
+            if amount is None or amount < 0:
+                amount = self.left
+            # short reads, the way a socket-backed response arrives
+            chunk = min(amount, self.left, 4096)
+            self.left -= chunk
+            return b"x" * chunk
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def close(self):
+            pass
+
+    def _pool(self, size):
+        pool = providers.UpstreamPool()
+        response = self._Response(size)
+        pool._request = lambda parts, headers, timeout: ("key", self._Conn(), response)
+        return pool
+
+    def test_a_body_under_the_cap_is_returned_whole(self):
+        pool = self._pool(10_000)
+        with mock.patch.object(providers, "MAX_BODY_BYTES", 65536):
+            status, _headers, body, _url = pool.fetch(
+                "https://cdn.example/s.ts", {}, 5
+            )
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"x" * 10_000)
+
+    def test_a_body_over_the_cap_is_refused(self):
+        pool = self._pool(1_000_000)
+        with mock.patch.object(providers, "MAX_BODY_BYTES", 65536):
+            with self.assertRaises(providers.ProviderError):
+                pool.fetch("https://cdn.example/s.ts", {}, 5)

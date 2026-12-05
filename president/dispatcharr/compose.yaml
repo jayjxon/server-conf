@@ -20,6 +20,10 @@ services:
             - no-new-privileges:true
         # it spawns uwsgi, celery and ffmpeg workers per active stream
         pids_limit: 400
+        # postgres + redis + uwsgi + ffmpeg all live here; ~1.5 GB steady, and
+        # the cap is what keeps a runaway worker off the host's sshd
+        mem_limit: 4g
+        memswap_limit: 4g
         environment:
             TZ: ${TZ}
 

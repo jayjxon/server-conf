@@ -1081,6 +1081,29 @@ forwarding is disabled` and the node stays at `ExitNodeOption: false` — advert
 `0.0.0.0/0` and `::/0` in prefs is not enough for it to be offered. That drop-in is host
 state and is not tracked here; recreate it on a fresh host before approving the node.
 
+## Memory
+
+The host has no swap by default and no per-container memory limit, so a leaking process takes
+`sshd` and traefik with it. That is exactly what happened on 2026-12-04: the kernel OOM-killed
+`python3` at 15-18 GB four times in ten minutes, sshd started dropping connections at
+`Maxstartups`, and the box stopped answering while still completing TCP handshakes — the
+console history was useless because this image only writes early boot to the serial console.
+
+-   The leak was an unbounded `response.read()`: the library's prefetch fetches segments
+    through `UpstreamPool.fetch`, which read the body whole with no ceiling. It now refuses
+    anything over `MAX_BODY_BYTES` (`PROXY_MAX_SEGMENT_BYTES`, 64 MB) with a transient
+    `ProviderError`, so a broken segment fails and the client moves to the next source. The
+    gateway's master read and the anime manifest read carry the same 8 MB cap.
+-   Every service that can grow has `mem_limit`/`memswap_limit` in its compose file (library
+    and anime-library 2 GB, stream-gateway and catalog 1 GB, remux 8 GB, dispatcharr 4 GB).
+    A leak now dies inside its own cgroup and `restart: unless-stopped` brings it back.
+-   `sshd` keeps `MemoryMin=512M` and `OOMScoreAdjust=-1000` from
+    `/etc/systemd/system/ssh.service.d/oom.conf`, and the host has an 8 GB `/swapfile` with
+    `vm.swappiness=10`. All three are host state, not repo state: recreate them on a fresh host.
+-   To name a leaker after the fact, read `memory.peak` in the container's cgroup
+    (`/sys/fs/cgroup/system.slice/docker-<id>.scope/memory.peak`): it survives the usage
+    dropping back, and is what pointed at the library's prefetch above.
+
 ## Deploying
 
 Both hosts deploy from this repository:

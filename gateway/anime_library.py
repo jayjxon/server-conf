@@ -58,6 +58,12 @@ DEFAULT_PORT = 8787
 FILENAME_BAD_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 
+# A manifest is kilobytes; it is buffered whole to be rewritten, so a source
+# that answers the manifest URL with media must not be able to allocate it
+# (2026-12-04: the same unbounded read OOM-killed this host)
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+
+
 def _short_url(url: str, limit: int = 160) -> str:
     return url if len(url) <= limit else url[:limit] + "..."
 
@@ -1064,7 +1070,12 @@ class Handler(BaseHTTPRequestHandler):
             likely_manifest = (urlsplit(final_url).path.lower().endswith(".m3u8")
                                or "mpegurl" in content_type.lower())
             if likely_manifest or first.lstrip().startswith(b"#EXTM3U"):
-                raw = first + response.read()
+                rest = response.read(MAX_MANIFEST_BYTES)
+                if len(rest) >= MAX_MANIFEST_BYTES:
+                    app.log(f"proxy: manifest over "
+                            f"{MAX_MANIFEST_BYTES // (1024 * 1024)} MB upstream")
+                    return self._error(502, "upstream manifest too large")
+                raw = first + rest
                 encoding = (upstream_headers.get("Content-Encoding") or "").lower()
                 if encoding == "gzip":
                     try:
