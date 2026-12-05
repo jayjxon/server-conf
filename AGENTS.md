@@ -430,10 +430,37 @@ browser back to `https://<app>/outpost.goauthentik.io/callback`, and without it 
 that path with its own gate and the browser loops.
 -   The president stack's `authentik-outpost` router lists the two `home.` hosts, because the
 bastion's auth check and callback both arrive there with `Host: <app>.home.DOMAINNAME`.
--   Backends are on loopback and serve TLS with their own self-signed certificate
-(`https://127.0.0.1:9090`, `https://127.0.0.1:8443`), so both use one `insecureSkipVerify`
-transport. The public certificate comes from the Cloudflare DNS-01 challenge — the names resolve
-to a tailnet address, so HTTP-01 cannot be answered.
+-   Backends are on loopback: the incus UI serves TLS with its own self-signed certificate
+(`https://127.0.0.1:8443`, the one `insecureSkipVerify` transport), while cockpit answers plain
+`http://127.0.0.1:9090` because its authless listener implies `--no-tls`. The public certificate
+comes from the Cloudflare DNS-01 challenge — the names resolve to a tailnet address, so HTTP-01
+cannot be answered.
+-   **cockpit has no login of its own; the forward-auth gate is its only authenticator.** The
+module's socket-activated `cockpit-tls` always renders the PAM login page, so `configuration.nix`
+never starts that socket and runs `cockpit-ws --local-session=<bridge>` instead: it serves the
+shell to anything that reaches `127.0.0.1:9090` and runs the bridge with no authentication step at
+all. `--local-session` requires `--no-tls` (and is mutually exclusive with `--for-tls-proxy`),
+which is why `services.cockpit.settings` sets `Origins = https://cockpit.<domain>` with
+`ProtocolHeader = X-Forwarded-Proto`. The `Origins` line is the load-bearing one: cockpit derives
+the expected origin from the plain-http listener, so without it the shell's websocket is refused
+with `received request from bad Origin` (with it, the handshake answers `101`). The CSP comes
+back naming `ws://`, which is harmless because it carries `'self'` and that covers `wss` on an
+https page. Two traps found on the way: section names in `settings` carry no brackets (a quoted
+`"[WebService]"` is written as `[\[WebService\]]` and cockpit rejects the whole file), and
+`Origins` needs `lib.mkForce` because the module already defines it. The bridge runs as **root**
+— this is the admin panel, and a
+jj-owned bridge would put a sudo password prompt back in front of every privileged page. The
+trade-off is that a process on the host can reach `127.0.0.1:9090` without a credential, the same
+trust `pilot` already has through incus-admin.
+-   **Incus logs in through authentik itself**, on top of the gate rather than instead of it: the
+UI's login button goes to the portal, so no browser certificate has to be trusted and
+`incus config trust add` is not needed. The client is `incus-provider` in the blueprint — public,
+no secret, redirect `https://incus.home.DOMAINNAME/oidc/callback` — and the daemon holds only
+`oidc.issuer`, `oidc.client.id` (`incus`) and `oidc.scopes` (`openid,email,profile`). Those three
+are host state in incus's database, set with `incus config set`, not repo state; the commands are
+in `configuration.nix`. `oidc.audience` stays unset on purpose so incus accepts tokens issued for
+its own client id. Every OIDC identity gets full access (incus has no role handling without
+OpenFGA), which is safe only because authentik has exactly one account.
 -   The rules file is compose `configs:` with inline `content:`, not a bind mount, because the
 file provider does not expand `${DOMAINNAME}`. Mount **into** `configs`, never into a bind
 mounted rules directory: docker materialises the payload inside the host directory, and a stale

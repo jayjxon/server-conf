@@ -158,13 +158,69 @@ RP
     # 8443 — `core.https_address` is set imperatively, see server.md §13.1
     ui.enable = true;
   };
+  # incus logs users in through authentik itself, so the UI's login button goes to the
+  # portal and no browser certificate has to be trusted. The client is `incus-provider` in
+  # president/authentik/blueprints/10-stack.yaml (public, redirect
+  # https://incus.home.<DOMAINNAME>/oidc/callback). Set on the daemon, i.e. host state like
+  # `core.https_address`:
+  #   incus config set oidc.issuer   https://open.<DOMAINNAME>/application/o/incus/
+  #   incus config set oidc.client.id incus
+  #   incus config set oidc.scopes   openid,email,profile
 
   # host control panel: systemd units, journal, browser terminal, storage,
   # network, accounts. The package-update page is inert on NixOS.
+  #
+  # cockpit keeps no login of its own: `cockpit.home.<DOMAINNAME>` is behind traefik's
+  # authentik forward-auth (./compose.yaml), so the GitHub account is the only credential.
+  # Two things make that work, because the module's listener (socket-activated cockpit-tls
+  # feeding PAM) always renders a login page:
+  #
+  #   * `cockpit-ws --local-session` replaces that listener. It serves the shell to anything
+  #     that reaches 127.0.0.1:9090 and runs the bridge with no authentication step at all.
+  #     The mode requires `--no-tls`, so traefik speaks plain http to the backend and the
+  #     [WebService] values below tell cockpit the request really arrived over TLS.
+  #   * traefik is the only way in: the firewall keeps 9090 off the wire, and no container
+  #     gets the host netns except traefik itself (which is the gate).
+  #
+  # The bridge runs as root — this is the admin panel, and a jj-owned bridge would put a sudo
+  # password prompt back in front of every privileged page. The trade-off is that a process
+  # on this host can reach 127.0.0.1:9090 without a credential; that is the same residual
+  # trust as `pilot`, which is incus-admin and therefore root-equivalent inside Incus.
   services.cockpit = {
     enable = true;
     port = 9090;
     openFirewall = false; # covered by networking.firewall.allowedTCPPorts
+    # section names carry no brackets: the module writes the `[section]` line itself
+    # (quoted keys like "[WebService]" end up escaped and cockpit rejects the file)
+    settings = {
+      WebService = {
+        LoginTo = false;
+        # the listener speaks plain http, so the browser's origin is not the one cockpit
+        # derives from the request: without this the shell's socket is refused with
+        # "received request from bad Origin" (with it the handshake answers 101)
+        Origins = lib.mkForce "https://cockpit.home.DOMAINNAME";
+        # what traefik actually terminated, so cookies and redirects are built for https.
+        # the CSP still names ws://, but it also carries 'self', which covers wss on an
+        # https page — verified on the wire.
+        ProtocolHeader = "X-Forwarded-Proto";
+        ForwardedForHeader = "X-Forwarded-For";
+      };
+    };
+  };
+
+  # the module's socket-activated cockpit-tls (TLS + PAM login) is replaced by the
+  # authless listener above, so its socket is never started
+  systemd.sockets.cockpit.wantedBy = lib.mkForce [ ];
+
+  systemd.services.cockpit-noauth = {
+    description = "Cockpit shell without a login (authentik gates it in traefik)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network.target" ];
+    serviceConfig = {
+      ExecStart = "${pkgs.cockpit}/libexec/cockpit-ws --local-session=${pkgs.cockpit}/bin/cockpit-bridge --port 9090 --address=127.0.0.1 --no-tls";
+      Restart = "always";
+      RestartSec = 2;
+    };
   };
 
   systemd.tmpfiles.rules = [

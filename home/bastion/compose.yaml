@@ -7,9 +7,10 @@
 # records pointing at the node's tailnet address (100.64.0.7), which is unroutable
 # without tailscale.
 #
-# The backends are on loopback of this host: cockpit on 9090 and the incus UI on 8443,
-# both TLS with their own self-signed certificate, which is why they share the loose
-# transport below. Nothing here needs the docker socket: the rules are files.
+# The backends are on loopback of this host: cockpit on 9090 (plain http, no login of its
+# own — see `cockpit-noauth` in ./configuration.nix) and the incus UI on 8443, which is TLS
+# with a self-signed certificate and therefore uses the loose transport below. Nothing here
+# needs the docker socket: the rules are files.
 name: bastion
 
 services:
@@ -65,8 +66,8 @@ configs:
         content: |
             http:
                 serversTransports:
-                    # cockpit and incusd each serve a self-signed certificate; the hop is
-                    # loopback, so verifying it buys nothing
+                    # incusd serves a self-signed certificate; the hop is loopback, so
+                    # verifying it buys nothing
                     local-insecure:
                         insecureSkipVerify: true
 
@@ -173,11 +174,13 @@ configs:
                             servers:
                                 - url: https://open.${DOMAINNAME}
 
+                    # cockpit speaks plain http here: its authless listener is cockpit-ws in
+                    # --local-session mode, which implies --no-tls. authentik is the only
+                    # authenticator, so nothing about the hop carries a credential.
                     cockpit:
                         loadBalancer:
                             servers:
-                                - url: https://127.0.0.1:9090
-                            serversTransport: local-insecure
+                                - url: http://127.0.0.1:9090
 
                     # the UI lives under /ui/; the API and the VGA console are on the same
                     # origin, so one router is enough
