@@ -89,7 +89,7 @@ configs:
 
             # the policy is here for `tagOwners`, not for the ACL: a node that joins with
             # `--advertise-tags` is refused with "requested tags are invalid or not permitted"
-            # unless the tag has an owner, and both media ingress nodes advertise one. the ACL
+            # unless the tag has an owner, and both home ingress nodes advertise one. the ACL
             # in the file is the default, accept-all — every node in this tailnet is mine
             policy:
                 mode: file

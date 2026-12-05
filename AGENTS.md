@@ -78,8 +78,10 @@ least every 30 seconds. Anything that needs longer is either known to be long-ru
 
 -   `president/` — the public stack (traefik, authentik, homepage, remux, dispatcharr,
     pingvin, static, headscale, crowdsec, exit node).
--   `media/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
+-   `home/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
     aria2, cross-seed).
+-   `home/bastion/` — the NixOS build/VM host (`HOST-ADDRESS`, `server.md`): its
+    `/etc/nixos` config and the compose stack that serves `*.home.DOMAINNAME`.
 -   `common/` — definitions shared by both: the docker socket proxy and the traefik base.
 -   Each stack has one `compose.yaml` at its root that pulls service directories in with
     `include:`, plus its own `.env`. Both stacks name their networks explicitly
@@ -273,10 +275,10 @@ UI is not the source of truth and nothing is clicked.
 -   A tag rides on the **key**, never on the node: since 0.28 headscale rejects any
     preauth-key registration whose client also sends `--advertise-tags`, with the same
     misleading tag error. `TS_EXTRA_ARGS` therefore carries only `--login-server`.
--   The media ingress nodes (`media/traefik/compose.yaml`) log into
+-   The home ingress nodes (`home/traefik/compose.yaml`) log into
     `https://connect.ROOT_DOMAINNAME`, one with a `tag:internal` key and one with `tag:external`.
     Changing their `--login-server` or `TS_AUTHKEY` needs
-    `docker compose up -d --force-recreate internal-tailscale-node` on the media host.
+    `docker compose up -d --force-recreate internal-tailscale-node` on the home host.
 -   The CLI is `docker compose exec headscale headscale …` and talks over the unix socket in the
     data dir, so no API key and no port are involved.
 -   `preauthkeys create --user` takes the **numeric** id from `headscale users list` (the flag
@@ -404,6 +406,41 @@ own. The docker image is pinned to `0.8.2` and needs headscale >= 0.27 (it reads
     replayed 33.7s of already-watched content on a reconnect (measured 2026-12-04), and the
     cushion cannot exceed `redis_chunk_ttl` (60s), past which a client starts at the oldest
     retained chunk instead. Lowered to 15 by hand; 0 removes the repeat and the cushion.
+
+## The bastion stack (`home/bastion`)
+
+`HOST-ADDRESS` runs NixOS with docker enabled for exactly one stack: traefik, with host
+networking, which is the edge for `*.home.DOMAINNAME`. Nothing else moves there yet (incus and
+libvirt stay host services).
+
+-   **It is tailnet-only by construction.** The NixOS firewall allows TCP `80`/`443` on
+    `tailscale0` and nothing else (`configuration.nix`), and the names resolve to the node's
+    tailnet address (`100.64.0.7`) through ordinary public A records. A LAN or internet client can
+resolve them and has nowhere to route. `8443` (incus UI) and `9090` (cockpit) are no longer in
+`allowedTCPPorts` at all.
+-   **forward auth is one middleware per host here, unlike the president stack.** `forwardAuth`
+sends the *auth URL's* `Host`, and the embedded outpost picks the `forward_single` provider from
+that `Host` (it ignores `X-Forwarded-Host`). Pointing the address at `open.DOMAINNAME` made every
+check arrive as the portal, which has no provider, so every gated host answered 404. Each host
+therefore has its own address — `https://<app>.home.DOMAINNAME/outpost.goauthentik.io/auth/traefik`
+— which lands on that host's `<app>-outpost` router (priority 2000, no middleware) and is proxied
+to the portal with the right `Host`.
+-   That passthrough router is also what makes the login **finish**: the outpost redirects the
+browser back to `https://<app>/outpost.goauthentik.io/callback`, and without it cockpit answers
+that path with its own gate and the browser loops.
+-   The president stack's `authentik-outpost` router lists the two `home.` hosts, because the
+bastion's auth check and callback both arrive there with `Host: <app>.home.DOMAINNAME`.
+-   Backends are on loopback and serve TLS with their own self-signed certificate
+(`https://127.0.0.1:9090`, `https://127.0.0.1:8443`), so both use one `insecureSkipVerify`
+transport. The public certificate comes from the Cloudflare DNS-01 challenge — the names resolve
+to a tailnet address, so HTTP-01 cannot be answered.
+-   The rules file is compose `configs:` with inline `content:`, not a bind mount, because the
+file provider does not expand `${DOMAINNAME}`. Mount **into** `configs`, never into a bind
+mounted rules directory: docker materialises the payload inside the host directory, and a stale
+file there keeps serving routers after the compose entry is removed (that is exactly what a
+reverted VPS change did).
+-   `docker compose up -d` does not recreate a container when only a `configs:` payload changed;
+use `up -d --force-recreate traefik`.
 
 ## What is public
 
@@ -1157,7 +1194,7 @@ Both hosts deploy from this repository:
 
 ```bash
 git pull --ff-only
-cd president        # or media
+cd president        # or home
 docker compose config -q
 docker compose pull <service>    # only when that service's image changed
 docker compose up -d --remove-orphans

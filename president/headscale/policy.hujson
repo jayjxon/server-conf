@@ -1,6 +1,6 @@
 // headscale ACL policy. The tag ownership is what the preauth keys need: a key minted
 // with `--tags` is refused ("requested tags are invalid or not permitted") unless the
-// tag has an owner here. The two media ingress nodes (media/traefik/compose.yaml) join
+// tag has an owner here. The two home ingress nodes (home/traefik/compose.yaml) join
 // with keys tagged tag:internal / tag:external, and the VPS (president/exit-node) joins
 // with tag:exit.
 //

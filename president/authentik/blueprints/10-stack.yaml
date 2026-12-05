@@ -443,6 +443,55 @@ entries:
           meta_launch_url: !Format ['https://headplane.%s/admin', !Env DOMAINNAME]
           meta_description: 'Tailnet machines, keys and policy'
 
+    # -------------------------------------------------------------------------
+    # the home services on bastion (home/bastion), routed by president traefik over the
+    # tailnet. the certificate for this branch is the second TLS domain in
+    # president/traefik/compose.yaml; the routers live in its generated rules file.
+    # -------------------------------------------------------------------------
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-cockpit
+      identifiers:
+          name: 'fwd-cockpit'
+      attrs:
+          name: 'fwd-cockpit'
+          mode: 'forward_single'
+          external_host: !Format ['https://cockpit.home.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://cockpit.home.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'cockpit-home'
+      attrs:
+          name: 'Cockpit (bastion)'
+          slug: 'cockpit-home'
+          provider: !KeyOf fwd-cockpit
+          meta_launch_url: !Format ['https://cockpit.home.%s', !Env DOMAINNAME]
+          meta_description: 'systemd, journal, storage and a browser terminal on bastion'
+
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-incus
+      identifiers:
+          name: 'fwd-incus'
+      attrs:
+          name: 'fwd-incus'
+          mode: 'forward_single'
+          external_host: !Format ['https://incus.home.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://incus.home.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'incus-home'
+      attrs:
+          name: 'Incus UI (bastion)'
+          slug: 'incus-home'
+          provider: !KeyOf fwd-incus
+          meta_launch_url: !Format ['https://incus.home.%s/ui/', !Env DOMAINNAME]
+          meta_description: 'containers and VMs on bastion'
+
     # the embedded outpost is what answers the forward-auth endpoint. it has no
     # providers assigned until they are listed here, and without that every check
     # answers 404 and traefik turns that into a broken request
@@ -469,3 +518,5 @@ entries:
               - !KeyOf fwd-scraper
               - !KeyOf fwd-remux
               - !KeyOf fwd-headplane
+              - !KeyOf fwd-cockpit
+              - !KeyOf fwd-incus

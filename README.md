@@ -32,9 +32,11 @@ On the local machine, I have the following services running:
 ## Repository layout
 
 -   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr, pingvin, static, headscale, crowdsec)
--   `media/` — the home server stack (traefik + tailscale nodes, *arrs, qbittorrent/gluetun, aria2, cross-seed)
+-   `home/` — the home server stack (traefik + tailscale nodes, *arrs, qbittorrent/gluetun, aria2, cross-seed)
+-   `home/bastion/` — the NixOS bastion's own config and its compose stack (traefik, the
+    edge for `*.home.DOMAINNAME`; tailnet-only, authentik-gated)
 -   `common/` — socket proxy and traefik definitions shared by both stacks
--   everything outside `president/` and `media/` at the top level is docs or devenv plumbing
+-   everything outside `president/` and `home/` at the top level is docs or devenv plumbing
 
 ## Before you deploy
 
@@ -50,15 +52,15 @@ Everything in this section has to be done once, in order, before the first
     On Oracle Cloud this also means opening 80/443 in the **VCN security list**: the stock
     image's nftables chain only accepts 22, and published container ports are DNATed past
     that chain, so a closed security list looks like a silent connection timeout.
--   **media**: `/dev/net/tun` must exist and the host must allow `NET_ADMIN` (needed by
+-   **home**: `/dev/net/tun` must exist and the host must allow `NET_ADMIN` (needed by
     `gluetun` and by both tailscale nodes). The president exit node needs `/dev/net/tun` and
     `NET_ADMIN` as well.
 -   A Cloudflare API token with `Zone -> DNS -> Edit` and `Zone -> Zone -> Read` on the zone.
 -   DNS records (A/AAAA to the VPS): `DOMAINNAME` (apex), `open.DOMAINNAME`,
     `traefik.DOMAINNAME`, `watch.DOMAINNAME`, `pingvin.DOMAINNAME`, `connect.DOMAINNAME`,
     `dispatcharr.DOMAINNAME`, `scraper.DOMAINNAME`.
-    For media: `DOMAINNAME` (`media.domain.tld`) and `INTERNAL_DOMAINNAME`
-    (`media.internal.domain.tld`) must resolve to the external / internal tailnet addresses.
+    For home: `DOMAINNAME` (`home.domain.tld`) and `INTERNAL_DOMAINNAME`
+    (`home.internal.domain.tld`) must resolve to the external / internal tailnet addresses.
 -   The VPS needs no GPU: remux only probes and relays streams, and the request tree lives
     in `${APP_ROOT}/media`.
 
@@ -68,7 +70,7 @@ Each stack reads its own `.env` next to the compose file (git-ignored):
 
 ```bash
 cd president && cp example.env .env
-cd ../media && cp example.env .env
+cd ../home && cp example.env .env
 ```
 
 #### president/.env
@@ -109,22 +111,22 @@ echo "AUTHENTIK_POSTGRESQL_PASSWORD=$(openssl rand -hex 32)" >> .env
 The GitHub OAuth app's two values and `AUTHENTIK_ADMIN_EMAIL` are filled in step 3, and so are the
 the Discord ones if you want that button.
 
-#### media/.env
+#### home/.env
 
 | Variable | Required | Notes |
 | --- | --- | --- |
 | `PUID` / `PGID` | yes | uid/gid every service runs as |
 | `TZ` | yes | used by every container |
-| `DOMAINNAME` | yes | public name of the media stack |
+| `DOMAINNAME` | yes | public name of the home stack |
 | `INTERNAL_DOMAINNAME` | yes | tailnet-only name for the internal routes |
 | `ROOT_DOMAINNAME` | yes | the president domain |
-| `APP_ROOT` | yes | absolute path to app data on the media host |
+| `APP_ROOT` | yes | absolute path to app data on the home host |
 | `DATA_MOUNT_DIR` | yes | where the media library lives |
 | `QBITTORRENT_INCOMPLETE_MOUNT` | yes | scratch space for incomplete torrents |
 | `TORRENT_PORT` | yes | port forwarded by gluetun for torrent traffic |
 | `TP_THEME` | yes | theme.park theme name for the *arrs |
 | `WIREGUARD_PROVIDER`, `WIREGUARD_PRIVATE_KEY`, `WIREGUARD_ADDRESSES`, `WIREGUARD_PRESHARED_KEY`, `WIREGUARD_SERVER_CITIES` | yes | gluetun VPN config |
-| `CF_API_EMAIL`, `CF_DNS_API_TOKEN` | yes | the media traefik also gets its cert via DNS-01 |
+| `CF_API_EMAIL`, `CF_DNS_API_TOKEN` | yes | the home traefik also gets its cert via DNS-01 |
 | `ARIA2_RPC_SECRET` | yes | generate, see below |
 | `HEADSCALE_INTERNAL_AUTHKEY`, `HEADSCALE_EXTERNAL_AUTHKEY` | yes, see step 7 | pre-auth keys for the two tailscale ingress nodes |
 
@@ -132,7 +134,7 @@ the Discord ones if you want that button.
 echo "ARIA2_RPC_SECRET=$(openssl rand -base64 60 | tr -d '\n')" >> .env
 ```
 
-`media/example.env` also carries optional `LOG_LEVEL`, `LOG_HTML` and `CAPTCHA_SOLVER`
+`home/example.env` also carries optional `LOG_LEVEL`, `LOG_HTML` and `CAPTCHA_SOLVER`
 for flaresolverr.
 
 ### 2. Create the data directories
@@ -148,10 +150,10 @@ mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authentik/{media,certs,bluepri
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
-media:
+home:
 
 ```bash
-cd media && . ./.env
+cd home && . ./.env
 mkdir -p "$APP_ROOT"/{aria/{data,session},cross-seed/{config,torrents},prowlarr/config,qbittorrent/config,radarr/{config,scripts},sonarr/{config,scripts},tailscale-internal/state,tailscale-external/state,traefik-tailscale/{data,logs},traefik-external/{data,logs}}
 mkdir -p "$DATA_MOUNT_DIR" "$QBITTORRENT_INCOMPLETE_MOUNT"
 chown -R "$PUID:$PGID" "$APP_ROOT" "$DATA_MOUNT_DIR" "$QBITTORRENT_INCOMPLETE_MOUNT"
@@ -362,9 +364,9 @@ Things to know:
 -   Bans are applied on every route, including the public ones and the authentik portal, and
     visitors get `president/traefik/ban.html`.
 
-### 7. Start the media stack
+### 7. Start the home stack
 
-**Read this first:** both tailscale nodes in `media/traefik/compose.yaml` log into this
+**Read this first:** both tailscale nodes in `home/traefik/compose.yaml` log into this
 repository's headscale (`--login-server https://connect.ROOT_DOMAINNAME`), so mint their keys
 before starting the stack — without them the ingress cannot join the tailnet. The tag rides on
 the **key**, not on the node: headscale 0.28+ rejects any preauth-key registration that also
@@ -379,7 +381,7 @@ docker compose exec headscale headscale preauthkeys create --user 1 --expiration
 docker compose exec headscale headscale preauthkeys create --user 1 --expiration 1h --tags tag:external
 ```
 
-Put the two keys in `media/.env` as `HEADSCALE_INTERNAL_AUTHKEY` and
+Put the two keys in `home/.env` as `HEADSCALE_INTERNAL_AUTHKEY` and
 `HEADSCALE_EXTERNAL_AUTHKEY` before the step below. If the media host has joined a different
 control server before, delete `${APP_ROOT}/tailscale-internal/state` and
 `${APP_ROOT}/tailscale-external/state` on it first: `TS_AUTH_ONCE=true` will not re-authenticate
@@ -388,7 +390,7 @@ a node whose stored state names another login server.
 Then:
 
 ```bash
-cd media
+cd home
 docker compose config -q
 docker compose up -d socket-proxy traefik-tailscale traefik-external
 docker compose up -d
@@ -475,18 +477,18 @@ rendered at `up` time, and the container keeps the old one otherwise.
 
 ### The president stack stands alone
 
-Nothing in `president/` talks to the media host at runtime: no `depends_on` points at a
+Nothing in `president/` talks to the home host at runtime: no `depends_on` points at a
 remote service, traefik only reads the local docker socket proxy, and every bind mount lives
-under `APP_ROOT` on the VPS. Powering the media machine off costs you the *arrs, not the VPS
+under `APP_ROOT` on the VPS. Powering the home machine off costs you the *arrs, not the VPS
 — remux, dispatcharr, pingvin, homepage, authentik and the dashboard keep serving.
 
 Two rules keep it that way when adding services:
 
--   keep bind mounts on the VPS's own disk; never mount an NFS/SMB share from the media host
+-   keep bind mounts on the VPS's own disk; never mount an NFS/SMB share from the home host
     into a president container (`${APP_ROOT}/media` must stay local), because a dead
     mount blocks container start;
 -   never add `depends_on` to a container on the other machine, and never route a public
-    hostname through the media stack's traefik — put the new container on the `traefik`
+    hostname through the home stack's traefik — put the new container on the `traefik`
     network here instead.
 
 ### What is mounted and what is rendered
@@ -556,16 +558,16 @@ DERP map when a direct path fails.
 ## Not deployed
 
 The files are kept in the repo but are **not** included by either `compose.yaml`:
--   `media/frpc/` — its `frps` server was removed from `president/` (`FRP_OIDC_ISSUER`,
+-   `home/frpc/` — its `frps` server was removed from `president/` (`FRP_OIDC_ISSUER`,
     `FRP_OIDC_AUDIENCE`, `FRP_OIDC_CLIENT_SECRET`, `FRP_OIDC_TOKEN_ENDPOINT`).
--   `media/upload/` — only knows how to talk to `romm`, which was removed
+-   `home/upload/` — only knows how to talk to `romm`, which was removed
     (`PINGVIN_UPLOAD_ROMM_USERNAME`, `PINGVIN_UPLOAD_ROMM_PASSWORD`,
     `PINGVIN_UPLOAD_PINGVIN_USERNAME`, `PINGVIN_UPLOAD_PINGVIN_PASSWORD`).
 
 Two more pieces are commented out inside deployed files and are therefore unused too: the
-`autobrr` block in `media/downloader/qbit/compose.yaml` (`${APP_ROOT}/autobrr/config`,
+`autobrr` block in `home/downloader/qbit/compose.yaml` (`${APP_ROOT}/autobrr/config`,
 `DOCKERLOGGING_MAXFILE`, `DOCKERLOGGING_MAXSIZE`) and the `game-unpackerr` block in
-`media/downloader/aria/compose.yaml` (`${APP_ROOT}/unpackerr/logs`). Create their
+`home/downloader/aria/compose.yaml` (`${APP_ROOT}/unpackerr/logs`). Create their
 directories and set their variables only if you re-enable them.
 
 To bring a parked service back, uncomment its `include:` line in the relevant `compose.yaml`

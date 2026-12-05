@@ -1,0 +1,188 @@
+# bastion (HOST-ADDRESS) — the edge for the home services.
+#
+# traefik runs with host networking so its entrypoints sit in the host's netns and the
+# NixOS firewall decides who may reach them. That firewall allows 80/443 on tailscale0
+# only (see `home/bastion/configuration.nix`), so every `*.home.DOMAINNAME` name answers
+# over the tailnet and nowhere else — the same hostnames are also given public DNS
+# records pointing at the node's tailnet address (100.64.0.7), which is unroutable
+# without tailscale.
+#
+# The backends are on loopback of this host: cockpit on 9090 and the incus UI on 8443,
+# both TLS with their own self-signed certificate, which is why they share the loose
+# transport below. Nothing here needs the docker socket: the rules are files.
+name: bastion
+
+services:
+    traefik:
+        image: traefik:3.7.19
+        container_name: traefik
+        restart: unless-stopped
+        network_mode: host
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            TZ: ${TZ}
+
+            # entrypoints: 80 exists only to redirect to 443
+            TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
+            TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO: websecure
+            TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: https
+            TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
+            TRAEFIK_ENTRYPOINTS_WEBSECURE_ASDEFAULT: true
+
+            TRAEFIK_LOG_LEVEL: INFO
+            TRAEFIK_ACCESSLOG_FILEPATH: /logs/traefik-access.log
+            TRAEFIK_ACCESSLOG_BUFFERINGSIZE: 100
+            TRAEFIK_ACCESSLOG_FILTERS_STATUSCODES: "204-299,400-499,500-599"
+
+            # file provider only: the backend is this host, not another container
+            TRAEFIK_PROVIDERS_DOCKER: "false"
+            TRAEFIK_PROVIDERS_FILE_DIRECTORY: /rules
+            TRAEFIK_PROVIDERS_FILE_WATCH: "true"
+
+            # certificates come from the Cloudflare DNS-01 challenge: the names resolve to
+            # a tailnet address, so HTTP-01 and TLS-ALPN cannot be answered from outside
+            TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_EMAIL: ${CF_API_EMAIL:?needs cloudflare email}
+            TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_STORAGE: /data/acme.json
+            TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_PROVIDER: cloudflare
+            TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_RESOLVERS: "1.1.1.1:53,8.8.8.8:53"
+            CF_API_EMAIL: ${CF_API_EMAIL:?needs cloudflare email}
+            CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:?needs cloudflare dns token}
+        volumes:
+            # acme.json; traefik creates it 0600 itself
+            - ${APP_ROOT}/traefik/data:/data
+            - ${APP_ROOT}/traefik/logs:/logs
+        configs:
+            - source: home-rules
+              target: /rules/home.yaml
+
+configs:
+    # generated here rather than bind-mounted for the same reason as the president stack:
+    # the file provider does not expand environment variables, and these rules need
+    # DOMAINNAME. This is the only file in /rules, so nothing is mounted into a directory
+    # that is itself a bind mount (that is how a stale rules file once survived a revert).
+    home-rules:
+        content: |
+            http:
+                serversTransports:
+                    # cockpit and incusd each serve a self-signed certificate; the hop is
+                    # loopback, so verifying it buys nothing
+                    local-insecure:
+                        insecureSkipVerify: true
+
+                # Forward auth, one middleware per host.
+                #
+                # forwardAuth sends the *auth URL's* Host, not the client's, and the embedded
+                # outpost picks the provider (forward_single) from that Host — it ignores
+                # X-Forwarded-Host. Pointing the address at open.DOMAINNAME made every check
+                # arrive as the portal itself, which has no provider, and every gated host
+                # answered 404. So each address is the app's own name: that hits the
+                # `<app>-outpost` router below (no middleware, priority 2000), which forwards
+                # to the portal with the right Host.
+                middlewares:
+                    authentik-cockpit:
+                        forwardAuth:
+                            address: https://cockpit.home.${DOMAINNAME}/outpost.goauthentik.io/auth/traefik
+                            trustForwardHeader: true
+                            authResponseHeaders:
+                                - X-authentik-username
+                                - X-authentik-groups
+                                - X-authentik-email
+                                - X-authentik-name
+                                - X-authentik-uid
+                                - X-authentik-jwt
+                                - X-authentik-meta-jwks
+                                - X-authentik-meta-outpost
+                                - X-authentik-meta-provider
+                                - X-authentik-meta-app
+                                - X-authentik-meta-version
+
+                    authentik-incus:
+                        forwardAuth:
+                            address: https://incus.home.${DOMAINNAME}/outpost.goauthentik.io/auth/traefik
+                            trustForwardHeader: true
+                            authResponseHeaders:
+                                - X-authentik-username
+                                - X-authentik-groups
+                                - X-authentik-email
+                                - X-authentik-name
+                                - X-authentik-uid
+                                - X-authentik-jwt
+                                - X-authentik-meta-jwks
+                                - X-authentik-meta-outpost
+                                - X-authentik-meta-provider
+                                - X-authentik-meta-app
+                                - X-authentik-meta-version
+
+                routers:
+                    # the outpost's own endpoints must answer on these hosts as well. A
+                    # forward-auth login comes back to https://<app>/outpost.goauthentik.io/
+                    # callback, which belongs to authentik and not to cockpit; the Host is
+                    # kept (that is how the outpost picks the provider), so this host's
+                    # traefik reaches the portal over its public URL. No auth middleware on
+                    # these, or the callback would be gated by the login it is completing.
+                    cockpit-outpost:
+                        rule: Host(`cockpit.home.${DOMAINNAME}`) && PathPrefix(`/outpost.goauthentik.io/`)
+                        priority: 2000
+                        entryPoints: [websecure]
+                        service: outpost
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                    incus-outpost:
+                        rule: Host(`incus.home.${DOMAINNAME}`) && PathPrefix(`/outpost.goauthentik.io/`)
+                        priority: 2000
+                        entryPoints: [websecure]
+                        service: outpost
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                    cockpit:
+                        rule: Host(`cockpit.home.${DOMAINNAME}`)
+                        entryPoints: [websecure]
+                        middlewares: [authentik-cockpit@file]
+                        service: cockpit
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                    incus:
+                        rule: Host(`incus.home.${DOMAINNAME}`)
+                        entryPoints: [websecure]
+                        middlewares: [authentik-incus@file]
+                        service: incus
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                services:
+                    # the portal, reached over HTTPS with the original Host header kept, so
+                    # its authentik-outpost router (matched on every gated host) answers
+                    outpost:
+                        loadBalancer:
+                            servers:
+                                - url: https://open.${DOMAINNAME}
+
+                    cockpit:
+                        loadBalancer:
+                            servers:
+                                - url: https://127.0.0.1:9090
+                            serversTransport: local-insecure
+
+                    # the UI lives under /ui/; the API and the VGA console are on the same
+                    # origin, so one router is enough
+                    incus:
+                        loadBalancer:
+                            servers:
+                                - url: https://127.0.0.1:8443
+                            serversTransport: local-insecure
