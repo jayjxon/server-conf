@@ -160,6 +160,39 @@ class Proxy429Test(unittest.TestCase):
         # the listing is the request remux holds the item open for: no retries
         self.assertEqual(len(calls), 1)
 
+    def test_a_stale_listing_is_served_at_once_and_refreshed_behind_it(self):
+        key = "https://pengu.uk/api/auth/stream/movie/tmdb:603.json"
+        stale = b'{"streams": [{"name": "old"}]}'
+        fresh = b'{"streams": [{"name": "new"}]}'
+        # older than the fresh TTL, inside the stale window: a title opened a
+        # few minutes ago, which must not wait on pengu.uk's cold look again
+        catalog._STREAM_LISTS[key] = (
+            time.time() - catalog.STREAM_LIST_TTL - 60, 200, stale
+        )
+        self.assertIsNone(catalog._stream_list_get(key, catalog.STREAM_LIST_TTL))
+        calls = []
+
+        def fake(request, timeout=None):
+            calls.append(request.full_url)
+            return Reply(fresh, "application/json")
+
+        with mock.patch.object(catalog, "urlopen", fake):
+            status, body = self.get("/penguplay/stream/movie/tmdb:603.json")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, stale)
+        self.assertEqual(calls, [key])
+        # the refetch lands for the next request instead of being waited on
+        deadline = time.time() + 2
+        while time.time() < deadline:
+            entry = catalog._stream_list_get(key, catalog.STREAM_LIST_TTL)
+            if entry and entry[1] == fresh:
+                break
+            time.sleep(0.01)
+        entry = catalog._stream_list_get(key, catalog.STREAM_LIST_TTL)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry[1], fresh)
+
 
 if __name__ == "__main__":
     unittest.main()

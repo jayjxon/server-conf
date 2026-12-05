@@ -13,6 +13,7 @@ from __future__ import annotations
 import pathlib
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -784,6 +785,35 @@ class PressTests(unittest.TestCase):
         )
         payload = press.token("https://vercetti.org/seg/x", "https://vidrock.to/", "")
         self.assertIn("h", payload)
+
+    def test_the_mirrors_are_asked_while_cno_is_still_being_fetched(self):
+        """A title both sources miss must not pay CNO's 404 and then the walk.
+
+        The mirrors were started only after CNO's own master failed, so the
+        total was the sum of the two waits (4.5 s measured, 3.2 s of it the
+        mirror walk). CNO's fetch must now overlap it: the mirror lookup sets
+        an event that the CNO fetch waits on, and it has to arrive in time.
+        """
+        press = self.build(sources="q7mv")
+        mirror_started = threading.Event()
+        overlapped = []
+
+        def cno_text(url):
+            overlapped.append(mirror_started.wait(2.0))
+            raise cno.PressError("404 from cno")
+
+        def mirror_json(url):
+            mirror_started.set()
+            raise cno.NoSource("no result")
+
+        press.gate = lambda: "1abcdef.abcdefghijkl.mnopqrstuvwxyz12"
+        press._text = cno_text
+        press._json = mirror_json
+        # _choose_once is what fetches CNO's own master; the mirror futures are
+        # already in flight by then, which is what the event checks
+        with self.assertRaises(cno.NoSource):
+            press._choose_once("movie", 1, None, None, None, None)
+        self.assertEqual(overlapped, [True])
 
     def test_cno_tokens_carry_its_referer_and_transport(self):
         press = self.build()
