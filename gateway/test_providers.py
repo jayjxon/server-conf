@@ -178,6 +178,10 @@ class FakeProvider(providers.Provider):
         self._error = error
         self._subtitles = list(subtitles)
         self.opens = []
+        # a rendition playlist this provider answers, and how many times it was
+        # asked for it (the proxy caches the rewritten body)
+        self._text = None
+        self.fetched = 0
 
     def subtitles(self, imdb, season=None, episode=None, tmdb=None):
         return list(self._subtitles)
@@ -197,6 +201,10 @@ class FakeProvider(providers.Provider):
         return self._playlist or Playlist(
             provider=self.name, text=MASTER, base="https://cdn/master.m3u8"
         )
+
+    def fetch_text(self, url, referer, transport, extra=None):
+        self.fetched += 1
+        return MEDIA if self._text is None else self._text
 
 
 class LanguageCodeTests(unittest.TestCase):
@@ -1200,6 +1208,32 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(payload["p"], "kotoplay")
         self.assertEqual(payload["u"], "https://cdn/v/cropped.m3u8")
         self.assertIn("r", payload)
+
+    def test_a_rendition_playlist_is_fetched_once_and_reused(self):
+        # LE-Embed's media playlist is 1.28 MB and takes ~0.9 s; the probe and
+        # the player ask for the same rendition seconds apart, so the second
+        # answer must come from memory (measured 2026-12-05)
+        app, provider, _writer = self.build()
+        first, is_playlist = app.rendition_body(
+            "https://cdn/v/1.m3u8", "https://play/", "kotoplay"
+        )
+        second, _again = app.rendition_body(
+            "https://cdn/v/1.m3u8", "https://play/", "kotoplay"
+        )
+        self.assertTrue(is_playlist)
+        self.assertEqual(provider.fetched, 1)
+        self.assertEqual(first, second)
+        self.assertIn("/p/", first.decode())
+
+    def test_a_caption_file_is_passed_through_unrewritten(self):
+        app, provider, _writer = self.build()
+        provider._text = "WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n"
+        body, is_playlist = app.rendition_body(
+            "https://cdn/v/subs.vtt", "https://play/", "kotoplay",
+            subtitle=True,
+        )
+        self.assertFalse(is_playlist)
+        self.assertEqual(body.decode(), provider._text)
 
     def test_a_subtitle_rendition_keeps_vtt_segments(self):
         app, _provider, _writer = self.build()
