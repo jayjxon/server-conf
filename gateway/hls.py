@@ -28,6 +28,7 @@ URI_ATTR_RE = re.compile(r"""URI=(?:"([^"]+)"|'([^']+)')""")
 # (`TYPE=SUBTITLES`), and a rendition named `.m3u8` while it serves WEBVTT is
 # the extension mismatch that failed ffmpeg's probe of the whole master
 SUBTITLES_ATTR_RE = re.compile(r"""TYPE=["']?SUBTITLES["']?""")
+SUBTITLES_GROUP_RE = re.compile(r',?SUBTITLES="[^"]*"')
 
 
 class Signer:
@@ -245,6 +246,18 @@ def rewrite_manifest(
             output.append(line)
             continue
         if line.startswith("#"):
+            if line.startswith("#EXT-X-MEDIA") and SUBTITLES_ATTR_RE.search(line):
+                # A caption rendition is not media: its segments are WEBVTT, and
+                # ffmpeg refuses a master where one is named like a segment
+                # (`detected format webvtt ... mismatches allowed extensions`).
+                # LE-Embed declares up to 13 of them, so every probe walked each
+                # playlist for ~10 s and then failed the whole source. Captions
+                # are served as their own tracks (the library's /api/subtitles),
+                # so the group is dropped here rather than advertised.
+                continue
+            if line.startswith("#EXT-X-STREAM-INF"):
+                # the rendition group is gone, so its reference must go too
+                line = SUBTITLES_GROUP_RE.sub("", line).replace(":,", ":")
             output.append(
                 URI_ATTR_RE.sub(
                     lambda match: 'URI="'
