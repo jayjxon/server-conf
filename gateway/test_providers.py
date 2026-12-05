@@ -92,6 +92,21 @@ class HlsTests(unittest.TestCase):
         self.assertIn(".mp4", text)  # the init section
         self.assertTrue(any(line.endswith(".m4s") for line in text.splitlines()))
 
+    def test_a_bare_subtitle_type_still_names_the_track_vtt(self):
+        # LE-Embed writes TYPE=SUBTITLES unquoted, which a quoted-only check
+        # missed: the rendition was named .m3u8 while serving WEBVTT
+        master = (
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs\","
+            "NAME=\"English\",URI=\"https://cdn/en.m3u8\"\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1280x720\nv720.m3u8\n"
+        )
+        text = hls.rewrite_manifest(
+            master, "https://cdn/v/master.m3u8",
+            public_url="https://x", signer=signer(),
+        )
+        track = next(line for line in text.splitlines() if "TYPE=SUBTITLES" in line)
+        self.assertIn('.vtt"', track)
+
     def test_pin_variant_keeps_one_rendition(self):
         pinned = hls.pin_variant(MASTER, 720)
         self.assertIn("/v/true720.m3u8", pinned)

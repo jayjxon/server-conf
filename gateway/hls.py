@@ -24,6 +24,10 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 URI_ATTR_RE = re.compile(r"""URI=(?:"([^"]+)"|'([^']+)')""")
+# the type attribute is quoted in the spec but LE-Embed writes it bare
+# (`TYPE=SUBTITLES`), and a rendition named `.m3u8` while it serves WEBVTT is
+# the extension mismatch that failed ffmpeg's probe of the whole master
+SUBTITLES_ATTR_RE = re.compile(r"""TYPE=["']?SUBTITLES["']?""")
 
 
 class Signer:
@@ -191,7 +195,7 @@ def line_suffix(line: str) -> str:
     if line.startswith("#EXT-X-MAP"):
         return ".mp4"
     if line.startswith("#EXT-X-MEDIA"):
-        return ".vtt" if 'TYPE="SUBTITLES"' in line else ".m3u8"
+        return ".vtt" if SUBTITLES_ATTR_RE.search(line) else ".m3u8"
     return ".m3u8"
 
 
