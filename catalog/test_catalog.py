@@ -31,8 +31,14 @@ class Reply:
         self.headers = email.message.Message()
         self.headers["Content-Type"] = content_type
 
-    def read(self):
-        return self.body
+    def read(self, size=None):
+        return self.body if size is None else self.body[:size]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
 
     def close(self):
         pass
@@ -72,9 +78,9 @@ class Proxy429Test(unittest.TestCase):
     def tearDown(self):
         self.delay.stop()
 
-    def get(self, path):
+    def get(self, path, headers=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        connection.request("GET", path)
+        connection.request("GET", path, headers=headers or {})
         response = connection.getresponse()
         body = response.read()
         connection.close()
@@ -110,6 +116,36 @@ class Proxy429Test(unittest.TestCase):
         self.assertEqual(json.loads(body)["error"], "penguplay rate limited")
         # two retries, then it gives up rather than looping on a rate limit
         self.assertEqual(len(calls), 1 + catalog.PLAYLIST_RETRY_ATTEMPTS)
+
+    def test_a_ranged_master_request_is_cached_and_reused(self):
+        # ffprobe asks for a playlist with `Range: bytes=0-`, and a PenguPlay
+        # master's URL has no extension, so the `.m3u8` rule never cleared it:
+        # every probe missed the master cache and paid the relay again
+        calls = []
+
+        def fake(request, timeout=None):
+            url = getattr(request, "full_url", request)
+            calls.append(url)
+            if url == PLAY:
+                return Reply(MASTER, "application/vnd.apple.mpegurl")
+            return Reply(VARIANT, "application/vnd.apple.mpegurl")
+
+        with mock.patch.object(catalog, "urlopen", fake):
+            first = self.get("/penguplay-media/play/token", {"Range": "bytes=0-"})
+            second = self.get("/penguplay-media/play/token", {"Range": "bytes=0-"})
+
+        self.assertEqual(first[0], 200)
+        self.assertEqual(second[0], 200)
+        # the master was fetched once; the second answer is the stored copy
+        self.assertEqual(calls.count(PLAY), 1)
+        self.assertEqual(second[1], first[1])
+        self.assertIsNotNone(catalog._playlist_get(PLAY))
+
+    def test_a_bounded_range_is_still_honoured(self):
+        # a direct file behind a token is bytes, not a playlist: its range must
+        # reach the upstream instead of being dropped for the cache
+        self.assertIsNone(catalog.OPEN_RANGE_RE.match("bytes=0-1023"))
+        self.assertTrue(catalog.OPEN_RANGE_RE.match("bytes=0-"))
 
     def test_a_fresh_master_short_circuits_the_upstream(self):
         catalog._playlist_set(PLAY, MASTER)

@@ -220,6 +220,9 @@ PENGUPLAY_DIRECT_RE = re.compile(
 # provider resource routes carry the real CDN URL and the headers it demands
 # inside the token: <origin>/hls/<provider>/resource/<token>/<name>
 PENGUPLAY_RESOURCE_RE = re.compile(r"^/hls/[^/]+/resource/([A-Za-z0-9_-]+)/")
+# "from the beginning to the end" is the whole document; a bounded range is
+# not, and is left alone for the direct files a token can also name
+OPEN_RANGE_RE = re.compile(r"^bytes=0-\s*$")
 # The order a player tries sources in. Remux keeps this order when
 # SortMediaSources is Disabled, and a play request has to probe the first
 # entry before it can answer; "Best" put unprobed "Auto" sources first, and a
@@ -1068,6 +1071,13 @@ class Handler(BaseHTTPRequestHandler):
             # a playlist has to be read whole to be rewritten, and ffmpeg asks
             # for a byte range even when it wants all of it
             wanted_range = None
+        if wanted_range and OPEN_RANGE_RE.match(wanted_range):
+            # `bytes=0-` is the whole document as well, and keeping it stopped a
+            # PenguPlay master from ever being reusable: a master's URL is
+            # extensionless (`/play/<token>`), so the rule above does not see
+            # it, and ffprobe's Range meant every probe missed the cache and
+            # paid pengu.uk's relay again (0.5-2.7 s, measured 2026-12-05)
+            wanted_range = None
         if wanted_range:
             headers["Range"] = wanted_range
         # Only the stream listing is cached: playlists and segments are live
@@ -1089,9 +1099,7 @@ class Handler(BaseHTTPRequestHandler):
                 _refresh_stream_list(cache_key, headers)
                 return
         master_key = None
-        if not head_only and not wanted_range and (
-            path.endswith(".m3u8") or "/play/" in path
-        ):
+        if not head_only and (path.endswith(".m3u8") or "/play/" in path):
             master_key = url
             cached_master = _playlist_get(url)
             if cached_master:

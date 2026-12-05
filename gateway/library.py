@@ -82,6 +82,11 @@ USER_AGENT = (
 # A player's caption lookup names the title by IMDb id, while every source
 # resolves by TMDB; Stremio's catalogue answers one for the other without a key.
 CINEMETA_URL = "https://v3-cinemeta.strem.io"
+# ffmpeg (ffprobe is Lavf) sends `Range: bytes=0-` on every request, playlists
+# included. That is "the whole document", and keeping it made each request miss
+# the prefetch cache: a prefetched segment was only ever answered to a client
+# that sent no Range at all, which no real player does (measured 2026-12-05).
+OPEN_RANGE_RE = re.compile(r"^bytes=0-\s*$", re.I)
 
 
 def log(message: str) -> None:
@@ -1196,6 +1201,10 @@ class Handler(BaseHTTPRequestHandler):
         extra = payload.get("h") if isinstance(payload.get("h"), dict) else {}
         coordinate = payload.get("k")
         byte_range = self.headers.get("Range") or ""
+        if OPEN_RANGE_RE.match(byte_range):
+            # the client asked for the whole body, which is what the prefetch
+            # has and what a plain fetch returns: no need to bypass either
+            byte_range = ""
         head_only = self.command == "HEAD"
         started = time.monotonic()
         if binary:

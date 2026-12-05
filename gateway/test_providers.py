@@ -1225,6 +1225,14 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertIn("/p/", first.decode())
 
+    def test_the_full_body_range_is_treated_as_no_range(self):
+        # ffmpeg sends `bytes=0-` on every request; a prefetched segment is only
+        # served to a request without one, so the two had never met
+        self.assertTrue(library.OPEN_RANGE_RE.match("bytes=0-"))
+        self.assertTrue(library.OPEN_RANGE_RE.match("bytes=0- "))
+        self.assertFalse(library.OPEN_RANGE_RE.match("bytes=1024-"))
+        self.assertFalse(library.OPEN_RANGE_RE.match("bytes=0-1023"))
+
     def test_a_caption_file_is_passed_through_unrewritten(self):
         app, provider, _writer = self.build()
         provider._text = "WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n"
