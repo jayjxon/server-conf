@@ -37,14 +37,13 @@ Only the Python standard library is used.
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import re
 import sys
 import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin
-from urllib.request import Request, urlopen
 
 from providers import (
     Cache,
@@ -53,11 +52,12 @@ from providers import (
     Playlist,
     Provider,
     ProviderError,
+    UpstreamPool,
+    UpstreamStatus,
     Variant,
     allowed_url,
     https_context,
     playlist_rungs,
-    playlist_seconds,
     tier_height,
 )
 
@@ -214,11 +214,13 @@ class Movy(Provider):
         self.site = (site or DEFAULT_SITE).rstrip("/")
         self.timeout = float(timeout)
         self.ttl = _float_env("MOVY_TTL", DEFAULT_TTL)
-        # a coordinate costs a seed, a listing and one rendition playlist (for
-        # the runtime); `/api/variants` asks and so does the play
+        # a coordinate costs a seed and a listing; `/api/variants` asks and so
+        # does the play
         self._cache = Cache(self.ttl, size=1024)
         # this host serves a chain with no Authority Key Identifier
         self._context = https_context()
+        # the seed and the listing share the api host, and the master the CDN
+        self._pool = UpstreamPool(context=self._context)
         self._last_server = ""
         self._last_error = ""
 
@@ -235,21 +237,20 @@ class Movy(Provider):
         }
         if byte_range:
             headers["Range"] = byte_range
-        request = Request(url, headers=headers)
         try:
-            with urlopen(
-                request, timeout=self.timeout, context=self._context
-            ) as response:
-                return response.read()
-        except HTTPError as exc:
-            if exc.code in (403, 404):
+            _status, _headers, body, _url = self._pool.fetch(
+                url, headers, self.timeout
+            )
+            return body
+        except UpstreamStatus as exc:
+            if exc.status in (403, 404):
                 # a signed playlist URL answers 403 once its `?s=` lapses, and
                 # that is not this source's answer for the coordinate
-                raise NoSource(f"HTTP {exc.code} for {_short(url)}") from exc
+                raise NoSource(f"HTTP {exc.status} for {_short(url)}") from exc
             raise ProviderError(
-                f"HTTP {exc.code} for {_short(url)}", transient=exc.code >= 500
+                f"HTTP {exc.status} for {_short(url)}", transient=exc.status >= 500
             ) from exc
-        except (URLError, OSError, ValueError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             raise ProviderError(
                 f"{type(exc).__name__} for {_short(url)}: {exc}", transient=True
             ) from exc
@@ -327,23 +328,6 @@ class Movy(Provider):
 
     # -- resolving ---------------------------------------------------------
 
-    def _seconds(self, text: str, base: str, rungs: list) -> float:
-        """How long the title runs, read from one rendition's own playlist."""
-        if "#EXT-X-STREAM-INF" not in text:
-            return playlist_seconds(text)
-        for rung in rungs:
-            if not rung["uri"]:
-                continue
-            try:
-                playlist = self._read(
-                    urljoin(base, rung["uri"])
-                ).decode("utf-8", "replace")
-            except (NoSource, ProviderError) as exc:
-                log(f"movy runtime unavailable: {exc}")
-                return 0.0
-            return playlist_seconds(playlist)
-        return 0.0
-
     def _choose(self, media: Media, refresh: bool = False) -> Playlist:
         """The resolved master for one coordinate, cached for `MOVY_TTL`."""
         key = (media.kind, int(media.tmdb), media.season, media.episode)
@@ -379,10 +363,7 @@ class Movy(Provider):
             base=base,
             referer=self.site + "/",
             transport="",
-            fields={
-                "server": self._last_server,
-                "seconds": self._seconds(text, base, rungs),
-            },
+            fields={"server": self._last_server},
         )
         self._cache.set(key, playlist)
         self._last_error = ""
@@ -402,7 +383,6 @@ class Movy(Provider):
     def variants(self, media: Media) -> list:
         """Each rung the master publishes, with what a player is shown."""
         playlist = self._choose(media)
-        seconds = float(playlist.fields.get("seconds") or 0)
         found = []
         for rung in playlist_rungs(playlist.text):
             bandwidth = rung["bandwidth"]
@@ -415,9 +395,6 @@ class Movy(Provider):
                     bandwidth=bandwidth,
                     codec=rung["codec"],
                     level=rung["level"],
-                    # the master states no file length: bitrate over the
-                    # runtime, which a listing already marks as an estimate
-                    size=int(bandwidth * seconds / 8) if bandwidth and seconds else 0,
                 )
             )
         if not found and "#EXTINF" in playlist.text:

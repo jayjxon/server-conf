@@ -24,6 +24,7 @@ Only the Python standard library is used.
 from __future__ import annotations
 
 import base64
+import http.client
 import ipaddress
 import os
 import re
@@ -32,7 +33,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 # The heights a client recognises. Upstream encodes are letterboxed crops of one
 # of these (a 2.39:1 4K arrives as 3840x1600, its 1080 rung as 1920x800), so a
@@ -383,6 +384,119 @@ def https_context():
     context = ssl.create_default_context()
     context.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     return context
+
+
+class UpstreamStatus(Exception):
+    """An upstream answered with a 4xx/5xx instead of a body."""
+
+    def __init__(self, status: int, headers, body: bytes, url: str):
+        super().__init__(f"HTTP {status} for {url}")
+        self.status = status
+        self.headers = headers
+        self.body = body
+        self.url = url
+
+
+class UpstreamPool:
+    """Keep-alive connections for upstream GETs that are read in full.
+
+    A player fetches a segment every few seconds, and a fresh urllib call pays
+    a TCP and TLS handshake each time. Connections are only put back when the
+    body was consumed completely; a partial read closes instead, so a half-read
+    response can never be mistaken for the head of the next one.
+    """
+
+    def __init__(self, max_idle_per_host: int = 8, max_hosts: int = 64,
+                 context=None):
+        self._lock = threading.Lock()
+        self._idle: dict = {}
+        self._max_per_host = max_idle_per_host
+        self._max_hosts = max_hosts
+        # a host whose chain needs `https_context()` is passed its own context;
+        # None keeps the default verification
+        self._context = context
+
+    @staticmethod
+    def _key(parts):
+        return (parts.scheme, parts.netloc.lower())
+
+    def _connect(self, parts, timeout: float):
+        if parts.scheme == "https":
+            kwargs = {"context": self._context} if self._context else {}
+            return http.client.HTTPSConnection(
+                parts.hostname, parts.port, timeout=timeout, **kwargs
+            )
+        return http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+
+    def _take(self, key):
+        with self._lock:
+            bucket = self._idle.get(key)
+            if bucket:
+                return bucket.pop()
+        return None
+
+    def _give_back(self, key, conn) -> None:
+        with self._lock:
+            if key not in self._idle and len(self._idle) >= self._max_hosts:
+                conn.close()
+                return
+            bucket = self._idle.setdefault(key, [])
+            if len(bucket) < self._max_per_host:
+                bucket.append(conn)
+                return
+        conn.close()
+
+    def _request(self, parts, headers, timeout: float):
+        key = self._key(parts)
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        error = None
+        # one retry: an idle connection the server has closed fails on send,
+        # and a fresh one has to be tried before the request is lost
+        for _attempt in (0, 1):
+            conn = self._take(key)
+            if conn is None:
+                conn = self._connect(parts, timeout)
+            try:
+                conn.request("GET", target, headers=headers)
+                return key, conn, conn.getresponse()
+            except (http.client.HTTPException, OSError) as exc:
+                error = exc
+                conn.close()
+        raise error
+
+    def fetch(self, url: str, headers: dict, timeout: float,
+              limit: int = 0, redirects: int = 5):
+        """GET a URL, following redirects; returns (status, headers, body, url)."""
+        parts = urlsplit(url)
+        key, conn, response = self._request(parts, headers, timeout)
+        if response.status in (301, 302, 303, 307, 308):
+            location = response.getheader("Location")
+            response.read()
+            conn.close()
+            if not location or not redirects:
+                raise ProviderError(f"redirect without a target from {url}")
+            return self.fetch(
+                urljoin(url, location), headers, timeout, limit, redirects - 1
+            )
+        if response.status >= 400:
+            body = response.read(65536)
+            response.close()
+            conn.close()
+            raise UpstreamStatus(response.status, response.headers, body, url)
+        try:
+            body = response.read(limit) if limit else response.read()
+        except Exception:
+            conn.close()
+            raise
+        reusable = not response.will_close and (not limit or len(body) == limit)
+        response.close()
+        if reusable:
+            self._give_back(key, conn)
+        else:
+            conn.close()
+        return response.status, response.headers, body, url
 
 
 def allowed_url(url: str) -> bool:

@@ -31,14 +31,13 @@ Only the Python standard library is used.
 
 from __future__ import annotations
 
+import http.client
 import os
 import re
 import struct
 import sys
 import time
-from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import Request, urlopen
 
 from providers import (
     Cache,
@@ -47,12 +46,13 @@ from providers import (
     Playlist,
     Provider,
     ProviderError,
+    UpstreamPool,
+    UpstreamStatus,
     Variant,
     allowed_url,
     https_context,
     join_webvtt,
     playlist_rungs,
-    playlist_seconds,
     playlist_segments,
     subtitle_groups,
     tier_height,
@@ -131,6 +131,9 @@ class LeMovie(Provider):
         self._cache = Cache(self.ttl, size=1024)
         self._subtitles = Cache(SUB_TTL, size=256)
         self._context = https_context()
+        # the embed page and the master it names share a host, and the runtime
+        # playlist is a third request on it: one connection serves all three
+        self._pool = UpstreamPool(context=self._context)
         self._last_error = ""
 
     # -- the page ----------------------------------------------------------
@@ -156,19 +159,18 @@ class LeMovie(Provider):
         }
         if byte_range:
             headers["Range"] = byte_range
-        request = Request(url, headers=headers)
         try:
-            with urlopen(
-                request, timeout=self.timeout, context=self._context
-            ) as response:
-                return response.read()
-        except HTTPError as exc:
-            if exc.code == 404:
+            _status, _headers, body, _url = self._pool.fetch(
+                url, headers, self.timeout
+            )
+            return body
+        except UpstreamStatus as exc:
+            if exc.status == 404:
                 raise NoSource(f"HTTP 404 for {url}") from exc
             raise ProviderError(
-                f"HTTP {exc.code} for {url}", transient=exc.code >= 500
+                f"HTTP {exc.status} for {url}", transient=exc.status >= 500
             ) from exc
-        except (URLError, OSError, ValueError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             raise ProviderError(
                 f"{type(exc).__name__} for {url}: {exc}", transient=True
             ) from exc
@@ -214,28 +216,11 @@ class LeMovie(Provider):
         )
         return playlist
 
-    def _seconds(self, playlist: Playlist, rungs: list) -> float:
-        """The title's runtime, read from its one rendition's own playlist."""
-        for rung in rungs:
-            if not rung["uri"]:
-                continue
-            url = urljoin(playlist.base, rung["uri"])
-            try:
-                body = self._read(url, playlist.referer)
-            except (NoSource, ProviderError) as exc:
-                log(f"lemovie runtime unavailable: {exc}")
-                return 0.0
-            if len(body) > MAX_RENDITION_BYTES:
-                return 0.0
-            return playlist_seconds(body.decode("utf-8", "replace"))
-        return playlist_seconds(playlist.text)
-
     # -- the provider interface --------------------------------------------
 
     def variants(self, media: Media) -> list:
         playlist = self._choose(media)
         rungs = playlist_rungs(playlist.text)
-        seconds = self._seconds(playlist, rungs)
         found = []
         for rung in rungs:
             bandwidth = rung["bandwidth"]
@@ -248,7 +233,6 @@ class LeMovie(Provider):
                     bandwidth=bandwidth,
                     codec=rung["codec"],
                     level=rung["level"],
-                    size=int(bandwidth * seconds / 8) if bandwidth and seconds else 0,
                 )
             )
         if not found and "#EXTINF" in playlist.text:

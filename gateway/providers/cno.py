@@ -14,7 +14,6 @@ itself (HTTP/2 media, and the `g=` gate token).
 from __future__ import annotations
 
 import base64
-import http.client
 import json
 import os
 import re
@@ -37,13 +36,14 @@ from providers import (
     Playlist,
     Provider,
     ProviderError,
+    UpstreamPool,
+    UpstreamStatus,
     Variant,
     allowed_url,
     language_code,
     looks_like_media,
     origin,
     playlist_rungs,
-    playlist_seconds,
     srt_to_vtt,
     tier_height,
 )
@@ -173,114 +173,6 @@ def source_label(source: str) -> str:
     return SOURCE_LABELS.get((source or "").lower(), (source or "").capitalize())
 
 
-class UpstreamStatus(Exception):
-    """An upstream answered with a 4xx/5xx instead of a body."""
-
-    def __init__(self, status: int, headers, body: bytes, url: str):
-        super().__init__(f"HTTP {status} for {url}")
-        self.status = status
-        self.headers = headers
-        self.body = body
-        self.url = url
-
-
-class UpstreamPool:
-    """Keep-alive connections for upstream GETs that are read in full.
-
-    A player fetches a segment every few seconds, and a fresh urllib call pays
-    a TCP and TLS handshake each time. Connections are only put back when the
-    body was consumed completely; a partial read closes instead, so a half-read
-    response can never be mistaken for the head of the next one.
-    """
-
-    def __init__(self, max_idle_per_host: int = 8, max_hosts: int = 64):
-        self._lock = threading.Lock()
-        self._idle: dict = {}
-        self._max_per_host = max_idle_per_host
-        self._max_hosts = max_hosts
-
-    @staticmethod
-    def _key(parts):
-        return (parts.scheme, parts.netloc.lower())
-
-    def _connect(self, parts, timeout: float):
-        if parts.scheme == "https":
-            return http.client.HTTPSConnection(
-                parts.hostname, parts.port, timeout=timeout
-            )
-        return http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
-
-    def _take(self, key):
-        with self._lock:
-            bucket = self._idle.get(key)
-            if bucket:
-                return bucket.pop()
-        return None
-
-    def _give_back(self, key, conn) -> None:
-        with self._lock:
-            if key not in self._idle and len(self._idle) >= self._max_hosts:
-                conn.close()
-                return
-            bucket = self._idle.setdefault(key, [])
-            if len(bucket) < self._max_per_host:
-                bucket.append(conn)
-                return
-        conn.close()
-
-    def _request(self, parts, headers, timeout: float):
-        key = self._key(parts)
-        target = parts.path or "/"
-        if parts.query:
-            target += "?" + parts.query
-        error = None
-        # one retry: an idle connection the server has closed fails on send,
-        # and a fresh one has to be tried before the request is lost
-        for _attempt in (0, 1):
-            conn = self._take(key)
-            if conn is None:
-                conn = self._connect(parts, timeout)
-            try:
-                conn.request("GET", target, headers=headers)
-                return key, conn, conn.getresponse()
-            except (http.client.HTTPException, OSError) as exc:
-                error = exc
-                conn.close()
-        raise error
-
-    def fetch(self, url: str, headers: dict, timeout: float,
-              limit: int = 0, redirects: int = 5):
-        """GET a URL, following redirects; returns (status, headers, body, url)."""
-        parts = urlsplit(url)
-        key, conn, response = self._request(parts, headers, timeout)
-        if response.status in (301, 302, 303, 307, 308):
-            location = response.getheader("Location")
-            response.read()
-            conn.close()
-            if not location or not redirects:
-                raise PressError(f"redirect without a target from {url}")
-            return self.fetch(
-                urljoin(url, location), headers, timeout, limit, redirects - 1
-            )
-        if response.status >= 400:
-            body = response.read(65536)
-            response.close()
-            conn.close()
-            raise UpstreamStatus(response.status, response.headers, body, url)
-        try:
-            body = response.read(limit) if limit else response.read()
-        except Exception:
-            conn.close()
-            raise
-        reusable = not response.will_close and (not limit or len(body) == limit)
-        response.close()
-        if reusable:
-            self._give_back(key, conn)
-        else:
-            conn.close()
-        return response.status, response.headers, body, url
-
-
 class Press(Provider):
     """CNO, and the VidNest mirrors behind the same press API."""
 
@@ -319,6 +211,9 @@ class Press(Provider):
         )
         self._sources_at = 0.0
         self._sources_lock = threading.Lock()
+        # the boot warm-up reads the menu on a thread; a resolve that arrives
+        # while it runs uses the fallback list instead of reading it again
+        self._discovering = False
         # per-host Origin/Referer learned from a proxy wrapper's `data` blob
         self._upstream = {}
         self._upstream_lock = threading.Lock()
@@ -587,14 +482,19 @@ class Press(Provider):
         with self._sources_lock:
             if not force and now - self._sources_at < self.source_ttl:
                 return list(self.sources)
+            if self._discovering:
+                return list(self.sources)
+            self._discovering = True
         try:
             discovered = self._discover_sources()
         except (PressError, OSError, ValueError) as exc:
             with self._sources_lock:
                 self._sources_at = now
+                self._discovering = False
                 self.discovery_error = f"{type(exc).__name__}: {exc}"
                 return list(self.sources)
         with self._sources_lock:
+            self._discovering = False
             self._sources_at = now
             self.discovery_error = ""
             self.discovered_sources = discovered
@@ -660,15 +560,22 @@ class Press(Provider):
             return token
 
     def warm(self) -> None:
-        """Mint the gate token at boot so the first play does not pay for it."""
+        """Mint the gate token and read the source menu at boot.
+
+        The first play after a restart used to pay both: ~0.3 s for the gate
+        and ~1.2 s for the player bundle the source menu is read from, and
+        neither depends on the title. `refresh_sources` keeps the fallback list
+        when the read fails, so a boot with no network still resolves.
+        """
         started = time.monotonic()
         try:
             self.gate()
         except PressError as exc:
             self.gate_error = str(exc)
             log(f"cno gate warm-up failed: {exc}")
-            return
-        log(f"cno gate warm {time.monotonic() - started:.2f}s")
+        else:
+            log(f"cno gate warm {time.monotonic() - started:.2f}s")
+        self.refresh_sources()
 
     def forget(self, media_type: str, tmdb_id: int, season=None,
                episode=None) -> int:
@@ -948,7 +855,6 @@ class Press(Provider):
             if "#EXTINF" in text
             else []
         )
-        seconds = self._runtime(base, text, rungs)
         found = []
         for rung in rungs:
             bandwidth = rung["bandwidth"]
@@ -961,30 +867,9 @@ class Press(Provider):
                     bandwidth=bandwidth,
                     codec=rung["codec"],
                     level=rung["level"],
-                    # a viewer picks between these by size as much as by
-                    # resolution, and an HLS master states none: estimate it
-                    # from the declared bitrate and the title's own runtime
-                    size=int(bandwidth * seconds / 8) if bandwidth and seconds else 0,
                 )
             )
         return found
-
-    def _runtime(self, base: str, text: str, rungs: list) -> float:
-        """How long the title runs, read from one rendition's own playlist."""
-        if "#EXT-X-STREAM-INF" not in text:
-            return playlist_seconds(text)
-        for rung in rungs:
-            if not rung["uri"]:
-                continue
-            try:
-                playlist, _base = self._text(
-                    self._cno_home(urljoin(base, rung["uri"]))
-                )
-            except (PressError, NoSource) as exc:
-                log(f"press runtime unavailable: {exc}")
-                return 0.0
-            return playlist_seconds(playlist)
-        return 0.0
 
     def open(self, media: Media, variant: Variant | None) -> Playlist:
         """The winning mirror's master, and the headers its CDN wants."""
