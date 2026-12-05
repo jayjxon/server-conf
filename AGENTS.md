@@ -685,6 +685,13 @@ Known gaps, currently deliberate rather than fixed:
     (its tokens never expire, and these are VOD playlists), so the second request answers in
     ~0.002 s; a master is not stored here because the gateway already caches it. A caption
     file fetched by token is passed through unrewritten and is part of the same key.
+-   A prefetched segment is only served to a request that carries no Range — and ffmpeg
+    (`Lavf`) sends `Range: bytes=0-` on **every** request, playlists and segments alike
+    (verified 2026-12-05 through a header-logging stub). So the cache was never hit by the
+    client that matters: `/p/` fetched each segment from the upstream while the prefetch was
+    filling memory beside it. `bytes=0-` is now normalised to no range (`OPEN_RANGE_RE`) and a
+    prefetched 1.25 MB segment answers in 0.002 s; a bounded range, which is what seeking
+    uses, still goes upstream untouched.
 -   Segments are fetched **ahead** of the player. Rewriting a rendition's playlist registers
     its segment order, and the adapter pulls the next `PRESS_PREFETCH_AHEAD` (6) with
     `PRESS_PREFETCH_WORKERS` (4) threads into a per-process LRU capped at `PRESS_PREFETCH_MB`
@@ -772,7 +779,13 @@ streams from another.
         including the fallback Remux needs when the gateway has nothing. The **master playlist**
         lives 120 s, because `/play/<token>` is the source's slowest hop (0.25-2.7 s for a
         1.4 kB master, measured 2026-12-05) and the token is single-use, so the probe and the
-        player cannot split that hop between them. A master lists rungs, not segments, so it can be reused;
+        player cannot split that hop between them. That cache only ever hit once the Range
+        header was handled (fixed 2026-12-05): ffmpeg sends `Range: bytes=0-` on every request,
+        a PenguPlay master's URL has no `.m3u8` extension, and the `.m3u8` rule that clears the
+        Range for playlists never saw it — so every real request went upstream again. The
+        catalogue log shows it plainly: the `/play/` lines end in `range` and never
+        `cached master`. `bytes=0-` is now read as the whole document (`OPEN_RANGE_RE`); a
+        bounded range is still forwarded, because a `/play/` URL can also be a direct file. A master lists rungs, not segments, so it can be reused;
         media playlists and segments always go upstream, where a stale one would freeze a live
         edge. Measured: master 1.11 s cold, 0.04 s cached; variant 0.07 s; a segment head 0.03 s
         warm. A listing aged past the 120 s TTL but inside the 15 min window is served **at
