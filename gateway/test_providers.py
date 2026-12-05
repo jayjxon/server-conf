@@ -21,6 +21,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import base64  # noqa: E402
 import json  # noqa: E402
 import struct  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import hls  # noqa: E402
 import koto  # noqa: E402
@@ -30,9 +31,9 @@ from providers import cno  # noqa: E402
 from providers import Media, NoSource, Playlist, Registry, Variant  # noqa: E402
 from providers.kotoplay import KotoPlay  # noqa: E402
 from providers import movy  # noqa: E402
+from providers.vidsrc import VidSrc  # noqa: E402
 from providers.cno import Press  # noqa: E402
 from providers.lemovie import LeMovie, unwrap  # noqa: E402
-from providers.vidbolt import VidBolt  # noqa: E402
 
 MOVY_MASTER = (
     "#EXTM3U\n"
@@ -562,8 +563,8 @@ class KotoPlayTests(unittest.TestCase):
         self.assertEqual({item.lang for item in found}, {"sub", "dub"})
         self.assertEqual({item.height for item in found}, {1080, 720})
         self.assertTrue(all(item.label == "KotoPlay" for item in found))
-        # the bitrate and runtime produce a size the list can show
-        self.assertTrue(all(item.size > 0 for item in found))
+        # the runtime is no longer read, so no size is invented
+        self.assertTrue(all(item.size == 0 for item in found))
 
     def test_a_movie_plays_its_only_episode(self):
         provider, catalog = self.build()
@@ -772,8 +773,7 @@ class PressTests(unittest.TestCase):
         self.assertEqual([v.codec for v in variants], ["H.264", "H.264"])
         self.assertEqual([v.source for v in variants], ["cno", "cno"])
         self.assertEqual(variants[0].label, "CNO")
-        # 5 Mbps over the 60 s the rendition itself declares
-        self.assertEqual(variants[0].size, 5_000_000 * 60 // 8)
+        self.assertEqual(variants[0].size, 0)
 
     def test_a_single_quality_playlist_is_offered_as_auto(self):
         rendition = "#EXTM3U\n#EXTINF:30.0,\nsegment\n#EXT-X-ENDLIST\n"
@@ -891,153 +891,6 @@ class KotoIndexTests(unittest.TestCase):
         self.assertEqual(index.lookup_imdb("tt9999999", wait=1)["slug"], "the-movie")
 
 
-VB_MASTER = (
-    "#EXTM3U\n"
-    "#EXT-X-VERSION:3\n"
-    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",LANGUAGE="eng",NAME="1. English",'
-    'DEFAULT=YES,URI="track_english.m3u8"\n'
-    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,AUDIO="aac",RESOLUTION=1920x1080\n'
-    "tiles.m3u8\n"
-    '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\n'
-    "video_720p.m3u8\n"
-    '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480\n'
-    "video_480p.m3u8\n"
-)
-VB_RENDITION = (
-    "#EXTM3U\n#EXTINF:10.0,\nvideo_720p/00000.png\n#EXTINF:10.0,\n"
-    "video_720p/00001.png\n"
-)
-VB_URL = "https://img.example/media/abc/index.m3u8?api_key=k"
-
-
-def vb_stream(master=VB_MASTER, kind="hls", server="orion"):
-    return json.dumps(
-        {
-            "stream": {
-                "server": server,
-                "sources": [
-                    {"url": VB_URL, "kind": kind, "quality": "1080p",
-                     "master": master}
-                ],
-                "freshUntil": 0,
-            }
-        }
-    ).encode()
-
-
-class VidBoltTests(unittest.TestCase):
-    """The Reelix embed server: one JSON call in, an HLS master out."""
-
-    def provider(self, answer):
-        bolt = VidBolt()
-        self.calls = []
-
-        def read(url, headers, byte_range=""):
-            self.calls.append((url, dict(headers)))
-            return answer(url, headers)
-
-        bolt._read = read
-        return bolt
-
-    def api_calls(self):
-        return [url for url, _headers in self.calls if "/api/resolve" in url]
-
-    def test_the_published_ladder_is_offered_as_published(self):
-        """The 1080p rung is `tiles.m3u8` upstream, and that is real video."""
-        bolt = self.provider(
-            lambda url, headers: (
-                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
-            )
-        )
-        found = bolt.variants(Media("movie", 27205))
-        self.assertEqual([item.height for item in found], [1080, 720, 480])
-        self.assertEqual({item.source for item in found}, {"vidbolt"})
-        # 5 Mbps over the 20 s the rendition lists, in bytes
-        self.assertEqual(found[0].size, 5_000_000 * 20 // 8)
-        playlist = bolt.open(Media("movie", 27205), found[0])
-        self.assertIn("tiles.m3u8", playlist.text)
-        self.assertEqual(playlist.base, VB_URL)
-
-    def test_the_api_call_looks_like_the_embed_pages_own_fetch(self):
-        """Without these headers the WAF answers 403 instead of the JSON."""
-        bolt = self.provider(
-            lambda url, headers: (
-                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
-            )
-        )
-        bolt.variants(Media("movie", 27205))
-        url, headers = self.calls[0]
-        self.assertIn("type=movie", url)
-        self.assertIn("id=27205", url)
-        self.assertEqual(headers["Referer"], "https://vidbolt.xyz/embed/movie/27205")
-        self.assertEqual(headers["Sec-Fetch-Site"], "same-origin")
-
-    def test_tv_names_the_episode_and_its_page(self):
-        bolt = self.provider(
-            lambda url, headers: (
-                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
-            )
-        )
-        bolt.variants(Media("series", 1396, 1, 1))
-        url, headers = self.calls[0]
-        self.assertIn("season=1", url)
-        self.assertIn("episode=1", url)
-        self.assertEqual(headers["Referer"], "https://vidbolt.xyz/embed/tv/1396/1/1")
-
-    def test_a_title_the_catalogue_does_not_have_is_a_miss(self):
-        bolt = self.provider(lambda url, headers: b'{"stream":null}')
-        with self.assertRaises(NoSource):
-            bolt.variants(Media("movie", 1))
-
-    def test_a_plain_mp4_backend_is_walked_past_for_one_with_hls(self):
-        def answer(url, headers):
-            if "prefer=callisto" in url:
-                return vb_stream(server="callisto")
-            return vb_stream(kind="mp4")  # the default backend's answer here
-
-        bolt = self.provider(
-            lambda url, headers: (
-                answer(url, headers) if "/api/resolve" in url
-                else VB_RENDITION.encode()
-            )
-        )
-        self.assertEqual(len(bolt.variants(Media("movie", 27205))), 3)
-        playlist = bolt.open(Media("movie", 27205), None)
-        self.assertEqual(playlist.fields["server"], "callisto")
-
-    def test_one_resolution_serves_the_variant_list_and_the_play(self):
-        bolt = self.provider(
-            lambda url, headers: (
-                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
-            )
-        )
-        bolt.variants(Media("movie", 1))
-        bolt.open(Media("movie", 1), None)
-        self.assertEqual(len(self.api_calls()), 1)
-
-    def test_the_masters_key_is_carried_onto_its_own_uris(self):
-        """The CDN answers 403 for a keyless rendition, so the key travels."""
-        keyed = VidBolt()._keyed(VB_MASTER, VB_URL)
-        # every URI is made absolute with the master's own query attached
-        self.assertIn("https://img.example/media/abc/tiles.m3u8?api_key=k", keyed)
-        self.assertIn(
-            'URI="https://img.example/media/abc/track_english.m3u8?api_key=k"', keyed
-        )
-        # a master without a query is left exactly as published
-        self.assertEqual(VidBolt()._keyed(VB_MASTER, "https://c/x.m3u8"), VB_MASTER)
-
-    def test_forget_drops_the_cached_resolution(self):
-        bolt = self.provider(
-            lambda url, headers: (
-                vb_stream() if "/api/resolve" in url else VB_RENDITION.encode()
-            )
-        )
-        bolt.variants(Media("movie", 1))
-        self.assertEqual(bolt.forget("movie", 1), 1)
-        bolt.variants(Media("movie", 1))
-        self.assertEqual(len(self.api_calls()), 2)
-
-
 LE_PAGE = (
     '<script>\n'
     '  const streamUrl = "/playlist-linode/movie/27205/master.m3u8?token=t";\n'
@@ -1093,8 +946,7 @@ class LeMovieTests(unittest.TestCase):
         found = bolt.variants(Media("movie", 27205))
         self.assertEqual([item.height for item in found], [1080])
         self.assertEqual(found[0].source, "lemovie")
-        # 4.5 Mbps over the 100 s the rendition lists, in bytes
-        self.assertEqual(found[0].size, 4_500_000 * 100 // 8)
+        self.assertEqual(found[0].size, 0)
         playlist = bolt.open(Media("movie", 27205), found[0])
         self.assertEqual(
             playlist.base,
@@ -1203,7 +1055,7 @@ class MovyTests(unittest.TestCase):
         self.assertEqual(found[0].source, "movy")
         self.assertEqual(found[0].codec, "H.264")
         # 6.15 Mbps over the 12 s the rendition lists, in bytes
-        self.assertEqual(found[0].size, 6_152_556 * 12 // 8)
+        self.assertEqual(found[0].size, 0)
         playlist = bolt.open(Media("movie", self.TMDB), found[0])
         self.assertEqual(playlist.base, "https://cdn.example/vd/id/master.m3u8?s=1")
         # the CDN wants the catalogue as Referer, and every token carries it
@@ -1372,7 +1224,7 @@ class LibraryTests(unittest.TestCase):
                 {"lang": "en", "label": "English", "url": "https://cdn/press.srt",
                  "referer": "", "prefer": False},
             ]),
-            FakeProvider("vidbolt", subtitles=[
+            FakeProvider("lemovie", subtitles=[
                 {"lang": "en", "label": "English  [CC]", "url": "https://cdn/cc.m3u8",
                  "referer": ""},
             ]),
@@ -1422,3 +1274,188 @@ class LibraryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+VS_SRC = json.dumps({"src": "https://player.example/embed/movie/27205?vs=x"}).encode()
+VS_LANDING = (
+    b'<html><script>window.CFG = '
+    b'{"playerUrl": "/embed/player/movie/27205?vs=x"};</script></html>'
+)
+VS_PLAYER = (
+    b'<html><script>window.CONFIG = '
+    b'{"apiToken": "apitok", "rateLimited": false};</script></html>'
+)
+VS_PLAYER_GATED = (
+    b'<html><script>window.CONFIG = '
+    b'{"apiToken": null, "castGate": true};</script></html>'
+)
+VS_PLAYER_PAGE = "https://player.example/embed/player/movie/27205?vs=x"
+VS_TTL_TOKEN = "tok.jwt.value"
+VS_MASTER = (
+    "#EXTM3U\n"
+    '#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x800,CODECS="avc1.640028,mp4a.40.2"\n'
+    "/pl/P/1080\n"
+    '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x534,CODECS="avc1.64001f,mp4a.40.2"\n'
+    "/pl/P/720\n"
+)
+VS_RENDITION = "#EXTM3U\n" + "#EXTINF:10.0,\n/content/x/page-0.html\n" * 6 + "#EXT-X-ENDLIST\n"
+VS_LISTING = (
+    b'{"status_code":"200","data":{"stream_urls":"ZW5j"},'
+    b'"vs":{"w":1,"wasm_url":"https://data.vidsrc.sh/wasm.php?w=1"}}'
+)
+
+
+class VidSrcTests(unittest.TestCase):
+    """vidsrc.sh: a walked player, a WASM decryptor, a stamped playlist."""
+
+    def provider(self, listing=VS_LISTING, player=VS_PLAYER, decrypt=None,
+                 urls=("https://cdn.example/pl/P",)):
+        source = VidSrc()
+        self.calls = []
+
+        def read(url, referer, byte_range=""):
+            self.calls.append((url, referer))
+            if "vs_src.php" in url:
+                return VS_SRC
+            if "/embed/player/" in url:
+                return player
+            if "/embed/movie/" in url:
+                return VS_LANDING
+            if "api.php" in url:
+                return listing
+            if "generate.php" in url:
+                return VS_TTL_TOKEN.encode()
+            if "wasm.php" in url:
+                return b"wasm-bytes"
+            if "/pl/P/1080" in url:
+                return VS_RENDITION.encode()
+            if "/content/" in url:
+                return VS_RENDITION.encode()
+            if "/pl/P" in url:
+                return VS_MASTER.encode()
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        source._read = read
+        source._decode = decrypt or (lambda blob, vs: list(urls))
+        return source
+
+    def urls(self):
+        return [url for url, _referer in self.calls]
+
+    def test_the_master_is_listed_as_its_own_ladder(self):
+        source = self.provider()
+        found = source.variants(Media("movie", 27205))
+        self.assertEqual([item.height for item in found], [1080, 720])
+        self.assertEqual({item.source for item in found}, {"vidsrc"})
+        self.assertEqual(found[0].codec, "H.264")
+        # 5 Mbps over the 60 s the rendition lists, in bytes
+        self.assertEqual(found[0].size, 0)
+
+    def test_the_coordinate_travels_in_both_requests(self):
+        self.assertIn("type=movie&id=27205", VidSrc()._src_url(Media("movie", 27205)))
+        tv = VidSrc()._src_url(Media("series", 1396, 1, 1))
+        self.assertIn("type=tv", tv)
+        self.assertIn("id=1396/1/1", tv)
+        source = self.provider()
+        source.variants(Media("movie", 27205))
+        self.assertEqual(self.calls[0][1], "https://vidsrc.sh/")
+        api = next(url for url in self.urls() if "api.php" in url)
+        self.assertIn("tmdb=27205", api)
+        self.assertIn("api_token=apitok", api)
+
+    def test_the_stream_host_wants_the_player_page_as_referer(self):
+        source = self.provider()
+        source.variants(Media("movie", 27205))
+        master = next(
+            referer for url, referer in self.calls
+            if url.startswith("https://cdn.example/pl/P?")
+        )
+        self.assertEqual(master, VS_PLAYER_PAGE)
+
+    def test_a_gated_player_is_a_clean_miss(self):
+        source = self.provider(player=VS_PLAYER_GATED)
+        with self.assertRaises(NoSource):
+            source.variants(Media("movie", 27205))
+
+    def test_the_encrypted_listing_is_handed_to_the_decryptor(self):
+        seen = {}
+
+        def decrypt(blob, vs):
+            seen["blob"] = blob
+            seen["vs"] = vs
+            return ["https://cdn.example/pl/P"]
+
+        source = self.provider(decrypt=decrypt)
+        source.variants(Media("movie", 27205))
+        self.assertEqual(seen["blob"], "ZW5j")
+        self.assertEqual(seen["vs"]["w"], 1)
+
+    def test_the_decryptor_is_read_once_per_module(self):
+        source = VidSrc()
+        reads = []
+
+        def read(url, referer, byte_range=""):
+            reads.append(url)
+            return b"wasm-bytes"
+
+        source._read = read
+        result = type("R", (), {"returncode": 0, "stdout": b"", "stderr": b""})()
+        module = {"w": 7,
+                  "wasm_url": "https://data.vidsrc.sh/wasm.php?w=7&_=1"}
+        with mock.patch("providers.vidsrc.shutil.which", return_value="/bin/node"), \
+                mock.patch("providers.vidsrc.subprocess.run", return_value=result):
+            source._decode("ZW5j", module)
+            source._decode("ZW5j", module)
+        self.assertEqual(len(reads), 1)
+
+    def test_a_live_stream_token_is_reused_across_titles(self):
+        source = self.provider()
+        source.variants(Media("movie", 1))
+        source.variants(Media("movie", 2))
+        mints = [url for url in self.urls() if "generate.php" in url]
+        self.assertEqual(len(mints), 1)
+
+    def test_one_token_is_minted_per_stream_host(self):
+        source = self.provider(
+            urls=("https://cdn.example/pl/P", "https://cdn.example/pl/Q")
+        )
+        source.variants(Media("movie", 27205))
+        mints = [url for url in self.urls() if "generate.php" in url]
+        self.assertEqual(len(mints), 1)
+        self.assertIn("api_token=apitok", mints[0])
+
+    def test_a_segment_fetch_is_stamped_with_the_token(self):
+        source = self.provider()
+        source.variants(Media("movie", 27205))
+        source.fetch("https://cdn.example/content/x/page-0.html", VS_PLAYER_PAGE, "")
+        self.assertEqual(
+            self.urls()[-1],
+            "https://cdn.example/content/x/page-0.html?token=" + VS_TTL_TOKEN,
+        )
+
+    def test_a_lapsed_token_is_minted_again(self):
+        source = self.provider()
+        source.variants(Media("movie", 27205))
+        original = source._read
+        attempts = {"n": 0}
+
+        def read(url, referer, byte_range=""):
+            if "/content/" in url:
+                attempts["n"] += 1
+                if attempts["n"] == 1:
+                    error = NoSource("HTTP 403 for " + url)
+                    error.status = 403
+                    raise error
+            return original(url, referer, byte_range)
+
+        source._read = read
+        body = source.fetch("https://cdn.example/content/x/page-0.html", VS_PLAYER_PAGE, "")
+        self.assertEqual(body, VS_RENDITION.encode())
+        self.assertEqual(attempts["n"], 2)
+        self.assertEqual(len([url for url in self.urls() if "generate.php" in url]), 2)
+
+    def test_one_resolution_serves_the_list_and_the_play(self):
+        source = self.provider()
+        source.variants(Media("movie", 1))
+        source.open(Media("movie", 1), None)
+        self.assertEqual(len([url for url in self.urls() if "api.php" in url]), 1)

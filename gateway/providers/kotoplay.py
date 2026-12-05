@@ -17,14 +17,13 @@ Only the Python standard library is used.
 
 from __future__ import annotations
 
+import http.client
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import Request, urlopen
 
 import koto
 import koto_index
@@ -35,11 +34,12 @@ from providers import (
     Playlist,
     Provider,
     ProviderError,
+    UpstreamPool,
+    UpstreamStatus,
     Variant,
     language_code,
     origin,
     playlist_rungs,
-    playlist_seconds,
     tier_height,
 )
 
@@ -110,6 +110,9 @@ class KotoPlay(Provider):
         self._cache = {}
         self._lock = threading.Lock()
         self._subtitles = Cache(SUB_TTL)
+        # a manifest and the rendition beside it are two requests on one host,
+        # and the dub and sub tracks are read together: reuse the connection
+        self._pool = UpstreamPool()
 
     @property
     def index(self) -> koto_index.Index:
@@ -143,13 +146,15 @@ class KotoPlay(Provider):
         if referer:
             headers["Referer"] = referer
         try:
-            with urlopen(Request(url, headers=headers), timeout=self.timeout) as response:
-                return response.read().decode("utf-8", "replace")
-        except HTTPError as exc:
+            _status, _headers, body, _url = self._pool.fetch(
+                url, headers, self.timeout
+            )
+            return body.decode("utf-8", "replace")
+        except UpstreamStatus as exc:
             raise ProviderError(
-                f"HTTP {exc.code} for {_short(url)}", transient=exc.code >= 500
+                f"HTTP {exc.status} for {_short(url)}", transient=exc.status >= 500
             ) from exc
-        except (URLError, OSError, ValueError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             raise ProviderError(
                 f"{type(exc).__name__} for {_short(url)}: {exc}", transient=True
             ) from exc
@@ -274,7 +279,6 @@ class KotoPlay(Provider):
                 if "#EXTINF" in text
                 else []
             )
-            seconds = self._runtime(manifest, referer, text, rungs)
             return [
                 Variant(
                     source=self.name,
@@ -284,9 +288,6 @@ class KotoPlay(Provider):
                     bandwidth=rung["bandwidth"],
                     codec=rung["codec"],
                     level=rung["level"],
-                    size=int(rung["bandwidth"] * seconds / 8)
-                    if rung["bandwidth"] and seconds
-                    else 0,
                     lang=lang,
                 )
                 for rung in rungs
@@ -301,22 +302,6 @@ class KotoPlay(Provider):
         else:
             batches = [ladder(lang) for lang in langs]
         return [variant for batch in batches for variant in batch]
-
-    def _runtime(self, base: str, referer: str, text: str, rungs: list) -> float:
-        """How long the title runs, read from one rendition's own playlist."""
-        if "#EXT-X-STREAM-INF" not in text:
-            return playlist_seconds(text)
-        for rung in rungs:
-            if not rung["uri"]:
-                continue
-            try:
-                return playlist_seconds(
-                    self._text(urljoin(base, rung["uri"]), referer)
-                )
-            except (NoSource, ProviderError) as exc:
-                self.log(f"kotoplay runtime unavailable: {exc}")
-                return 0.0
-        return 0.0
 
     def open(self, media: Media, variant: Variant | None) -> Playlist:
         show, number = self._target(media)
@@ -431,13 +416,15 @@ class KotoPlay(Provider):
         if byte_range:
             headers["Range"] = byte_range
         try:
-            with urlopen(Request(url, headers=headers), timeout=self.timeout) as response:
-                return response.read()
-        except HTTPError as exc:
+            _status, _headers, body, _url = self._pool.fetch(
+                url, headers, self.timeout
+            )
+            return body
+        except UpstreamStatus as exc:
             raise ProviderError(
-                f"HTTP {exc.code} for {_short(url)}", transient=exc.code >= 500
+                f"HTTP {exc.status} for {_short(url)}", transient=exc.status >= 500
             ) from exc
-        except (URLError, OSError, ValueError) as exc:
+        except (http.client.HTTPException, OSError, ValueError) as exc:
             raise ProviderError(
                 f"{type(exc).__name__} for {_short(url)}: {exc}", transient=True
             ) from exc

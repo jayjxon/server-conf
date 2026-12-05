@@ -478,29 +478,14 @@ Known gaps, currently deliberate rather than fixed:
     where the sources live. The `stream-gateway`, `library` and `anime-library` compose services
     run that image with a different `command`.
 -   A source is a `Provider` in `providers/` — `cno.py` for the press mirrors and CNO,
-    `kotoplay.py` for anime, `vidbolt.py` for Reelix's HLS server, `lemovie.py` for LE-Embed,
-    `movy.py` for Movy — and answers two questions
+    `kotoplay.py` for anime, `lemovie.py` for LE-Embed, `movy.py` for Movy,
+    `vidsrc.py` for VidSrc — and answers two questions
     for a TMDB coordinate: `variants(media)`
-    (quality, codec, bitrate, estimated size, audio track) and `open(media, variant)` (a
+    (quality, codec, bitrate, audio track) and `open(media, variant)` (a
     `Playlist`: manifest text, base URL, referer, transport). It also owns what a proxy token has
     to carry (`token`) and how one of its URLs is fetched (`fetch`/`fetch_text`), so the library
     never has to learn a source's quirks. Adding one is a module and one entry in
     `library.build_registry`.
--   **VidBolt** (`VIDBOLT_BASE`) is the HLS server Reelix's watch page plays: `reelix.ac` holds no
-    media, `/watch/movie/<tmdb>` just iframes one of several public players, and VidBolt is the one
-    with an API. `GET /api/resolve?type=movie&id=<tmdb>` (or `type=tv&id=&season=&episode=`) answers
-    `{"stream": {"server", "sources": [{"url", "kind", "master"}]}}` with the master inline, and
-    **refuses a request that does not look like the embed page's own fetch** — a `Referer` naming
-    that page plus `Sec-Fetch-Site`/`Mode`/`Dest`; without them it is the "Attention Required" 403,
-    which reads as the source being down. `prefer=<server>` picks one of six backends: the default
-    (`orion`) is the one that answers with HLS, and the walk only leaves it when a backend returns
-    a plain MP4, which a playlist-only gateway cannot offer. **Nothing on the ladder is renamed:**
-    the 1080p rung is `tiles.m3u8` and its segments `tiles/00000.png` (a TV episode's
-    `tiles_720p/00000.jpg`), every one of them real MPEG-TS served as `video/mp2t`, and the CDN
-    wants neither key nor referer on a rendition. The host and both CDNs serve a chain with no
-    Authority Key Identifier: the image's Python 3.12 accepts it, 3.13+ rejects it in OpenSSL
-    strict mode, so the adapter clears `VERIFY_X509_STRICT` on its own context and keeps the
-    chain-to-root and hostname checks.
 -   **LE-Embed** (`LEMOVIE_BASE`, the player `lemovie.site` embeds) is one rung and wrapped bytes.
     Its page is server-rendered with `streamUrl` (a signed, expiring
     `/playlist-linode/<kind>/…/master.m3u8?token=…`) and `XOR_KEY = 0xA5`, so the master is read
@@ -529,6 +514,41 @@ Known gaps, currently deliberate rather than fixed:
     with only `RESOLUTION`. Every URL there carries an `?s=` signature, and `open()` re-reads the
     master so a lapsed one is re-resolved instead of handed to a player as a 403. The host's
     chain has no Authority Key Identifier, hence `https_context()`.
+-   **VidSrc** (`VIDSRC_BASE`, `https://vidsrc.sh`) is an embed, not an API, so the adapter
+    walks the player: `vs_src.php?type=movie&id=<tmdb>` (or `type=tv&id=<tmdb>/<s>/<e>`)
+    answers the player's URL, that page's `window.CFG` names `playerUrl`, the player page's
+    `window.CONFIG` carries the api token, and `data.vidsrc.sh/api.php?…&stream_urls&api_token=`
+    answers the streams. **The listing is encrypted** and the decryptor is a per-answer
+    WebAssembly module (`vs.wasm_url`): its `alloc`/`decrypt` exports are run by `node` (the
+    image already installs it for CNO's gate), and the plaintext is a newline-separated list of
+    `/pl/<P>` URLs. A listing that is already a list is used as it is. The api token is
+    IP-bound and is **single-use** (a second `api.php` call with the same one is a `403`), so
+    the three player-page hops cannot be cached away; it is refused (`rateLimited`, no
+    `apiToken`) on a gated page, which a playlist cannot solve, so that is a clean miss. The
+    decryptor is named by `w` and its bytes were identical for every listing sampled, so it is
+    read once and cached rather than per title.
+-   VidSrc's playlists are **static and tokenless** and every request needs a token:
+    `GET <stream-host>/generate.php?api_token=<api token>` answers a four-hour JWT bound to this
+    client's /24. That token is bound to the address, **not to a title**, so it is kept per
+    stream host and reused while it is live; a 403 from `fetch` mints once more. The player
+    stamps `?token=` onto the master, each rendition and each segment, so `fetch` does too. The
+    stream host wants the **player page** as Referer and answers Cloudflare's "Attention
+    Required" 403 without one, which reads like the source being down; any `/embed/…` path on
+    that host is accepted (verified 2026-12-04), so the Referer can survive a host's rotation.
+    Its chain also has no Authority Key Identifier, hence `https_context()`; connections go
+    through the shared `UpstreamPool` because the player host is read twice and the stream host
+    three times per resolution. Media is MPEG-TS under fake names
+    (`/content/<hash>/<hash>/page-0.html`, served `text/html`), which the proxy rewrites as
+    `.ts`. The API names no caption tracks, so this source contributes none.
+-   A cold VidSrc resolution is **eight serial requests** and measured 1.57–1.70 s from this
+    workstation on 2026-12-04 (vs. 1.78 s before the pool, token reuse and decryptor cache);
+    the walk can be shortened no further because the api token is single-use. Hitting the
+    embed in a burst gets the address rate-limited: every title then answers a gated page and
+    reads as `vidsrc gates … behind its captcha`, which is transient, not a missing source
+    (observed 2026-12-04 after a run of probes). The source is kept only while it resolves
+    inside the owner's three-second bar; if it stops, drop it from `build_registry` rather
+    than adding a retry.
+
 -   A pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>[/<lang>]`. The audio
     track is in the path, not the query, because Remux dedupes a plain-HTTP stream by URL with
     the query stripped and KotoPlay offers sub and dub at the same quality. Proxy tokens carry
@@ -865,17 +885,14 @@ Gotchas worth remembering before editing any of it:
     ```
     📺 1080p • CNO
     🎞️ 1080p • HLS • H.264 • ~5.2 Mbps
-    💾 ~2.79 GB
     ```
 
     The `📺` is the same mark the PenguPlay entries carry (see above); there is no `🛰️ Source:`
-    line because the first line already names the provider.
+    line because the first line already names the provider, and no `💾` line: a file size can
+    only be a bitrate × runtime estimate, so it is not offered.
 
-    Codec comes from the master's `CODECS` (`_codec_name`), bitrate from its `BANDWIDTH`, and
-    the size is an **estimate** — declared bitrate × runtime, marked with `~` because an HLS
-    master states no file length. The runtime is the first rendition's own `#EXTINF` total,
-    which the library reads once per title with the variant list; if that read fails the `💾`
-    line is simply absent rather than the source being lost. The library answers `GET /api/variants/<movie|tv>/…`
+    Codec comes from the master's `CODECS` (`_codec_name`) and bitrate from its `BANDWIDTH`.
+    The library answers `GET /api/variants/<movie|tv>/…`
     with what its own resolution found (so the list cannot disagree with what plays) and a
     pinned rendition is `/play/<kind>/<tmdb>[/<s>/<e>]/<source>/<height>`. CNO only lists
     its 720p-and-up rungs (`CNO_MIN_HEIGHT`); its ladder reaches 144p for the same title and a

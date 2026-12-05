@@ -62,7 +62,7 @@ from providers.cno import Press
 from providers.kotoplay import KotoPlay
 from providers.lemovie import LeMovie
 from providers.movy import Movy
-from providers.vidbolt import VidBolt
+from providers.vidsrc import VidSrc
 
 DEFAULT_PORT = 8789
 # the upstreams hand segments over unevenly (measured 0.9-25 s for the same
@@ -504,7 +504,7 @@ class App:
         self._resolve_miss_ttl = float(
             os.environ.get("PRESS_RESOLVE_MISS_TTL", "120")
         )
-        # A variant list only describes a title — a ladder, a codec, a size —
+        # A variant list only describes a title — a ladder, a codec —
         # and Remux asks for it again every 300 s. Re-resolving here would
         # re-walk and re-probe the upstream for the same numbers, so keep it
         # for hours; PRESS_VARIANT_TTL shortens it if a source starts changing.
@@ -631,7 +631,7 @@ class App:
 
         Resolved through the same providers a play goes through, so the list can
         never disagree with what actually plays: one entry per rendition, with
-        the codec, the size, and the audio track a source can name.
+        the codec and the audio track a source can name.
         """
         media = Media(
             kind="series" if media_type == "tv" else "movie",
@@ -749,7 +749,7 @@ class App:
         mapped to TMDB first, and each source is then asked for its own tracks
         at that coordinate. Those are the files cut for the encode that is
         playing — KotoPlay's next to every episode, CNO's beside each stream,
-        LE-Embed's and Reelix's in their masters — while a track searched for by
+        LE-Embed's in its own master — while a track searched for by
         title was cut for another release and sits tens of seconds off. They are
         handed over as proxied URLs signed with the referer their CDN demands.
 
@@ -1250,8 +1250,8 @@ def parse_args(argv=None):
         default=_env("PRESS_CNO_MEDIA_BASE", default=Press.cno_media_base),
     )
     parser.add_argument(
-        "--vidbolt-base",
-        default=_env("VIDBOLT_BASE", default=VidBolt.base),
+        "--vidsrc-base",
+        default=_env("VIDSRC_BASE", default=VidSrc.base),
     )
     parser.add_argument(
         "--lemovie-base",
@@ -1289,7 +1289,7 @@ def parse_args(argv=None):
 
 
 def build_registry(args, data_dir: Path) -> Registry:
-    """The sources to ask, in order: press mirrors, VidBolt, LE-Embed, Movy, KotoPlay.
+    """The sources to ask, in order: press mirrors, LE-Embed, Movy, VidSrc, KotoPlay.
 
     A source that cannot be built at all (a missing KotoPlay catalogue origin,
     say) is skipped rather than failing the service: the others still have to
@@ -1317,11 +1317,6 @@ def build_registry(args, data_dir: Path) -> Registry:
             ).start()
     except Exception as exc:
         log_fn(f"press unavailable: {type(exc).__name__}: {exc}")
-    if args.vidbolt_base:
-        try:
-            sources.append(VidBolt(base=args.vidbolt_base, timeout=args.timeout))
-        except Exception as exc:
-            log_fn(f"vidbolt unavailable: {type(exc).__name__}: {exc}")
     if args.lemovie_base:
         try:
             sources.append(LeMovie(base=args.lemovie_base, timeout=args.timeout))
@@ -1332,6 +1327,11 @@ def build_registry(args, data_dir: Path) -> Registry:
             sources.append(Movy(api=args.movy_api, timeout=args.timeout))
         except Exception as exc:
             log_fn(f"movy unavailable: {type(exc).__name__}: {exc}")
+    if args.vidsrc_base:
+        try:
+            sources.append(VidSrc(base=args.vidsrc_base, timeout=args.timeout))
+        except Exception as exc:
+            log_fn(f"vidsrc unavailable: {type(exc).__name__}: {exc}")
     if args.anime_catalog_base:
         try:
             kotoplay = KotoPlay(

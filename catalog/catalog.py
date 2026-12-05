@@ -187,14 +187,6 @@ def _rate(bandwidth: int) -> str:
     return f"~{bandwidth / 1_000_000:.1f} Mbps"
 
 
-def _size(size: int) -> str:
-    """An estimated file size (declared bitrate x runtime), at a glance."""
-    if not size:
-        return ""
-    gib = size / (1024 ** 3)
-    return f"~{gib:.2f} GB" if gib >= 1 else f"~{size / (1024 ** 2):.0f} MB"
-
-
 # The living-room boxes this stack is watched on: an Apple TV 4K and a Roku
 # Streambar SE. A source only earns the mark when both play it as-is — H.264 up
 # to 1080p, HEVC up to 4K, no AV1, no Dolby Vision (the Streambar has none, and
@@ -260,7 +252,7 @@ def tv_playable(details: str, avc_level: int = 0, width: int = 0) -> bool:
 def gateway_name(quality: str, source: str, variant: dict) -> str:
     """A gateway source block, in the shape the PenguPlay addon uses.
 
-    PenguPlay puts the details a source is picked by (codec, bitrate, size) on
+    PenguPlay puts the details a source is picked by (codec, bitrate) on
     their own lines; the gateway used to offer nothing but "1080p • CNO". The
     label and movie-title lines PenguPlay leads with are deliberately absent
     from both: Remux already shows the item, and the proxy trims them there.
@@ -281,9 +273,6 @@ def gateway_name(quality: str, source: str, variant: dict) -> str:
     lang = variant.get("lang") or ""
     head = f"{mark}{quality} • {source}" + (f" • {lang}" if lang else "")
     lines = [head, "\U0001f39e\ufe0f " + line]
-    size = _size(variant.get("size") or 0)
-    if size:
-        lines.append(f"\U0001f4be {size}")
     return "\n".join(lines)
 
 
