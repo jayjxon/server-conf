@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+#
+# Forward auth for the host Chromium's noVNC page (chrome.home.DOMAINNAME).
+# Same single-application proxy provider as every other gated host: the outpost
+# resolves the provider by that exact host, and the session cookie is scoped to it.
+version: 1
+metadata:
+    name: 'president-chrome'
+
+entries:
+    - model: authentik_providers_proxy.proxyprovider
+      id: fwd-chrome
+      identifiers:
+          name: 'fwd-chrome'
+      attrs:
+          name: 'fwd-chrome'
+          mode: 'forward_single'
+          external_host: !Format ['https://chrome.home.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://chrome.home.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'chrome-home'
+      attrs:
+          name: 'Chrome (bastion host browser)'
+          slug: 'chrome-home'
+          provider: !KeyOf fwd-chrome
+          meta_launch_url: !Format ['https://chrome.home.%s/vnc.html', !Env DOMAINNAME]
+          meta_description: 'noVNC for the Chromium the Freebuff VM drives'

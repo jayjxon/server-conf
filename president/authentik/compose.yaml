@@ -135,7 +135,8 @@ services:
                  Host(`scraper.${DOMAINNAME}`) ||
                  Host(`watch.${DOMAINNAME}`) ||
                  Host(`cockpit.home.${DOMAINNAME}`) ||
-                 Host(`incus.home.${DOMAINNAME}`)) &&
+                 Host(`incus.home.${DOMAINNAME}`) ||
+                 Host(`chrome.home.${DOMAINNAME}`)) &&
                 PathPrefix(`/outpost.goauthentik.io/`)
             traefik.http.routers.authentik-outpost.priority: 2000
             traefik.http.routers.authentik-outpost.service: authentik-svc
