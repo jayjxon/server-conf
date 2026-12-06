@@ -5,7 +5,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ];
+  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ];
 
   # ---------------------------------------------------------------- boot ----
   boot.loader.systemd-boot.enable = true;

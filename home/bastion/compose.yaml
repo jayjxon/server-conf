@@ -100,6 +100,16 @@ services:
             # list no matter what is set here. Without persistent config the env is
             # authoritative, and this file stays the single source of truth.
             ENABLE_PERSISTENT_CONFIG: "false"
+
+            # Open Terminal runs on the host itself (./openterm.nix), so the backend reaches
+            # it over the bridge gateway rather than a container name. Registration is
+            # server-side: the chat backend calls it, the browser never does. Persistent
+            # config is off above, which makes MACHINE_CONNECTIONS the only source for this
+            # list — an entry added through the UI would be silently ignored.
+            MACHINE_CONNECTIONS: '[{"id":"host","name":"bastion","enabled":true,"url":"http://host.docker.internal:8000","key":"${OPEN_TERMINAL_API_KEY:?see example.env}","auth_type":"bearer","server_type":"open_terminal"}]'
+        extra_hosts:
+            # names the bridge gateway, which is where openterm.nix listens
+            - host.docker.internal:host-gateway
         volumes:
             - ${APP_ROOT}/openwebui:/app/backend/data
         ports:
