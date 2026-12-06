@@ -9,7 +9,7 @@ let
   bastion = pkgs.writeScriptBin "bastion" (builtins.readFile ./bastion.sh);
 in
 {
-  imports = [ ./hardware-configuration.nix ];
+  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./incus-edge.nix ];
 
   # ---------------------------------------------------------------- boot ----
   boot.loader.systemd-boot.enable = true;
@@ -281,6 +281,15 @@ RP
   services.tailscale = {
     enable = true;
     useRoutingFeatures = "server";
+    # Headscale tailnet (connect.DOMAINNAME). --ssh serves tailscale ssh on
+    # this node; the advertised guest subnet makes every port of every VM
+    # reachable from the tailnet (approved once, control-plane side). Clients
+    # must accept routes (`tailscale set --accept-routes`) to use it.
+    extraUpFlags = [
+      "--ssh"
+      "--advertise-routes=10.77.0.0/24"
+      "--login-server=https://connect.DOMAINNAME"
+    ];
   };
 
   # ------------------------------------------------------------ packages ----
