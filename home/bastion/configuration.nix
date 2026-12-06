@@ -9,7 +9,7 @@ let
   bastion = pkgs.writeScriptBin "bastion" (builtins.readFile ./bastion.sh);
 in
 {
-  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./incus-edge.nix ];
+  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ];
 
   # ---------------------------------------------------------------- boot ----
   boot.loader.systemd-boot.enable = true;
@@ -86,10 +86,11 @@ in
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
-    # 22 ssh only. 8443 (incus ui) and 9090 (cockpit) are no longer published: both are
+    # 22 ssh only. 9090 (cockpit) is not published either: it is
     # reached through the traefik stack in ./compose.yaml, which listens on 80/443 and is
     # allowed on tailscale0 alone below. that is what makes every *.home name a
-    # tailnet-only service.
+    # tailnet-only service. 3000 (openwebui) is published by docker and passes without a
+    # rule here; it is the one intentional LAN-facing port on this host.
     allowedTCPPorts = [ 22 ];
     # traefik's entrypoints (./compose.yaml, host networking). the tailnet is the only
     # source: a LAN or internet client resolves the same names to 100.64.0.7 and cannot
@@ -128,42 +129,15 @@ in
   users.users.jj = {
     isNormalUser = true;
     description = "jj";
-    extraGroups = [ "wheel" "libvirtd" "incus-admin" "kvm" "docker" ];
+    extraGroups = [ "wheel" "libvirtd" "kvm" "docker" ];
     # password set with `passwd` on first boot, then removed from
     # server.md; the value is deliberately not in this repository (server.md §9)
     # initialPassword = <redacted>;
   };
 
-  # operator account: drives containers and VMs, cannot touch the host.
-  # deliberately NOT in wheel — no sudo. `incus-admin` is still root-equivalent
-  # *inside* Incus, so the menu is a convenience layer, not a security boundary.
-  users.users.pilot = {
-    isNormalUser = true;
-    description = "operator console";
-    extraGroups = [ "incus-admin" ];
-    # same: set with `passwd`, not committed (server.md §9)
-    # initialPassword = <redacted>;
-  };
-
-  # auto-start the menu for interactive SSH logins only; `BASTION_PLAIN=1`
-  # (or the menu's "shell" entry) drops straight to bash.
-  system.activationScripts.pilotShell = {
-    deps = [ "users" ];
-    text = ''
-      install -d -o pilot -g users -m 0755 /home/pilot
-      cat > /home/pilot/.bashrc <<'RC'
-if [[ $- == *i* && -n ''${SSH_CONNECTION:-} && -z ''${BASTION_PLAIN:-} ]]; then
-  bastion
-fi
-RC
-      # ssh starts a *login* shell, which reads .bash_profile and not .bashrc
-      cat > /home/pilot/.bash_profile <<'RP'
-[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
-RP
-      chown pilot:users /home/pilot/.bashrc /home/pilot/.bash_profile
-      chmod 0644 /home/pilot/.bashrc /home/pilot/.bash_profile
-    '';
-  };
+  # The `pilot` operator account and its incus menu (`system.activationScripts.pilotShell`)
+  # were removed on 2026-12-06 along with incus: the only thing it could drive is docker,
+  # which is reachable from `jj` already. `jj` is the single interactive account.
   security.sudo.wheelNeedsPassword = true;
 
   # ----------------------------------------------------------------- nix ----
@@ -200,20 +174,10 @@ RP
     enable = true;
     qemu.package = pkgs.qemu_kvm;
   };
-  virtualisation.incus = {
-    enable = true;
-    # web UI for instances/storage/networks, served by incusd over https on
-    # 8443 — `core.https_address` is set imperatively, see server.md §13.1
-    ui.enable = true;
-  };
-  # incus logs users in through authentik itself, so the UI's login button goes to the
-  # portal and no browser certificate has to be trusted. The client is `incus-provider` in
-  # president/authentik/blueprints/10-stack.yaml (public, redirect
-  # https://incus.home.<DOMAINNAME>/oidc/callback). Set on the daemon, i.e. host state like
-  # `core.https_address`:
-  #   incus config set oidc.issuer   https://open.<DOMAINNAME>/application/o/incus/
-  #   incus config set oidc.client.id incus
-  #   incus config set oidc.scopes   openid,email,profile
+  # Incus is gone: the one instance (fb-vm) was a throwaway Arch cloud image, and the
+  # services it was going to host now run as compose stacks on this host — the private
+  # freebuff wrapper in /srv/bastion/freebuff and openwebui in ./compose.yaml. Nothing
+  # here needs a hypervisor, so incus.br0 and the advertised guest subnet went with it.
 
   # host control panel: systemd units, journal, browser terminal, storage,
   # network, accounts. The package-update page is inert on NixOS.
@@ -232,8 +196,8 @@ RP
   #
   # The bridge runs as root — this is the admin panel, and a jj-owned bridge would put a sudo
   # password prompt back in front of every privileged page. The trade-off is that a process
-  # on this host can reach 127.0.0.1:9090 without a credential; that is the same residual
-  # trust as `pilot`, which is incus-admin and therefore root-equivalent inside Incus.
+  # on this host can reach 127.0.0.1:9090 without a credential, which is why 9090 stays off
+  # the wire (the firewall opens 22 only).
   services.cockpit = {
     enable = true;
     port = 9090;
@@ -308,12 +272,10 @@ RP
     enable = true;
     useRoutingFeatures = "server";
     # Headscale tailnet (connect.DOMAINNAME). --ssh serves tailscale ssh on
-    # this node; the advertised guest subnet makes every port of every VM
-    # reachable from the tailnet (approved once, control-plane side). Clients
-    # must accept routes (`tailscale set --accept-routes`) to use it.
+    # this node; there is no guest subnet to advertise any more now that incus is
+    # gone, so this node publishes nothing but itself.
     extraUpFlags = [
       "--ssh"
-      "--advertise-routes=10.77.0.0/24"
       "--login-server=https://connect.DOMAINNAME"
     ];
   };
@@ -329,7 +291,7 @@ RP
     gcc gnumake pkg-config
     python3 nodejs go rustc cargo
     restic age
-    incus virtiofsd
+    virtiofsd
     openrgb # case lighting, see case-lights-off above
     gum # used by bastion
     bastion

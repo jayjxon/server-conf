@@ -56,3 +56,39 @@ services:
             # watched by the file provider: home.yaml plus the generated incus.yaml
             - ${APP_ROOT}/rules:/rules
 
+    # Open WebUI in front of the freebuff wrapper. That wrapper is a PRIVATE stack on
+    # this host (/srv/bastion/freebuff — deliberately not in this repo: its image carries
+    # a captured vendor agent prompt and this account's own signed protocol). It never
+    # publishes on the LAN, so this joins its bridge by name: the endpoint stays
+    # http://freebuff:8788/v1 and no request leaves the docker network.
+    #
+    # 3000 is published on every interface on purpose — this is the LAN entry point.
+    # Everything else in this file is tailnet-only; this one is the exception asked for.
+    openwebui:
+        image: ghcr.io/open-webui/open-webui:main
+        container_name: openwebui
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            TZ: ${TZ}
+            # the wrapper is the only backend: it serves /v1/models and
+            # /v1/chat/completions over one freebuff account, and wants the bearer below
+            OPENAI_API_BASE_URL: http://freebuff:8788/v1
+            OPENAI_API_KEY: ${FREEBUFF_WRAPPER_TOKEN:?see example.env}
+            WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?see example.env}
+            # there is no ollama in this tailnet; without this the UI polls for one
+            ENABLE_OLLAMA_API: "false"
+        volumes:
+            - ${APP_ROOT}/openwebui:/app/backend/data
+        ports:
+            - 3000:8080
+        networks:
+            - freebuff
+
+networks:
+    # created by the private freebuff stack. If that stack has not been up yet:
+    #   docker network create freebuff
+    freebuff:
+        external: true
+
