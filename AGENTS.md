@@ -468,6 +468,24 @@ file there keeps serving routers after the compose entry is removed (that is exa
 reverted VPS change did).
 -   `docker compose up -d` does not recreate a container when only a `configs:` payload changed;
 use `up -d --force-recreate traefik`.
+-   **The GPU is host-level, and nothing else gets it.** A GTX 750 Ti (Maxwell, 2 GB) on
+    `legacy_580` (580.196.07) — driver 620 dropped Maxwell — with `hardware.nvidia.open = false`,
+    because the open modules start at Turing. `hardware.graphics.enable = true` is set by hand:
+    with `services.xserver.enable` false nothing else turns it on, and without it
+    `/run/opengl-driver` (the `libEGL_nvidia`/`libGLX_nvidia` a browser needs) does not exist at
+    all — `nvidia-smi` works and GL still does not. `services.xserver.videoDrivers = [ "nvidia" ]`
+    plus `modesetting.enable` bind `/dev/dri/card1` and `/dev/dri/renderD128` to the nvidia
+    driver; nouveau is blacklisted by the module.
+-   A **reboot** is what loads the driver: `modprobe nvidia` before it reads
+    `/run/booted-system/kernel-modules` and cannot succeed, so `nixos-rebuild switch` alone
+    leaves `nvidia-smi` answering `couldn't communicate with the NVIDIA driver`.
+-   **Incus containers cannot share it.** `nvidia.runtime = true` fails in the container's nvidia
+    mount hook, `incus config device add <c> gpu gpu` refuses with `NVIDIA GPU "0000:01:00.0" is
+    missing its UUID`, and `nvidia-container-cli` cannot start at all — NixOS has no
+    `/etc/ld.so.cache`, so it reports `load library failed: libnvidia-ml.so.1`. `unix-char`
+    device nodes start a container that sees `/dev/nvidia*` but has none of the driver's
+    libraries, so there is no GL in it. GPU work belongs on the host; a VM would need VFIO and
+    there is only the one card.
 
 ## What is public
 

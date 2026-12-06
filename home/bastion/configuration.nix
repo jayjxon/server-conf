@@ -20,7 +20,16 @@ in
   boot.tmp.cleanOnBoot = true;
   boot.supportedFilesystems = [ "btrfs" "vfat" ];
 
-  boot.kernelModules = [ "kvm-amd" "vhost_net" "vhost_vsock" ];
+  # the nvidia trio rides here rather than in the gpu block: boot.kernelModules can only be
+  # assigned once, and xserver is off, so nothing else adds them
+  boot.kernelModules = [
+    "kvm-amd"
+    "vhost_net"
+    "vhost_vsock"
+    "nvidia"
+    "nvidia_modeset"
+    "nvidia_drm"
+  ];
   boot.kernel.sysctl = {
     "net.ipv4.ip_forward" = 1;
     "net.ipv6.conf.all.forwarding" = 1;
@@ -29,6 +38,45 @@ in
 
   hardware.enableRedistributableFirmware = true;
   hardware.cpu.amd.updateMicrocode = true;
+
+  # ----------------------------------------------------------------- gpu ----
+  # The GTX 750 Ti is Maxwell, which the 620 branch (26.11's default) dropped, so the host
+  # pins the 580 legacy driver. `open = false` for the same reason: the open kernel modules
+  # start at Turing. Nothing draws to the card — the host is headless — and guests cannot have
+  # it either (below), so this is for processes on the host itself: a browser an agent drives
+  # gets libEGL/libGLX from /run/opengl-driver instead of llvmpipe.
+  #
+  # `nvidia.runtime` is not usable here, although the incus module sets the host up for it
+  # (`libnvidia-container` on the daemon's PATH, `nvidia_uvm` in the module list): the mount
+  # hook dies because nvidia-container-cli resolves the driver through the host's
+  # /etc/ld.so.cache, and NixOS has neither that file nor /sbin/ldconfig, so the container
+  # fails to start (`Failed to run mount hooks`). Its `gpu` device is no good either — incus
+  # wants a GPU UUID, and a Maxwell card reports none (`missing its UUID`). What does work is
+  # the device nodes, so an instance opts in with host state, not repo state:
+  #   for d in nvidia0 nvidiactl nvidia-modeset nvidia-uvm nvidia-uvm-tools; do
+  #     incus config device add <name> "$d" unix-char source=/dev/$d path=/dev/$d
+  #   done
+  # which gets it /proc/driver/nvidia/version but no driver libraries. Containers only — a VM
+  # would need VFIO passthrough, and this is the machine's only GPU.
+  services.xserver.videoDrivers = [ "nvidia" ];
+  hardware.nvidia = {
+    package = config.boot.kernelPackages.nvidiaPackages.legacy_580;
+    open = false;
+    # kernel modesetting: a /dev/dri/cardN from nvidia-drm, which is what EGL/GBM paths want
+    modesetting.enable = true;
+    # the tuning GUI pulls in GTK/X, and nothing here runs a display
+    nvidiaSettings = false;
+  };
+  # the modules themselves are in the boot section at the top of this file (xserver is off,
+  # and nvidia.nix only adds its own `kernelModules` when it is on). `nvidia_uvm` is left out
+  # on purpose: the module softdeps it after udev has created the device nodes. nouveau's
+  # blacklist comes from the module.
+  #
+  # `hardware.graphics.enable` has to be set by hand for the same reason xserver matters:
+  # nothing else turns it on, and without it /run/opengl-driver does not exist, so the driver's
+  # libEGL/libGLX are on nobody's path. That is what a GL client (a browser) needs; nvidia-smi
+  # and the kernel nodes work without it.
+  hardware.graphics.enable = true;
 
   # ------------------------------------------------------------- network ----
   networking.hostName = "bastion";
