@@ -7,10 +7,9 @@
 # records pointing at the node's tailnet address (100.64.0.7), which is unroutable
 # without tailscale.
 #
-# The backends are on loopback of this host: cockpit on 9090 (plain http, no login of its
-# own — see `cockpit-noauth` in ./configuration.nix) and the incus UI on 8443, which is TLS
-# with a self-signed certificate and therefore uses the loose transport below. Nothing here
-# needs the docker socket: the rules are files.
+# The backends are on loopback of this host — cockpit on 9090 (plain http, no login of its
+# own; see `cockpit-noauth` in ./configuration.nix), openwebui's published port on 3000 and the
+# private freebuff wrapper on 8788. Nothing here needs the docker socket: the routes are files.
 name: bastion
 
 services:
@@ -53,7 +52,7 @@ services:
             # acme.json; traefik creates it 0600 itself
             - ${APP_ROOT}/traefik/data:/data
             - ${APP_ROOT}/traefik/logs:/logs
-            # watched by the file provider: home.yaml plus the generated incus.yaml
+            # watched by the file provider: every route under rules/
             - ${APP_ROOT}/rules:/rules
 
     # Open WebUI in front of the freebuff wrapper. That wrapper is a PRIVATE stack on
@@ -79,6 +78,28 @@ services:
             WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?see example.env}
             # there is no ollama in this tailnet; without this the UI polls for one
             ENABLE_OLLAMA_API: "false"
+
+            # Login is authentik's own OIDC client (`chat` in
+            # president/authentik/blueprints/10-stack.yaml), not a forward-auth gate: the app
+            # has to serve its login page and /oauth/oidc/callback itself. WEBUI_URL is what
+            # it builds the redirect from, so it must be the public name or authentik refuses
+            # the callback as an unregistered URI.
+            WEBUI_URL: https://chat.home.${DOMAINNAME}
+            ENABLE_OAUTH_SIGNUP: "true"
+            # 0.13.x names the generic client OAUTH_CLIENT_*; OPENID_* only points at the
+            # discovery document and the callback. The older OPENID_CLIENT_ID names are
+            # ignored by this version, and an unset client id leaves the provider list empty.
+            OAUTH_CLIENT_ID: chat
+            OAUTH_CLIENT_SECRET: ${CHAT_OIDC_CLIENT_SECRET:?see example.env}
+            OAUTH_PROVIDER_NAME: Authentik
+            OAUTH_SCOPES: openid email profile
+            OPENID_PROVIDER_URL: https://open.${DOMAINNAME}/application/o/chat/.well-known/openid-configuration
+            OPENID_REDIRECT_URI: https://chat.home.${DOMAINNAME}/oauth/oidc/callback
+            # 0.13.x stores these in its own database the first time it boots and then prefers
+            # that copy, so a volume created before this env existed keeps an empty provider
+            # list no matter what is set here. Without persistent config the env is
+            # authoritative, and this file stays the single source of truth.
+            ENABLE_PERSISTENT_CONFIG: "false"
         volumes:
             - ${APP_ROOT}/openwebui:/app/backend/data
         ports:

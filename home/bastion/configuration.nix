@@ -4,10 +4,6 @@
 #
 { config, lib, pkgs, ... }:
 
-let
-  # operator control panel, see server.md §13; source kept at /etc/nixos/bastion.sh
-  bastion = pkgs.writeScriptBin "bastion" (builtins.readFile ./bastion.sh);
-in
 {
   imports = [ ./hardware-configuration.nix ./fb-chrome.nix ];
 
@@ -46,18 +42,8 @@ in
   # it either (below), so this is for processes on the host itself: a browser an agent drives
   # gets libEGL/libGLX from /run/opengl-driver instead of llvmpipe.
   #
-  # `nvidia.runtime` is not usable here, although the incus module sets the host up for it
-  # (`libnvidia-container` on the daemon's PATH, `nvidia_uvm` in the module list): the mount
-  # hook dies because nvidia-container-cli resolves the driver through the host's
-  # /etc/ld.so.cache, and NixOS has neither that file nor /sbin/ldconfig, so the container
-  # fails to start (`Failed to run mount hooks`). Its `gpu` device is no good either — incus
-  # wants a GPU UUID, and a Maxwell card reports none (`missing its UUID`). What does work is
-  # the device nodes, so an instance opts in with host state, not repo state:
-  #   for d in nvidia0 nvidiactl nvidia-modeset nvidia-uvm nvidia-uvm-tools; do
-  #     incus config device add <name> "$d" unix-char source=/dev/$d path=/dev/$d
-  #   done
-  # which gets it /proc/driver/nvidia/version but no driver libraries. Containers only — a VM
-  # would need VFIO passthrough, and this is the machine's only GPU.
+  # No container GPU passthrough: with incus gone nothing on this host asks for one, and the
+  # card is the machine's only GPU (a VM would need VFIO passthrough).
   services.xserver.videoDrivers = [ "nvidia" ];
   hardware.nvidia = {
     package = config.boot.kernelPackages.nvidiaPackages.legacy_580;
@@ -293,8 +279,6 @@ in
     restic age
     virtiofsd
     openrgb # case lighting, see case-lights-off above
-    gum # used by bastion
-    bastion
   ];
 
   # -------------------------------------------------------------- locale ----
