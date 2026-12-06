@@ -275,6 +275,32 @@ RP
     "d /srv/vms/images 0755 root root -"
   ];
 
+  # ------------------------------------------------------- case lighting ----
+  # The case lighting is a Corsair iCUE Commander CORE (USB 1b1c:0c1c) that drives the
+  # pump and six fan LEDs. Its firmware restores its own hardware lighting whenever it
+  # loses power, so "off" is re-applied on every boot rather than set once. OpenRGB
+  # writes LED colours only — the Commander's fan curves are untouched — and there is no
+  # motherboard header to set: the Crosshair V Formula-Z predates Aura, so the board
+  # itself has no software-controlled lighting.
+  services.udev.packages = [ pkgs.openrgb ];
+  services.udev.extraRules = ''
+    SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0c1c", MODE="0660", TAG+="uaccess"
+  '';
+  systemd.services.case-lights-off = {
+    description = "Turn off the case lighting (Corsair Commander CORE)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "local-fs.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      # the HID interface appears a moment after udev settles
+      ExecStartPre = "${pkgs.coreutils}/bin/sleep 10";
+      ExecStart = "${pkgs.openrgb}/bin/openrgb -d \"Corsair Commander Core\" -m Direct -c 000000";
+      Restart = "on-failure";
+      RestartSec = 10;
+    };
+  };
+
   # ------------------------------------------------------ remote access -----
   # "server" turns on the forwarding sysctls + firewall handling needed to
   # advertise LAN subnets and act as an exit node.
@@ -304,6 +330,7 @@ RP
     python3 nodejs go rustc cargo
     restic age
     incus virtiofsd
+    openrgb # case lighting, see case-lights-off above
     gum # used by bastion
     bastion
   ];
