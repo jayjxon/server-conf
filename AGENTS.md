@@ -15,6 +15,38 @@ stacks are wired and the rules that keep them consistent — not the specifics o
 -   **Ask before anything destructive or shared**: rewriting published history, force-pushing,
     removing data directories, changing DNS or firewall rules outside this repo.
 
+## What is and is not sensitive here
+
+The repository is **public**. Anything committed is world-readable, and stays that way after a
+later removal: git history keeps it, so deleting a value in a new commit does not unpublish it.
+The only real fixes are rewriting history *and* having GitHub purge the old objects.
+
+**Never in the repo.** These live in a git-ignored `.env` next to each stack, in the host's own
+files, or in `local.nix`:
+
+-   passwords, password hashes and the bastion login (an argon2 digest, `OPENCODE_PASSWORD`, …);
+-   API tokens and keys (`CF_DNS_API_TOKEN`, `OPENCODE_BASIC_AUTH`, `AUTHENTIK_SECRET_KEY`,
+    headplane's cookie secret, headscale's API key, `PENGUPLAY_URL`, …);
+-   OAuth client secrets for every provider (pingvin, headscale, and the proxy providers);
+-   private keys, `.env` files, session databases, and anything a service generated at first
+    start.
+
+`example.env` is the template for `.env`: every value empty, with a comment on how to generate
+it. `server.md` and `/etc/nixos/local.nix` are git-excluded on purpose: they carry host-local
+values and details (including the host's documented credentials) that do not belong in a public
+repo.
+
+**In the repo, and understood to be public.** Not secrets, though some is identifying:
+
+-   `${DOMAINNAME}` placeholders, the stack structure, and every `example.env`;
+-   private ranges that describe docker's own pools (`172.16.0.0/12`, `10.0.0.0/8`,
+    `192.168.0.0/16`) in firewall and trusted-IP rules — these are functional, not identifying;
+-   the GitHub account name `jayjxon`, `/home/jj` paths, and the tailnet address `100.64.0.7`.
+
+Real hostnames and the bastion's LAN address are not committed: write `${DOMAINNAME}`,
+`<app>.home.DOMAINNAME`, or a description instead of an IP in a comment. A new host-local value
+goes in `local.nix` (see `home/bastion/configuration.nix`), never in a tracked file.
+
 ## Telling the owner what happened
 
 The owner often watches from an Apple Watch rather than the terminal. `turnbell-say "…"` —
@@ -80,7 +112,7 @@ least every 30 seconds. Anything that needs longer is either known to be long-ru
     pingvin, static, headscale, crowdsec, exit node).
 -   `home/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
     aria2, cross-seed).
--   `home/bastion/` — the NixOS build/VM host (`HOST-ADDRESS`, `server.md`): its
+-   `home/bastion/` — the NixOS build/VM host (`server.md`): its
     `/etc/nixos` config and the compose stack that serves `*.home.DOMAINNAME`.
 -   `common/` — definitions shared by both: the docker socket proxy and the traefik base.
 -   Each stack has one `compose.yaml` at its root that pulls service directories in with
@@ -409,7 +441,7 @@ own. The docker image is pinned to `0.8.2` and needs headscale >= 0.27 (it reads
 
 ## The bastion stack (`home/bastion`)
 
-`HOST-ADDRESS` runs NixOS. `home/bastion/compose.yaml` holds one container, traefik (host
+The bastion host runs NixOS. `home/bastion/compose.yaml` holds one container, traefik (host
 networking), the edge for `*.home.DOMAINNAME`; OpenCode's web UI is a systemd service on the
 host itself (`home/bastion/opencode.nix`) so the agent can manage the machine. (Incus and
 freebuff were removed; libvirt stays a host service.)

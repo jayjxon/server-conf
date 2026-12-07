@@ -1,9 +1,14 @@
-# bastion (HOST-ADDRESS) — /etc/nixos/configuration.nix, copied from the host on
+# bastion — /etc/nixos/configuration.nix, copied from the host on
 # 2026-12-05. The only redaction is each account's initial password: set them with
 # `passwd` after a rebuild, or the accounts come up without one.
 #
 { config, lib, pkgs, ... }:
 
+let
+  # The domain is host-local: local.nix (git-excluded) is a plain string with the real
+  # value, and the fallback only keeps evaluation working on a machine without it.
+  domain = if builtins.pathExists ./local.nix then import ./local.nix else "example.invalid";
+in
 {
   imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ./mcp-servers.nix ./opencode.nix ];
 
@@ -195,7 +200,7 @@
         # the listener speaks plain http, so the browser's origin is not the one cockpit
         # derives from the request: without this the shell's socket is refused with
         # "received request from bad Origin" (with it the handshake answers 101)
-        Origins = lib.mkForce "https://cockpit.home.DOMAINNAME";
+        Origins = lib.mkForce "https://cockpit.home.${domain}";
         # what traefik actually terminated, so cookies and redirects are built for https.
         # the CSP still names ws://, but it also carries 'self', which covers wss on an
         # https page — verified on the wire.
@@ -256,12 +261,12 @@
   services.tailscale = {
     enable = true;
     useRoutingFeatures = "server";
-    # Headscale tailnet (connect.DOMAINNAME). --ssh serves tailscale ssh on
+    # Headscale tailnet. --ssh serves tailscale ssh on
     # this node; there is no guest subnet to advertise any more now that incus is
     # gone, so this node publishes nothing but itself.
     extraUpFlags = [
       "--ssh"
-      "--login-server=https://connect.DOMAINNAME"
+      "--login-server=https://connect.${domain}"
     ];
   };
 

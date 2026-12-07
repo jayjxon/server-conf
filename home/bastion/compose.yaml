@@ -1,4 +1,4 @@
-# bastion (HOST-ADDRESS) — the edge for the home services.
+# bastion — the edge for the home services.
 #
 # traefik runs with host networking so its entrypoints sit in the host's netns and the
 # NixOS firewall decides who may reach them. That firewall allows 80/443 on tailscale0
