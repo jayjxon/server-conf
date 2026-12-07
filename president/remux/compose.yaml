@@ -4,7 +4,7 @@ services:
     # bundled web client. It is public-facing on its own hostname and its own
     # login is the gate.
     remux:
-        image: ghcr.io/jayjxon/remux:item-media-sources
+        image: ghcr.io/lostb1t/remux:0.43.2
         container_name: remux
         restart: unless-stopped
         security_opt:
