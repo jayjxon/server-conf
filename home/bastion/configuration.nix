@@ -5,7 +5,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ./mcp-servers.nix ];
+  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ./mcp-servers.nix ./opencode.nix ];
 
   # ---------------------------------------------------------------- boot ----
   boot.loader.systemd-boot.enable = true;
@@ -72,11 +72,10 @@
   networking.nftables.enable = true;
   networking.firewall = {
     enable = true;
-    # 22 ssh only. 9090 (cockpit) is not published either: it is
+    # 22 ssh only. 9090 (cockpit) and 4096 (opencode) are not published either: both are
     # reached through the traefik stack in ./compose.yaml, which listens on 80/443 and is
     # allowed on tailscale0 alone below. that is what makes every *.home name a
-    # tailnet-only service. 3000 (openwebui) is published by docker and passes without a
-    # rule here; it is the one intentional LAN-facing port on this host.
+    # tailnet-only service.
     allowedTCPPorts = [ 22 ];
     # traefik's entrypoints (./compose.yaml, host networking). the tailnet is the only
     # source: a LAN or internet client resolves the same names to 100.64.0.7 and cannot

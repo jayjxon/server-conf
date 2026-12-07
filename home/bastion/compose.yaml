@@ -8,9 +8,10 @@
 # without tailscale.
 #
 # The backends are on loopback of this host — cockpit on 9090 (plain http, no login of its
-# own; see `cockpit-noauth` in ./configuration.nix) and opencode's web UI on 4096. Nothing
-# publishes on the LAN: the routes are a compose config, and traefik (host network) is the
-# only thing that can reach either backend.
+# own; see `cockpit-noauth` in ./configuration.nix) and opencode's web UI on 4096, which
+# runs as a systemd service on the host itself (./opencode.nix) so the agent can manage the
+# machine. Nothing publishes on the LAN: the routes are a compose config, and traefik (host
+# network) is the only thing that can reach either backend.
 name: bastion
 
 services:
@@ -60,36 +61,6 @@ services:
             - source: home-rules
               target: /rules/home.yaml
               mode: 0444
-
-    # OpenCode's own web UI (`opencode serve`), behind authentik's forward auth.
-    #
-    # OpenCode has no OIDC support: `opencode serve` always requires its own server
-    # password for API calls, and the web client would otherwise show a password prompt.
-    # So authentik's forward auth is the real login, and a headers middleware hands the
-    # backend the Basic credential on the way through — the browser never sees it. The
-    # server listens on loopback only, so traefik is the only client that can reach it.
-    #
-    # Data is the session database; config is the global opencode.json. The workspace is
-    # the directory the UI's "Add project" can browse and edit — mount more host paths
-    # here if it should reach them.
-    opencode:
-        image: ghcr.io/anomalyco/opencode:2.4.5
-        container_name: opencode
-        restart: unless-stopped
-        security_opt:
-            - no-new-privileges:true
-        command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
-        environment:
-            TZ: ${TZ}
-            OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?see example.env}
-        volumes:
-            - ${APP_ROOT}/opencode/data:/root/.local/share/opencode
-            - ${APP_ROOT}/opencode/config:/root/.config/opencode
-            - ${APP_ROOT}/opencode/workspace:/workspace
-        working_dir: /workspace
-        ports:
-            # loopback only: traefik has the host network, nothing else may reach it
-            - 127.0.0.1:4096:4096
 
 configs:
     home-rules:
@@ -237,7 +208,7 @@ configs:
                             servers:
                                 - url: http://127.0.0.1:6080
 
-                    # opencode serve, published on loopback by the service above
+                    # the host's opencode.service, listening on loopback
                     opencode:
                         loadBalancer:
                             servers:
