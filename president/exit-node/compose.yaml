@@ -36,6 +36,13 @@ services:
             # preauth-key registration that also sends --advertise-tags.
             TS_AUTHKEY: ${HEADSCALE_EXIT_NODE_AUTHKEY:-}
             TS_EXTRA_ARGS: --advertise-exit-node --login-server https://connect.${DOMAINNAME}
+            # pin the UDP port. left to itself tailscaled tries 41641, and when that
+            # is briefly taken it picks a random port - which then needs its own
+            # ingress rule in the OCI security list (the host's ts-input follows the
+            # port, but the cloud firewall does not). 41641 is the port the list
+            # already allows (::/0), plus 0.0.0.0/0 for it: direct exit-node traffic
+            # instead of the DERP relay.
+            TS_TAILSCALED_EXTRA_ARGS: --port=41641
             TS_HOSTNAME: outside
             TS_STATE_DIR: /var/lib/tailscale
             TS_USERSPACE: false
