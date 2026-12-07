@@ -445,7 +445,8 @@ after the authentik login. `OPENCODE_PASSWORD` and `OPENCODE_BASIC_AUTH` in
 base64 of `opencode:<password>`.
 -   **OpenCode runs on the host, not in a container**, so the agent gets the host's tools and
 the repo: `opencode.nix` runs `pkgs.opencode serve` as `jj` with `HOME=/home/jj`, puts
-`/run/current-system/sw/bin` on the service PATH, and grants `jj` passwordless sudo
+`/run/wrappers/bin` ahead of the system profile on the service PATH (wrappers first, or
+`sudo` resolves to the non-setuid binary and fails), and grants `jj` passwordless sudo
 (`security.sudo.extraRules`) so it can run `nixos-rebuild` and install system packages. State
 is `~/.local/share/opencode`, config `~/.config/opencode`, and the repo is cloned at
 `~/projects/server-conf` and registered as a project. The package version follows the

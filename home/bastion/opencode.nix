@@ -28,9 +28,11 @@ in
       # same ones a login shell sees
       HOME = "/home/jj";
       SHELL = "/run/current-system/sw/bin/bash";
-      # the system profile is the PATH a login gets, so `nixos-rebuild`, `nix`, `gh` and
-      # everything else the host offers are reachable from the agent's shells
-      PATH = lib.mkForce "/run/current-system/sw/bin:/run/wrappers/bin";
+      # the login PATH, wrappers first: /run/current-system/sw/bin holds the unwrapped
+      # binaries, and sudo there is not setuid ("must be owned by uid 0 and have the
+      # setuid bit set"). /run/wrappers/bin is where NixOS puts the setuid wrappers, so
+      # it has to come first or the agent cannot sudo.
+      PATH = lib.mkForce "/run/wrappers/bin:/run/current-system/sw/bin";
     };
 
     serviceConfig = {
