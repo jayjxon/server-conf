@@ -93,7 +93,6 @@ services:
             AUTHENTIK_DISCORD_CLIENT_SECRET: ${AUTHENTIK_DISCORD_CLIENT_SECRET:-}
             PINGVIN_OIDC_CLIENT_SECRET: ${PINGVIN_OIDC_CLIENT_SECRET:?generate one, see example.env}
             HEADSCALE_OIDC_CLIENT_SECRET: ${HEADSCALE_OIDC_CLIENT_SECRET:?generate one, see example.env}
-            CHAT_OIDC_CLIENT_SECRET: ${CHAT_OIDC_CLIENT_SECRET:?generate one, see example.env}
         volumes:
             - ${APP_ROOT}/authentik/media:/media
             - ${APP_ROOT}/authentik/certs:/certs
@@ -136,7 +135,8 @@ services:
                  Host(`scraper.${DOMAINNAME}`) ||
                  Host(`watch.${DOMAINNAME}`) ||
                  Host(`cockpit.home.${DOMAINNAME}`) ||
-                 Host(`chrome.home.${DOMAINNAME}`)) &&
+                 Host(`chrome.home.${DOMAINNAME}`) ||
+                 Host(`opencode.home.${DOMAINNAME}`)) &&
                 PathPrefix(`/outpost.goauthentik.io/`)
             traefik.http.routers.authentik-outpost.priority: 2000
             traefik.http.routers.authentik-outpost.service: authentik-svc

@@ -5,7 +5,7 @@
 { config, lib, pkgs, ... }:
 
 {
-  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ];
+  imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ./mcp-servers.nix ];
 
   # ---------------------------------------------------------------- boot ----
   boot.loader.systemd-boot.enable = true;
@@ -276,6 +276,9 @@
     xorriso cdrtools dvdplusrwtools cdrdao ffmpeg
     gcc gnumake pkg-config
     python3 nodejs go rustc cargo
+    # gh auths from root's own credentials file (~/.config/gh/hosts.yml, 0600), so the
+    # GitHub token is never in a container env or a compose file
+    gh
     restic age
     virtiofsd
     openrgb # case lighting, see case-lights-off above

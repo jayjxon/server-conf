@@ -8,8 +8,9 @@
 # without tailscale.
 #
 # The backends are on loopback of this host — cockpit on 9090 (plain http, no login of its
-# own; see `cockpit-noauth` in ./configuration.nix), openwebui's published port on 3000 and the
-# private freebuff wrapper on 8788. Nothing here needs the docker socket: the routes are files.
+# own; see `cockpit-noauth` in ./configuration.nix) and opencode's web UI on 4096. Nothing
+# publishes on the LAN: the routes are a compose config, and traefik (host network) is the
+# only thing that can reach either backend.
 name: bastion
 
 services:
@@ -52,74 +53,192 @@ services:
             # acme.json; traefik creates it 0600 itself
             - ${APP_ROOT}/traefik/data:/data
             - ${APP_ROOT}/traefik/logs:/logs
-            # watched by the file provider: every route under rules/
-            - ${APP_ROOT}/rules:/rules
+        configs:
+            # the file provider does not expand ${...}, so the routes are a compose config:
+            # compose interpolates the values below and mounts the result. A changed rule
+            # needs `up -d --force-recreate traefik` — a plain `up -d` keeps the old file.
+            - source: home-rules
+              target: /rules/home.yaml
+              mode: 0444
 
-    # Open WebUI in front of the freebuff wrapper. That wrapper is a PRIVATE stack on
-    # this host (/srv/bastion/freebuff — deliberately not in this repo: its image carries
-    # a captured vendor agent prompt and this account's own signed protocol). It never
-    # publishes on the LAN, so this joins its bridge by name: the endpoint stays
-    # http://freebuff:8788/v1 and no request leaves the docker network.
+    # OpenCode's own web UI (`opencode serve`), behind authentik's forward auth.
     #
-    # 3000 is published on every interface on purpose — this is the LAN entry point.
-    # Everything else in this file is tailnet-only; this one is the exception asked for.
-    openwebui:
-        image: ghcr.io/open-webui/open-webui:main
-        container_name: openwebui
+    # OpenCode has no OIDC support: `opencode serve` always requires its own server
+    # password for API calls, and the web client would otherwise show a password prompt.
+    # So authentik's forward auth is the real login, and a headers middleware hands the
+    # backend the Basic credential on the way through — the browser never sees it. The
+    # server listens on loopback only, so traefik is the only client that can reach it.
+    #
+    # Data is the session database; config is the global opencode.json. The workspace is
+    # the directory the UI's "Add project" can browse and edit — mount more host paths
+    # here if it should reach them.
+    opencode:
+        image: ghcr.io/anomalyco/opencode:2.4.5
+        container_name: opencode
         restart: unless-stopped
         security_opt:
             - no-new-privileges:true
+        command: ["serve", "--hostname", "0.0.0.0", "--port", "4096"]
         environment:
             TZ: ${TZ}
-            # the wrapper is the only backend: it serves /v1/models and
-            # /v1/chat/completions over one freebuff account, and wants the bearer below
-            OPENAI_API_BASE_URL: http://freebuff:8788/v1
-            OPENAI_API_KEY: ${FREEBUFF_WRAPPER_TOKEN:?see example.env}
-            WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?see example.env}
-            # there is no ollama in this tailnet; without this the UI polls for one
-            ENABLE_OLLAMA_API: "false"
-
-            # Login is authentik's own OIDC client (`chat` in
-            # president/authentik/blueprints/10-stack.yaml), not a forward-auth gate: the app
-            # has to serve its login page and /oauth/oidc/callback itself. WEBUI_URL is what
-            # it builds the redirect from, so it must be the public name or authentik refuses
-            # the callback as an unregistered URI.
-            WEBUI_URL: https://chat.home.${DOMAINNAME}
-            ENABLE_OAUTH_SIGNUP: "true"
-            # 0.13.x names the generic client OAUTH_CLIENT_*; OPENID_* only points at the
-            # discovery document and the callback. The older OPENID_CLIENT_ID names are
-            # ignored by this version, and an unset client id leaves the provider list empty.
-            OAUTH_CLIENT_ID: chat
-            OAUTH_CLIENT_SECRET: ${CHAT_OIDC_CLIENT_SECRET:?see example.env}
-            OAUTH_PROVIDER_NAME: Authentik
-            OAUTH_SCOPES: openid email profile
-            OPENID_PROVIDER_URL: https://open.${DOMAINNAME}/application/o/chat/.well-known/openid-configuration
-            OPENID_REDIRECT_URI: https://chat.home.${DOMAINNAME}/oauth/oidc/callback
-            # 0.13.x stores these in its own database the first time it boots and then prefers
-            # that copy, so a volume created before this env existed keeps an empty provider
-            # list no matter what is set here. Without persistent config the env is
-            # authoritative, and this file stays the single source of truth.
-            ENABLE_PERSISTENT_CONFIG: "false"
-
-            # Open Terminal runs on the host itself (./openterm.nix), so the backend reaches
-            # it over the bridge gateway rather than a container name. Registration is
-            # server-side: the chat backend calls it, the browser never does. Persistent
-            # config is off above, which makes MACHINE_CONNECTIONS the only source for this
-            # list — an entry added through the UI would be silently ignored.
-            MACHINE_CONNECTIONS: '[{"id":"host","name":"bastion","enabled":true,"url":"http://host.docker.internal:8000","key":"${OPEN_TERMINAL_API_KEY:?see example.env}","auth_type":"bearer","server_type":"open_terminal"}]'
-        extra_hosts:
-            # names the bridge gateway, which is where openterm.nix listens
-            - host.docker.internal:host-gateway
+            OPENCODE_PASSWORD: ${OPENCODE_PASSWORD:?see example.env}
         volumes:
-            - ${APP_ROOT}/openwebui:/app/backend/data
+            - ${APP_ROOT}/opencode/data:/root/.local/share/opencode
+            - ${APP_ROOT}/opencode/config:/root/.config/opencode
+            - ${APP_ROOT}/opencode/workspace:/workspace
+        working_dir: /workspace
         ports:
-            - 3000:8080
-        networks:
-            - freebuff
+            # loopback only: traefik has the host network, nothing else may reach it
+            - 127.0.0.1:4096:4096
 
-networks:
-    # created by the private freebuff stack. If that stack has not been up yet:
-    #   docker network create freebuff
-    freebuff:
-        external: true
+configs:
+    home-rules:
+        content: |
+            http:
+                # Forward auth, one middleware per host.
+                #
+                # forwardAuth sends the *auth URL's* Host, not the client's, and the embedded
+                # outpost picks the provider (forward_single) from that Host — it ignores
+                # X-Forwarded-Host. Pointing the address at open.DOMAINNAME made every check
+                # arrive as the portal itself, which has no provider, and every gated host
+                # answered 404. So each address is the app's own name: that hits the
+                # `<app>-outpost` router below (no middleware, priority 2000), which forwards
+                # to the portal with the right Host.
+                middlewares:
+                    authentik-cockpit:
+                        forwardAuth:
+                            address: https://cockpit.home.${DOMAINNAME}/outpost.goauthentik.io/auth/traefik
+                            trustForwardHeader: true
+                            authResponseHeaders:
+                                - X-authentik-username
+                                - X-authentik-groups
+                                - X-authentik-email
+                                - X-authentik-name
+                                - X-authentik-uid
+                                - X-authentik-jwt
+                                - X-authentik-meta-jwks
+                                - X-authentik-meta-outpost
+                                - X-authentik-meta-provider
+                                - X-authentik-meta-app
+                                - X-authentik-meta-version
 
+                    authentik-opencode:
+                        forwardAuth:
+                            address: https://opencode.home.${DOMAINNAME}/outpost.goauthentik.io/auth/traefik
+                            trustForwardHeader: true
+                            authResponseHeaders:
+                                - X-authentik-username
+                                - X-authentik-groups
+                                - X-authentik-email
+                                - X-authentik-name
+                                - X-authentik-uid
+                                - X-authentik-jwt
+                                - X-authentik-meta-jwks
+                                - X-authentik-meta-outpost
+                                - X-authentik-meta-provider
+                                - X-authentik-meta-app
+                                - X-authentik-meta-version
+
+                    # OpenCode's server always requires its own password. The gate above is
+                    # the real login, so hand the backend the credential instead of asking
+                    # the browser for it. This is Basic auth, so the value is the base64 of
+                    # `opencode:<OPENCODE_PASSWORD>` (example.env shows how to make it).
+                    opencode-basic:
+                        headers:
+                            customRequestHeaders:
+                                Authorization: ${OPENCODE_BASIC_AUTH:?see example.env}
+
+                routers:
+                    # the outpost's own endpoints must answer on these hosts as well. A
+                    # forward-auth login comes back to https://<app>/outpost.goauthentik.io/
+                    # callback, which belongs to authentik and not to the app; the Host is
+                    # kept (that is how the outpost picks the provider), so this host's
+                    # traefik reaches the portal over its public URL. No auth middleware on
+                    # these, or the callback would be gated by the login it is completing.
+                    cockpit-outpost:
+                        rule: Host(`cockpit.home.${DOMAINNAME}`) && PathPrefix(`/outpost.goauthentik.io/`)
+                        priority: 2000
+                        entryPoints: [websecure]
+                        service: outpost
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                    cockpit:
+                        rule: Host(`cockpit.home.${DOMAINNAME}`)
+                        entryPoints: [websecure]
+                        middlewares: [authentik-cockpit@file]
+                        service: cockpit
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                    # The host Chromium (fb-chrome.service): noVNC, so the same window an agent
+                    # drives over CDP can be watched and clicked from any tailnet device. No auth
+                    # middleware — the tailnet is the boundary, and a VNC session behind an SSO
+                    # redirect cannot complete its websocket login.
+                    chrome:
+                        rule: Host(`chrome.home.${DOMAINNAME}`)
+                        entryPoints: [websecure]
+                        service: chrome
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                    opencode-outpost:
+                        rule: Host(`opencode.home.${DOMAINNAME}`) && PathPrefix(`/outpost.goauthentik.io/`)
+                        priority: 2000
+                        entryPoints: [websecure]
+                        service: outpost
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                    opencode:
+                        rule: Host(`opencode.home.${DOMAINNAME}`)
+                        entryPoints: [websecure]
+                        # auth first, then the credential injection: the auth check must not
+                        # carry the backend's password
+                        middlewares: [authentik-opencode@file, opencode-basic@file]
+                        service: opencode
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
+                services:
+                    # the portal, reached over HTTPS with the original Host header kept, so
+                    # its authentik-outpost router (matched on every gated host) answers
+                    outpost:
+                        loadBalancer:
+                            servers:
+                                - url: https://open.${DOMAINNAME}
+
+                    # cockpit speaks plain http here: its authless listener is cockpit-ws in
+                    # --local-session mode, which implies --no-tls. authentik is the only
+                    # authenticator, so nothing about the hop carries a credential.
+                    cockpit:
+                        loadBalancer:
+                            servers:
+                                - url: http://127.0.0.1:9090
+
+                    # novnc proxy -> x11vnc -> the Chromium window on :99
+                    chrome:
+                        loadBalancer:
+                            servers:
+                                - url: http://127.0.0.1:6080
+
+                    # opencode serve, published on loopback by the service above
+                    opencode:
+                        loadBalancer:
+                            servers:
+                                - url: http://127.0.0.1:4096

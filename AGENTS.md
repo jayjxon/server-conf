@@ -409,9 +409,9 @@ own. The docker image is pinned to `0.8.2` and needs headscale >= 0.27 (it reads
 
 ## The bastion stack (`home/bastion`)
 
-`HOST-ADDRESS` runs NixOS with docker enabled for exactly one stack: traefik, with host
-networking, which is the edge for `*.home.DOMAINNAME`. Nothing else moves there yet (incus and
-libvirt stay host services).
+`HOST-ADDRESS` runs NixOS with docker enabled for the stacks in `home/bastion/compose.yaml`:
+traefik, with host networking, which is the edge for `*.home.DOMAINNAME`, and opencode's web UI
+behind it. (Incus and freebuff were removed; libvirt stays a host service.)
 
 -   **It is tailnet-only by construction.** The NixOS firewall allows TCP `80`/`443` on
     `tailscale0` and nothing else (`configuration.nix`), and the names resolve to the node's
@@ -428,13 +428,20 @@ to the portal with the right `Host`.
 -   That passthrough router is also what makes the login **finish**: the outpost redirects the
 browser back to `https://<app>/outpost.goauthentik.io/callback`, and without it cockpit answers
 that path with its own gate and the browser loops.
--   The president stack's `authentik-outpost` router lists the two `home.` hosts, because the
-bastion's auth check and callback both arrive there with `Host: <app>.home.DOMAINNAME`.
--   Backends are on loopback: the incus UI serves TLS with its own self-signed certificate
-(`https://127.0.0.1:8443`, the one `insecureSkipVerify` transport), while cockpit answers plain
-`http://127.0.0.1:9090` because its authless listener implies `--no-tls`. The public certificate
-comes from the Cloudflare DNS-01 challenge — the names resolve to a tailnet address, so HTTP-01
-cannot be answered.
+-   The president stack's `authentik-outpost` router lists the `home.` hosts (cockpit, chrome,
+opencode), because the bastion's auth check and callback both arrive there with
+`Host: <app>.home.DOMAINNAME`.
+-   Backends are on loopback: cockpit answers plain `http://127.0.0.1:9090` because its
+authless listener implies `--no-tls`, and opencode listens on `127.0.0.1:4096`. The public
+certificate comes from the Cloudflare DNS-01 challenge — the names resolve to a tailnet
+address, so HTTP-01 cannot be answered.
+-   **OpenCode has no OIDC support**, so its web UI uses the forward-auth gate and nothing
+else: `opencode serve` always requires its own server password for API calls, and the web
+client would show a password prompt. A `headers` middleware (`opencode-basic`) injects
+`Authorization: Basic …` on the way to the backend, so the browser goes straight into the app
+after the authentik login. `OPENCODE_PASSWORD` and `OPENCODE_BASIC_AUTH` in
+`/srv/bastion/.env` are the two halves of that credential and must agree; the header is
+base64 of `opencode:<password>`. The port is published on loopback only.
 -   **cockpit has no login of its own; the forward-auth gate is its only authenticator.** The
 module's socket-activated `cockpit-tls` always renders the PAM login page, so `configuration.nix`
 never starts that socket and runs `cockpit-ws --local-session=<bridge>` instead: it serves the

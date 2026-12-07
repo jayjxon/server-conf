@@ -38,7 +38,9 @@ in
     '';
 
     environment = {
-      HOME = stateDir;
+      # jj's own home, not the state dir: gh and git then read and write the same
+      # credentials the human login uses (~/.config/gh, ~/.gitconfig)
+      HOME = "/home/jj";
       # the shell the agent gets: bash from the system profile, so `nix run`, `nix-shell`
       # and the rest of the host setup behave as they do for a human
       SHELL = "/run/current-system/sw/bin/bash";
@@ -47,7 +49,9 @@ in
     # the key lives in the same file the compose stack reads, so the two cannot drift
     serviceConfig = {
       Type = "simple";
-      User = "root";
+      # the interactive account, so anything the agent creates stays jj-owned and the
+      # human can edit it without sudo. jj is in wheel, docker and libvirtd.
+      User = "jj";
       WorkingDirectory = stateDir;
       StateDirectory = "open-terminal";
       StateDirectoryMode = "0700";
