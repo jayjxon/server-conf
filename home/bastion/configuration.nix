@@ -85,7 +85,10 @@ in
     # traefik's entrypoints (./compose.yaml, host networking). the tailnet is the only
     # source: a LAN or internet client resolves the same names to 100.64.0.7 and cannot
     # route there.
-    interfaces."tailscale0".allowedTCPPorts = [ 80 443 ];
+    # 19988 is browse's relay (relays/19988/relay.json under ~/.local/state/browse), which
+    # a browser on another computer pairs against: browse install --remote prints this
+    # host as the relay address. Without it the pairing times out.
+    interfaces."tailscale0".allowedTCPPorts = [ 80 443 19988 ];
     # required for tailscale subnet routing / exit node duty
     checkReversePath = false;
   };
@@ -286,6 +289,9 @@ in
     restic age
     virtiofsd
     openrgb # case lighting, see case-lights-off above
+    # the browse MCP server (./browse.nix); its relay port is opened on tailscale0
+    # in networking.firewall above
+    (callPackage ./browse.nix { })
   ];
 
   # -------------------------------------------------------------- locale ----
