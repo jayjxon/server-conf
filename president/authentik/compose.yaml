@@ -93,6 +93,7 @@ services:
             AUTHENTIK_DISCORD_CLIENT_SECRET: ${AUTHENTIK_DISCORD_CLIENT_SECRET:-}
             PINGVIN_OIDC_CLIENT_SECRET: ${PINGVIN_OIDC_CLIENT_SECRET:?generate one, see example.env}
             HEADSCALE_OIDC_CLIENT_SECRET: ${HEADSCALE_OIDC_CLIENT_SECRET:?generate one, see example.env}
+            PTERODACTYL_OIDC_CLIENT_SECRET: ${PTERODACTYL_OIDC_CLIENT_SECRET:?generate one, see example.env}
         volumes:
             - ${APP_ROOT}/authentik/media:/media
             - ${APP_ROOT}/authentik/certs:/certs

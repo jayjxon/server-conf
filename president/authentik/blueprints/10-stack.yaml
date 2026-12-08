@@ -304,6 +304,24 @@ entries:
     # on the panel (tailnet address, the panel is not public). client id and
     # secret go into the extension's admin settings; the secret is in .env.
     # -------------------------------------------------------------------------
+    # authentik's stock email mapping hardcodes "email_verified": False, and the
+    # panel's SSO extension only links an existing account by a *verified* email
+    # (otherwise every login comes back sso_error=unlinked). This provider gets its
+    # own mapping: the address comes from the GitHub source, which owns it.
+    - model: authentik_providers_oauth2.scopemapping
+      id: pterodactyl-email-mapping
+      identifiers:
+          name: 'pterodactyl-email'
+      attrs:
+          name: 'pterodactyl-email'
+          scope_name: 'email'
+          description: 'email, with email_verified true when one is set'
+          expression: |
+              return {
+                  "email": request.user.email,
+                  "email_verified": request.user.email != "",
+              }
+
     - model: authentik_providers_oauth2.oauth2provider
       id: pterodactyl-provider
       identifiers:
@@ -326,7 +344,7 @@ entries:
                 url: 'http://100.64.0.1:8080/extensions/sso/authentik/callback'
           property_mappings:
               - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-openid']]
-              - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-email']]
+              - !KeyOf pterodactyl-email-mapping
               - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-profile']]
 
     - model: authentik_core.application
