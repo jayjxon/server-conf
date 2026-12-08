@@ -79,7 +79,8 @@ in
     # 19988 is browse's relay (relays/19988/relay.json under ~/.local/state/browse), which
     # a browser on another computer pairs against: browse install --remote prints this
     # host as the relay address. Without it the pairing times out.
-    interfaces."tailscale0".allowedTCPPorts = [ 80 443 19988 ];
+    # 39271 is the separate Focus relay; apply the same tailnet-only rule.
+    interfaces."tailscale0".allowedTCPPorts = [ 80 443 19988 39271 ];
     # required for tailscale subnet routing / exit node duty
     checkReversePath = false;
   };
