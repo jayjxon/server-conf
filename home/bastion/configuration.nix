@@ -118,7 +118,14 @@ in
     # password set with `passwd` on first boot, then removed from
     # server.md; the value is deliberately not in this repository (server.md §9)
     # initialPassword = <redacted>;
+    # fish is the interactive shell, for ssh logins and the console autologin below.
+    # useBabelfish keeps POSIX-ish one-liners (`ssh bastion 'VAR=x cmd'`, `export ...`)
+    # working for tools that assume a sh-compatible login shell. root stays on bash,
+    # so system scripts and `sudo -i` are unaffected.
+    shell = pkgs.fish;
   };
+  programs.fish.enable = true;
+  programs.fish.useBabelfish = true;
 
   # The `pilot` operator account and its incus menu (`system.activationScripts.pilotShell`)
   # were removed on 2026-12-06 along with incus: the only thing it could drive is docker,

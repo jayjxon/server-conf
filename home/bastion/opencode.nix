@@ -12,6 +12,8 @@
 
 let
   port = 4096;
+  # the web UI's terminal daemon; see ./opencode-pty.nix for why it needs packaging
+  opencodePty = pkgs.callPackage ./opencode-pty.nix { };
 in
 {
   # `opencode` on the login PATH as well, so the human can run it in a shell
@@ -28,6 +30,9 @@ in
       # same ones a login shell sees
       HOME = "/home/jj";
       SHELL = "/run/current-system/sw/bin/bash";
+      # the embedded pty daemon is a generic glibc binary that cannot start on NixOS;
+      # this points the server at the packaged one instead (see opencode-pty.nix)
+      OPENCODE_PTY_BIN = "${opencodePty}/bin/opencode-pty";
       # the login PATH, wrappers first: /run/current-system/sw/bin holds the unwrapped
       # binaries, and sudo there is not setuid ("must be owned by uid 0 and have the
       # setuid bit set"). /run/wrappers/bin is where NixOS puts the setuid wrappers, so
