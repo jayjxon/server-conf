@@ -24,26 +24,37 @@ let
     set -eu
     export DISPLAY=:99
     export XDG_RUNTIME_DIR=/tmp/fb-chrome-runtime
+    # The host keeps UTC, but the browser should report the zone its human lives in:
+    # a UTC clock (and a C locale) on a US residential IP is a classic automation signal.
+    # TZ is what Chrome's JS Date and Intl use; LANG feeds the default languages.
+    export TZ=America/New_York
+    export LANG=en_US.UTF-8
     # novnc's proxy script shells out to ps
     export PATH=${lib.makeBinPath [ pkgs.procps pkgs.coreutils ]}:$PATH
     mkdir -p "$XDG_RUNTIME_DIR" /home/jj/fb-chrome/profile
     chmod 700 "$XDG_RUNTIME_DIR"
 
     # -dpi 96 keeps the screenshot 1:1 with the viewport Chrome reports
-    ${pkgs.xvfb}/bin/Xvfb :99 -screen 0 1600x1000x24 -dpi 96 -nolisten tcp -ac +extension GLX +render -noreset &
+    ${pkgs.xvfb}/bin/Xvfb :99 -screen 0 1920x1080x24 -dpi 96 -nolisten tcp -ac +extension GLX +render -noreset &
     XVFB_PID=$!
     for _ in $(seq 1 100); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
 
     ${pkgs.openbox}/bin/openbox --sm-disable &
     OB_PID=$!
 
+    # --ignore-gpu-blocklist: with no GPU driver the GPU process was blocklisted after
+    # crashes and WebGL disappeared entirely - itself a bot tell. This keeps ANGLE over
+    # Mesa llvmpipe, which reads like an ordinary software-rendered Linux desktop.
     ${pkgs.chromium}/bin/chromium \
       --user-data-dir=/home/jj/fb-chrome/profile \
       --no-first-run --no-default-browser-check \
       --disable-dev-shm-usage --disable-features=Translate \
+      --lang=en-US --accept-lang=en-US,en \
+      --disable-blink-features=AutomationControlled \
+      --ignore-gpu-blocklist \
       --remote-debugging-port=${toString cdpPort} \
       --remote-allow-origins="*" \
-      --window-position=0,0 --window-size=1600,1000 \
+      --window-position=0,0 --window-size=1920,1080 \
       --password-store=basic --use-mock-keychain \
       about:blank &
     CHROME_PID=$!
