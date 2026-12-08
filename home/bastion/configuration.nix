@@ -147,8 +147,24 @@ in
   };
   nix.gc = {
     automatic = true;
-    dates = "weekly";
-    options = "--delete-older-than 30d";
+    # daily is cheap and keeps the store small between upgrades
+    dates = "daily";
+    # a week of generations is plenty with an update every other day;
+    # systemd-boot already keeps at most 20 entries (configurationLimit above)
+    options = "--delete-older-than 7d";
+  };
+  # unattended upgrades: nixos-unstable moves constantly, so pull it every other
+  # day (odd days of the month) around 04:00, with up to an hour of jitter.
+  # operation stays "switch", so services restart, but allowReboot = false means
+  # nothing reboots itself - a kernel change only takes effect at the next reboot.
+  system.autoUpgrade = {
+    enable = true;
+    dates = "*-*-1/2 04:00";
+    randomizedDelaySec = "1h";
+    allowReboot = false;
+    # the host is always on, so there is nothing to catch up on - and a
+    # catch-up run would fire an upgrade right after the timer is first enabled
+    persistent = false;
   };
 
   # ------------------------------------------------------------- storage ----
@@ -328,7 +344,7 @@ in
   # -------------------------------------------------------------- locale ----
   i18n.defaultLocale = "en_US.UTF-8";
   console.keyMap = "us";
-  time.timeZone = "UTC";
+  time.timeZone = "America/New_York";
   documentation.nixos.enable = false;
   services.journald.settings.Journal.SystemMaxUse = "2G";
 
