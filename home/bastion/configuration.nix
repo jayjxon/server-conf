@@ -21,15 +21,12 @@ in
   boot.tmp.cleanOnBoot = true;
   boot.supportedFilesystems = [ "btrfs" "vfat" ];
 
-  # the nvidia trio rides here rather than in the gpu block: boot.kernelModules can only be
-  # assigned once, and xserver is off, so nothing else adds them
+  # the nvidia trio used to ride here; the driver is disabled below (see the gpu
+  # section), so there is nothing to load
   boot.kernelModules = [
     "kvm-amd"
     "vhost_net"
     "vhost_vsock"
-    "nvidia"
-    "nvidia_modeset"
-    "nvidia_drm"
   ];
   boot.kernel.sysctl = {
     "net.ipv4.ip_forward" = 1;
@@ -41,32 +38,26 @@ in
   hardware.cpu.amd.updateMicrocode = true;
 
   # ----------------------------------------------------------------- gpu ----
-  # The GTX 750 Ti is Maxwell, which the 620 branch (26.11's default) dropped, so the host
-  # pins the 580 legacy driver. `open = false` for the same reason: the open kernel modules
-  # start at Turing. Nothing draws to the card — the host is headless — and guests cannot have
-  # it either (below), so this is for processes on the host itself: a browser an agent drives
-  # gets libEGL/libGLX from /run/opengl-driver instead of llvmpipe.
+  # DISABLED on request (2026-12-07): the nvidia kernel module takes a long time to
+  # compile, so nothing here builds or loads it any more. Without it
+  # /run/opengl-driver carries only mesa, which is enough for the headless browser
+  # (Xvfb + llvmpipe). To bring it back, restore the block below and the nvidia trio
+  # in boot.kernelModules.
   #
-  # No container GPU passthrough: with incus gone nothing on this host asks for one, and the
-  # card is the machine's only GPU (a VM would need VFIO passthrough).
-  services.xserver.videoDrivers = [ "nvidia" ];
-  hardware.nvidia = {
-    package = config.boot.kernelPackages.nvidiaPackages.legacy_580;
-    open = false;
-    # kernel modesetting: a /dev/dri/cardN from nvidia-drm, which is what EGL/GBM paths want
-    modesetting.enable = true;
-    # the tuning GUI pulls in GTK/X, and nothing here runs a display
-    nvidiaSettings = false;
-  };
-  # the modules themselves are in the boot section at the top of this file (xserver is off,
-  # and nvidia.nix only adds its own `kernelModules` when it is on). `nvidia_uvm` is left out
-  # on purpose: the module softdeps it after udev has created the device nodes. nouveau's
-  # blacklist comes from the module.
+  # When it was on: the GTX 750 Ti is Maxwell, which the 620 branch dropped, so the
+  # host pinned the 580 legacy driver, `open = false` (the open modules start at
+  # Turing), with modesetting for a /dev/dri/cardN that EGL/GBM paths want.
   #
-  # `hardware.graphics.enable` has to be set by hand for the same reason xserver matters:
-  # nothing else turns it on, and without it /run/opengl-driver does not exist, so the driver's
-  # libEGL/libGLX are on nobody's path. That is what a GL client (a browser) needs; nvidia-smi
-  # and the kernel nodes work without it.
+  # services.xserver.videoDrivers = [ "nvidia" ];
+  # hardware.nvidia = {
+  #   package = config.boot.kernelPackages.nvidiaPackages.legacy_580;
+  #   open = false;
+  #   modesetting.enable = true;
+  #   nvidiaSettings = false;
+  # };
+  #
+  # `hardware.graphics.enable` stays on: it is what puts mesa (and llvmpipe) on a GL
+  # client's path, which the browser needs either way.
   hardware.graphics.enable = true;
 
   # ------------------------------------------------------------- network ----
@@ -132,6 +123,11 @@ in
   # were removed on 2026-12-06 along with incus: the only thing it could drive is docker,
   # which is reachable from `jj` already. `jj` is the single interactive account.
   security.sudo.wheelNeedsPassword = true;
+
+  # physical access: every console getty logs jj in without a password, so a monitor
+  # and keyboard on the machine are enough to get a shell (the host is otherwise
+  # headless and reached over the tailnet)
+  services.getty.autologinUser = "jj";
 
   # ----------------------------------------------------------------- nix ----
   nixpkgs.config.allowUnfree = true;
@@ -250,9 +246,19 @@ in
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
-      # the HID interface appears a moment after udev settles
-      ExecStartPre = "${pkgs.coreutils}/bin/sleep 10";
-      ExecStart = "${pkgs.openrgb}/bin/openrgb -d \"Corsair Commander Core\" -m Direct -c 000000";
+      # the HID interface appears a moment after udev settles, and openrgb exits 0
+      # even when the named device is absent - so wait until it is listed before
+      # writing the colour, and fail loudly if it never shows up.
+      ExecStart = pkgs.writeShellScript "case-lights-off" ''
+        for _ in $(${pkgs.coreutils}/bin/seq 1 30); do
+          if ${pkgs.openrgb}/bin/openrgb -l 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "Corsair Commander Core"; then
+            exec ${pkgs.openrgb}/bin/openrgb -d "Corsair Commander Core" -m Direct -c 000000
+          fi
+          ${pkgs.coreutils}/bin/sleep 2
+        done
+        echo "Corsair Commander Core never appeared" >&2
+        exit 1
+      '';
       Restart = "on-failure";
       RestartSec = 10;
     };

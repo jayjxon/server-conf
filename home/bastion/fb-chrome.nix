@@ -30,7 +30,7 @@ let
     chmod 700 "$XDG_RUNTIME_DIR"
 
     # -dpi 96 keeps the screenshot 1:1 with the viewport Chrome reports
-    ${pkgs.xorg.xvfb}/bin/Xvfb :99 -screen 0 1600x1000x24 -dpi 96 -nolisten tcp -ac +extension GLX +render -noreset &
+    ${pkgs.xvfb}/bin/Xvfb :99 -screen 0 1600x1000x24 -dpi 96 -nolisten tcp -ac +extension GLX +render -noreset &
     XVFB_PID=$!
     for _ in $(seq 1 100); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
 
