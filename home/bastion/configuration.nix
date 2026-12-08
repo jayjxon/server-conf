@@ -239,20 +239,37 @@ in
   services.udev.extraRules = ''
     SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0c1c", MODE="0660", TAG+="uaccess"
   '';
+  # The Commander goes back to its own lighting when the last HID handle closes, so a
+  # one-shot "set black and exit" never sticks. The SDK server keeps the device open and
+  # a client writes the colour into it; the lights stay off while the server runs.
+  systemd.services.openrgb-server = {
+    description = "OpenRGB SDK server holding the case lighting";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "local-fs.target" ];
+    serviceConfig = {
+      Type = "simple";
+      ExecStart = "${pkgs.openrgb}/bin/openrgb --server --server-host 127.0.0.1 --server-port 6742";
+      Restart = "always";
+      RestartSec = 5;
+    };
+  };
+
   systemd.services.case-lights-off = {
     description = "Turn off the case lighting (Corsair Commander CORE)";
     wantedBy = [ "multi-user.target" ];
-    after = [ "local-fs.target" ];
+    after = [ "openrgb-server.service" ];
+    requires = [ "openrgb-server.service" ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
       # the HID interface appears a moment after udev settles, and openrgb exits 0
-      # even when the named device is absent - so wait until it is listed before
-      # writing the colour, and fail loudly if it never shows up.
+      # even when the named device is absent - so wait until the server lists it
+      # before writing the colour, and fail loudly if it never shows up.
       ExecStart = pkgs.writeShellScript "case-lights-off" ''
+        ORGB=${pkgs.openrgb}/bin/openrgb
         for _ in $(${pkgs.coreutils}/bin/seq 1 30); do
-          if ${pkgs.openrgb}/bin/openrgb -l 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "Corsair Commander Core"; then
-            exec ${pkgs.openrgb}/bin/openrgb -d "Corsair Commander Core" -m Direct -c 000000
+          if $ORGB --client 127.0.0.1 -l 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q "Corsair Commander Core"; then
+            exec $ORGB --client 127.0.0.1 -d "Corsair Commander Core" -m Direct -c 000000
           fi
           ${pkgs.coreutils}/bin/sleep 2
         done
