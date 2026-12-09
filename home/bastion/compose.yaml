@@ -15,6 +15,22 @@
 name: bastion
 
 services:
+    # LubeLogger (vehicle maintenance/fuel tracker) — trial install 2026-12-08.
+    # SQLite on /App/data; loopback-only publish, reached via traefik below.
+    lubelogger:
+        image: ghcr.io/hargata/lubelogger:latest
+        container_name: lubelogger
+        restart: unless-stopped
+        environment:
+            TZ: ${TZ}
+            LC_ALL: en_US.UTF-8
+            LANG: en_US.UTF-8
+        volumes:
+            - ${APP_ROOT}/lubelogger/data:/App/data
+            - ${APP_ROOT}/lubelogger/keys:/root/.aspnet/DataProtection-Keys
+        ports:
+            - "127.0.0.1:8090:8080"
+
     traefik:
         image: traefik:3.7.19
         container_name: traefik
@@ -114,6 +130,16 @@ configs:
                                 - main: home.${DOMAINNAME}
                                   sans: ['*.home.${DOMAINNAME}']
 
+                    lubelogger:
+                        rule: Host(`lubelogger.home.${DOMAINNAME}`)
+                        entryPoints: [websecure]
+                        service: lubelogger
+                        tls:
+                            certResolver: le
+                            domains:
+                                - main: home.${DOMAINNAME}
+                                  sans: ['*.home.${DOMAINNAME}']
+
                     opencode:
                         rule: Host(`opencode.home.${DOMAINNAME}`)
                         entryPoints: [websecure]
@@ -144,3 +170,8 @@ configs:
                         loadBalancer:
                             servers:
                                 - url: http://127.0.0.1:4096
+
+                    lubelogger:
+                        loadBalancer:
+                            servers:
+                                - url: http://127.0.0.1:8090
