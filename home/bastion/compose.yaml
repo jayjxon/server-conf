@@ -66,81 +66,25 @@ configs:
     home-rules:
         content: |
             http:
-                # Forward auth, one middleware per host.
-                #
-                # forwardAuth sends the *auth URL's* Host, not the client's, and the embedded
-                # outpost picks the provider (forward_single) from that Host — it ignores
-                # X-Forwarded-Host. Pointing the address at open.DOMAINNAME made every check
-                # arrive as the portal itself, which has no provider, and every gated host
-                # answered 404. So each address is the app's own name: that hits the
-                # `<app>-outpost` router below (no middleware, priority 2000), which forwards
-                # to the portal with the right Host.
                 middlewares:
-                    authentik-cockpit:
-                        forwardAuth:
-                            address: https://cockpit.home.${DOMAINNAME}/outpost.goauthentik.io/auth/traefik
-                            trustForwardHeader: true
-                            authResponseHeaders:
-                                - X-authentik-username
-                                - X-authentik-groups
-                                - X-authentik-email
-                                - X-authentik-name
-                                - X-authentik-uid
-                                - X-authentik-jwt
-                                - X-authentik-meta-jwks
-                                - X-authentik-meta-outpost
-                                - X-authentik-meta-provider
-                                - X-authentik-meta-app
-                                - X-authentik-meta-version
-
-                    authentik-opencode:
-                        forwardAuth:
-                            address: https://opencode.home.${DOMAINNAME}/outpost.goauthentik.io/auth/traefik
-                            trustForwardHeader: true
-                            authResponseHeaders:
-                                - X-authentik-username
-                                - X-authentik-groups
-                                - X-authentik-email
-                                - X-authentik-name
-                                - X-authentik-uid
-                                - X-authentik-jwt
-                                - X-authentik-meta-jwks
-                                - X-authentik-meta-outpost
-                                - X-authentik-meta-provider
-                                - X-authentik-meta-app
-                                - X-authentik-meta-version
-
-                    # OpenCode's server always requires its own password. The gate above is
-                    # the real login, so hand the backend the credential instead of asking
-                    # the browser for it. This is Basic auth, so the value is the base64 of
-                    # `opencode:<OPENCODE_PASSWORD>` (example.env shows how to make it).
+                    # OpenCode's server always requires its own password. The tailnet is
+                    # the only way in (see the top of this file), so hand the backend the
+                    # credential instead of asking the browser for it. This is Basic auth,
+                    # so the value is the base64 of `opencode:<OPENCODE_PASSWORD>`
+                    # (example.env shows how to make it).
                     opencode-basic:
                         headers:
                             customRequestHeaders:
                                 Authorization: ${OPENCODE_BASIC_AUTH:?see example.env}
 
+                # No forward auth here any more: every host is tailnet-only at the
+                # firewall, and the authentik hop was what left the opencode web UI
+                # with CORS failures against open.DOMAINNAME and a stale login state.
+                # The outpost routers and the portal service went with it.
                 routers:
-                    # the outpost's own endpoints must answer on these hosts as well. A
-                    # forward-auth login comes back to https://<app>/outpost.goauthentik.io/
-                    # callback, which belongs to authentik and not to the app; the Host is
-                    # kept (that is how the outpost picks the provider), so this host's
-                    # traefik reaches the portal over its public URL. No auth middleware on
-                    # these, or the callback would be gated by the login it is completing.
-                    cockpit-outpost:
-                        rule: Host(`cockpit.home.${DOMAINNAME}`) && PathPrefix(`/outpost.goauthentik.io/`)
-                        priority: 2000
-                        entryPoints: [websecure]
-                        service: outpost
-                        tls:
-                            certResolver: le
-                            domains:
-                                - main: home.${DOMAINNAME}
-                                  sans: ['*.home.${DOMAINNAME}']
-
                     cockpit:
                         rule: Host(`cockpit.home.${DOMAINNAME}`)
                         entryPoints: [websecure]
-                        middlewares: [authentik-cockpit@file]
                         service: cockpit
                         tls:
                             certResolver: le
@@ -149,9 +93,7 @@ configs:
                                   sans: ['*.home.${DOMAINNAME}']
 
                     # The host Chromium (fb-chrome.service): noVNC, so the same window an agent
-                    # drives over CDP can be watched and clicked from any tailnet device. No auth
-                    # middleware — the tailnet is the boundary, and a VNC session behind an SSO
-                    # redirect cannot complete its websocket login.
+                    # drives over CDP can be watched and clicked from any tailnet device.
                     chrome:
                         rule: Host(`chrome.home.${DOMAINNAME}`)
                         entryPoints: [websecure]
@@ -162,23 +104,10 @@ configs:
                                 - main: home.${DOMAINNAME}
                                   sans: ['*.home.${DOMAINNAME}']
 
-                    opencode-outpost:
-                        rule: Host(`opencode.home.${DOMAINNAME}`) && PathPrefix(`/outpost.goauthentik.io/`)
-                        priority: 2000
-                        entryPoints: [websecure]
-                        service: outpost
-                        tls:
-                            certResolver: le
-                            domains:
-                                - main: home.${DOMAINNAME}
-                                  sans: ['*.home.${DOMAINNAME}']
-
                     opencode:
                         rule: Host(`opencode.home.${DOMAINNAME}`)
                         entryPoints: [websecure]
-                        # auth first, then the credential injection: the auth check must not
-                        # carry the backend's password
-                        middlewares: [authentik-opencode@file, opencode-basic@file]
+                        middlewares: [opencode-basic@file]
                         service: opencode
                         tls:
                             certResolver: le
@@ -187,16 +116,8 @@ configs:
                                   sans: ['*.home.${DOMAINNAME}']
 
                 services:
-                    # the portal, reached over HTTPS with the original Host header kept, so
-                    # its authentik-outpost router (matched on every gated host) answers
-                    outpost:
-                        loadBalancer:
-                            servers:
-                                - url: https://open.${DOMAINNAME}
-
                     # cockpit speaks plain http here: its authless listener is cockpit-ws in
-                    # --local-session mode, which implies --no-tls. authentik is the only
-                    # authenticator, so nothing about the hop carries a credential.
+                    # --local-session mode, which implies --no-tls.
                     cockpit:
                         loadBalancer:
                             servers:

@@ -125,19 +125,17 @@ services:
             # the portal and the app forever. Priority beats every app router (the
             # highest of those is 200); the paths never overlap with app content.
             #
-            # the two `home.` hosts are here for the bastion stack (home/bastion): its own
-            # traefik forwards the original Host for both the auth check and the OIDC
-            # callback. Keep this scalar free of comment lines — `>-` folds them into the
+            # the bastion (home/bastion) hosts are no longer gated: they are
+            # tailnet-only at the firewall and carry no forward-auth middleware, so
+            # their names were dropped from this rule on 2026-12-08.
+            # Keep this scalar free of comment lines — `>-` folds them into the
             # rule text, and traefik then drops the router and serves the error page.
             traefik.http.routers.authentik-outpost.rule: >-
                 (Host(`${DOMAINNAME}`) ||
                  Host(`traefik.${DOMAINNAME}`) ||
                  Host(`dispatcharr.${DOMAINNAME}`) ||
                  Host(`scraper.${DOMAINNAME}`) ||
-                 Host(`watch.${DOMAINNAME}`) ||
-                 Host(`cockpit.home.${DOMAINNAME}`) ||
-                 Host(`chrome.home.${DOMAINNAME}`) ||
-                 Host(`opencode.home.${DOMAINNAME}`)) &&
+                 Host(`watch.${DOMAINNAME}`)) &&
                 PathPrefix(`/outpost.goauthentik.io/`)
             traefik.http.routers.authentik-outpost.priority: 2000
             traefik.http.routers.authentik-outpost.service: authentik-svc

@@ -504,57 +504,32 @@ entries:
           meta_description: 'Tailnet machines, keys and policy'
 
     # -------------------------------------------------------------------------
-    # the home services on bastion (home/bastion), routed by president traefik over the
-    # tailnet. the certificate for this branch is the second TLS domain in
-    # president/traefik/compose.yaml; the routers live in its generated rules file.
+    # the bastion hosts are tailnet-only at the firewall, so they no longer sit
+    # behind authentik forward auth (removed 2026-12-08: the SSO hop left the
+    # opencode web UI with CORS failures against the portal and a stale login
+    # state, and the tailnet is a single-account boundary already). The old
+    # provider/application pairs are deleted - application first, it points at
+    # the provider.
     # -------------------------------------------------------------------------
-    - model: authentik_providers_proxy.proxyprovider
-      id: fwd-cockpit
-      identifiers:
-          name: 'fwd-cockpit'
-      attrs:
-          name: 'fwd-cockpit'
-          mode: 'forward_single'
-          external_host: !Format ['https://cockpit.home.%s', !Env DOMAINNAME]
-          internal_host: !Format ['https://cockpit.home.%s', !Env DOMAINNAME]
-          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
-          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
-
     - model: authentik_core.application
+      state: absent
       identifiers:
           slug: 'cockpit-home'
-      attrs:
-          name: 'Cockpit (bastion)'
-          slug: 'cockpit-home'
-          provider: !KeyOf fwd-cockpit
-          meta_launch_url: !Format ['https://cockpit.home.%s', !Env DOMAINNAME]
-          meta_description: 'systemd, journal, storage and a browser terminal on bastion'
 
-    # OpenCode's web UI has no OIDC support of its own, so it sits behind the same
-    # forward-auth gate as cockpit. Its server password is injected by traefik
-    # (`opencode-basic` in home/bastion/compose.yaml), which is why the browser goes
-    # straight into the app after the authentik login.
     - model: authentik_providers_proxy.proxyprovider
-      id: fwd-opencode
+      state: absent
       identifiers:
-          name: 'fwd-opencode'
-      attrs:
-          name: 'fwd-opencode'
-          mode: 'forward_single'
-          external_host: !Format ['https://opencode.home.%s', !Env DOMAINNAME]
-          internal_host: !Format ['https://opencode.home.%s', !Env DOMAINNAME]
-          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
-          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          name: 'fwd-cockpit'
 
     - model: authentik_core.application
+      state: absent
       identifiers:
           slug: 'opencode-home'
-      attrs:
-          name: 'OpenCode (bastion)'
-          slug: 'opencode-home'
-          provider: !KeyOf fwd-opencode
-          meta_launch_url: !Format ['https://opencode.home.%s', !Env DOMAINNAME]
-          meta_description: 'a coding agent''s web UI on bastion'
+
+    - model: authentik_providers_proxy.proxyprovider
+      state: absent
+      identifiers:
+          name: 'fwd-opencode'
 
     # Open WebUI and its OIDC client are gone (replaced by opencode above). The
     # application has to be deleted before the provider it points at.
@@ -593,5 +568,3 @@ entries:
               - !KeyOf fwd-scraper
               - !KeyOf fwd-remux
               - !KeyOf fwd-headplane
-              - !KeyOf fwd-cockpit
-              - !KeyOf fwd-opencode

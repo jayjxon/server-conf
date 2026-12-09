@@ -477,30 +477,28 @@ freebuff were removed; libvirt stays a host service.)
     tailnet address (`100.64.0.7`) through ordinary public A records. A LAN or internet client can
 resolve them and has nowhere to route. `8443` (incus UI) and `9090` (cockpit) are no longer in
 `allowedTCPPorts` at all.
--   **forward auth is one middleware per host here, unlike the president stack.** `forwardAuth`
-sends the *auth URL's* `Host`, and the embedded outpost picks the `forward_single` provider from
-that `Host` (it ignores `X-Forwarded-Host`). Pointing the address at `open.DOMAINNAME` made every
-check arrive as the portal, which has no provider, so every gated host answered 404. Each host
-therefore has its own address — `https://<app>.home.DOMAINNAME/outpost.goauthentik.io/auth/traefik`
-— which lands on that host's `<app>-outpost` router (priority 2000, no middleware) and is proxied
-to the portal with the right `Host`.
--   That passthrough router is also what makes the login **finish**: the outpost redirects the
-browser back to `https://<app>/outpost.goauthentik.io/callback`, and without it cockpit answers
-that path with its own gate and the browser loops.
--   The president stack's `authentik-outpost` router lists the `home.` hosts (cockpit, chrome,
-opencode), because the bastion's auth check and callback both arrive there with
-`Host: <app>.home.DOMAINNAME`.
+-   **No forward auth on these hosts any more (removed 2026-12-08).** They are tailnet-only
+    at the firewall, and the authentik hop left the opencode web UI with CORS failures
+    against the portal and a stale login state that only a hard reload escaped. The tailnet
+    is a single-account boundary, so the gate added a second login without adding an
+    identity. The `<app>-outpost` passthrough routers went with it, as did the `home.`
+    hosts in the president stack's `authentik-outpost` router, the
+    `fwd-{cockpit,opencode,chrome}` providers and their applications. (If a host ever needs
+    the gate back: `forwardAuth` sends the *auth URL's* `Host`, and the outpost picks the
+    `forward_single` provider from that `Host`, so each host needs its own
+    `/outpost.goauthentik.io/auth/traefik` address plus a passthrough router for the
+    callback - pointing them all at `open.DOMAINNAME` answers 404.)
 -   Backends are on loopback: cockpit answers plain `http://127.0.0.1:9090` because its
-authless listener implies `--no-tls`, and opencode's host service listens on `127.0.0.1:4096`.
+    authless listener implies `--no-tls`, and opencode's host service listens on `127.0.0.1:4096`.
 The public certificate comes from the Cloudflare DNS-01 challenge — the names resolve to a
 tailnet address, so HTTP-01 cannot be answered.
--   **OpenCode has no OIDC support**, so its web UI uses the forward-auth gate and nothing
-else: `opencode serve` always requires its own server password for API calls, and the web
-client would show a password prompt. A `headers` middleware (`opencode-basic`) injects
-`Authorization: Basic …` on the way to the backend, so the browser goes straight into the app
-after the authentik login. `OPENCODE_PASSWORD` and `OPENCODE_BASIC_AUTH` in
-`/srv/bastion/.env` are the two halves of that credential and must agree; the header is
-base64 of `opencode:<password>`.
+-   **OpenCode has no OIDC support**, so its web UI gets its server credential injected by
+    traefik: `opencode serve` always requires its own server password for API calls, and the
+    web client would show a password prompt. A `headers` middleware (`opencode-basic`)
+    injects `Authorization: Basic …` on the way to the backend, so the browser goes straight
+    into the app. `OPENCODE_PASSWORD` and `OPENCODE_BASIC_AUTH` in `/srv/bastion/.env` are the
+    two halves of that credential and must agree; the header is base64 of
+    `opencode:<password>`.
 -   **OpenCode runs on the host, not in a container**, so the agent gets the host's tools and
 the repo: `opencode.nix` runs `pkgs.opencode serve` as `jj` with `HOME=/home/jj`, puts
 `/run/wrappers/bin` ahead of the system profile on the service PATH (wrappers first, or
@@ -509,7 +507,7 @@ the repo: `opencode.nix` runs `pkgs.opencode serve` as `jj` with `HOME=/home/jj`
 is `~/.local/share/opencode`, config `~/.config/opencode`, and the repo is cloned at
 `~/projects/server-conf` and registered as a project. The package version follows the
 system's nixpkgs channel (2.3.0 on 2026-12-07, where the container had 2.4.5).
--   **cockpit has no login of its own; the forward-auth gate is its only authenticator.** The
+-   **cockpit has no login of its own; the tailnet is the only boundary.** The
 module's socket-activated `cockpit-tls` always renders the PAM login page, so `configuration.nix`
 never starts that socket and runs `cockpit-ws --local-session=<bridge>` instead: it serves the
 shell to anything that reaches `127.0.0.1:9090` and runs the bridge with no authentication step at
