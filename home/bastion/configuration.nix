@@ -2,6 +2,15 @@
 # 2026-12-05. The only redaction is each account's initial password: set them with
 # `passwd` after a rebuild, or the accounts come up without one.
 #
+# /etc/nixos is the build truth, not this copy. Two host-only pieces a rebuild
+# cannot fetch live there and are absent here by design: ./local.nix (the
+# domain, git-excluded) and ./turnbell/ (a vendored snapshot of the private
+# turnbell checkout; refresh it with `git archive HEAD | tar -x -C
+# /etc/nixos/turnbell` from that repo). autoUpgrade likewise rewrites
+# /etc/nixos/flake.lock in place. Syncing this file or flake.lock over
+# /etc/nixos by hand therefore has to re-check the turnbell binding and
+# copy the lock back here afterwards, or both silently revert.
+#
 { config, lib, pkgs, ... }:
 
 let
@@ -159,6 +168,12 @@ in
   # nothing reboots itself - a kernel change only takes effect at the next reboot.
   system.autoUpgrade = {
     enable = true;
+    # Flake-based: the lockfile in /etc/nixos pins nixpkgs, and --update-input
+    # moves it to nixos-unstable's head before rebuilding - the upgrade the
+    # channel used to provide. --commit-lock-file is left out because /etc/nixos
+    # is not a git checkout; the lock is written in place.
+    flake = "/etc/nixos";
+    flags = [ "--update-input" "nixpkgs" ];
     dates = "*-*-1/2 04:00";
     randomizedDelaySec = "1h";
     allowReboot = false;
@@ -195,8 +210,9 @@ in
   # host control panel: systemd units, journal, browser terminal, storage,
   # network, accounts. The package-update page is inert on NixOS.
   #
-  # cockpit keeps no login of its own: `cockpit.home.<DOMAINNAME>` is behind traefik's
-  # authentik forward-auth (./compose.yaml), so the GitHub account is the only credential.
+  # cockpit keeps no login of its own: `cockpit.home.<DOMAINNAME>` answers only
+  # over the tailnet (the firewall allows 80/443 on tailscale0 alone), so the
+  # tailnet is the only credential. Forward auth was removed 2026-12-08.
   # Two things make that work, because the module's listener (socket-activated cockpit-tls
   # feeding PAM) always renders a login page:
   #
@@ -238,7 +254,7 @@ in
   systemd.sockets.cockpit.wantedBy = lib.mkForce [ ];
 
   systemd.services.cockpit-noauth = {
-    description = "Cockpit shell without a login (authentik gates it in traefik)";
+    description = "Cockpit shell without a login (the tailnet is the only boundary)";
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" ];
     serviceConfig = {

@@ -4,10 +4,10 @@
 # socket (jj is in the docker group), nix, and the repo at /home/jj/projects, so it can
 # build and install what it is asked to. A container would only offer a copy of that.
 #
-# The login is authentik's forward auth in traefik (home/bastion/compose.yaml); the
-# server's own password is injected by the `opencode-basic` headers middleware, so the
-# browser goes straight into the app. It listens on loopback only, and traefik (host
-# networking) is the only client.
+# There is no login in front of it: traefik (home/bastion/compose.yaml) answers only
+# over the tailnet, and the server's own password is injected by the `opencode-basic`
+# headers middleware, so the browser goes straight into the app. It listens on
+# loopback only, and traefik (host networking) is the only client.
 { config, lib, pkgs, ... }:
 
 let
@@ -58,8 +58,8 @@ in
   };
 
   # Host management from the agent: jj is in wheel, and this removes the password prompt
-  # that a systemd service cannot answer. The host is already one authentik identity
-  # behind the tailnet, and cockpit's bridge runs as root for the same reason.
+  # that a systemd service cannot answer. The tailnet is a single-account boundary,
+  # and cockpit's bridge runs as root for the same reason.
   security.sudo.extraRules = [
     {
       users = [ "jj" ];
