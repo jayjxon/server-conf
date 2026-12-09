@@ -77,6 +77,15 @@ configs:
                             customRequestHeaders:
                                 Authorization: ${OPENCODE_BASIC_AUTH:?see example.env}
 
+                    # novnc answers only on its own page path, so the bare host would
+                    # 404. Only the root is redirected; /vnc.html, its assets and the
+                    # websocket keep their paths.
+                    chrome-vnc:
+                        redirectRegex:
+                            regex: ^https://chrome\.home\.${DOMAINNAME}/?$
+                            replacement: https://chrome.home.${DOMAINNAME}/vnc.html
+                            permanent: false
+
                 # No forward auth here any more: every host is tailnet-only at the
                 # firewall, and the authentik hop was what left the opencode web UI
                 # with CORS failures against open.DOMAINNAME and a stale login state.
@@ -97,6 +106,7 @@ configs:
                     chrome:
                         rule: Host(`chrome.home.${DOMAINNAME}`)
                         entryPoints: [websecure]
+                        middlewares: [chrome-vnc@file]
                         service: chrome
                         tls:
                             certResolver: le
