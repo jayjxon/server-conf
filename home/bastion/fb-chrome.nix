@@ -63,7 +63,7 @@ let
       -listen 127.0.0.1 -forever -shared -nopw -quiet -repeat -nobell &
     VNC_PID=$!
 
-    ${pkgs.novnc}/bin/novnc --listen 0.0.0.0:${toString webPort} \
+    ${pkgs.novnc}/bin/novnc --listen 127.0.0.1:${toString webPort} \
       --vnc 127.0.0.1:${toString vncPort} --file-only &
     NOVNC_PID=$!
 
@@ -96,9 +96,8 @@ in
     };
   };
 
-  networking.firewall = {
-    # noVNC for the human; LAN and tailnet both arrive on the default zone. CDP is
-    # loopback-only and needs no rule.
-    allowedTCPPorts = [ webPort ];
-  };
+  # deliberately no firewall rule for webPort: noVNC is for the human through
+  # traefik (chrome.home.<domain>, tailnet-only 443, ./compose.yaml), which
+  # connects over loopback. Opening 6080 here put the VNC on every LAN
+  # interface, bypassing that. CDP is loopback-only and needs no rule either.
 }
