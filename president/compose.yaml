@@ -27,6 +27,10 @@ include:
     # its admin UI, behind the same forward auth as the other admin hosts
     - ./headplane/compose.yaml
 
+    # self-hosted DERP relay, advertised in headscale's map next to Tailscale's
+    # public regions - the fallback for nodes on networks that block them
+    - ./derp/compose.yaml
+
     # abuse protection, reads the traefik access log.
     # disabled for now: its http-probing scenario banned the owner's own address over
     # dispatcharr's 404 artwork paths. uncomment to bring the service back

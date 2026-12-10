@@ -1,0 +1,54 @@
+services:
+    # A self-hosted DERP relay for this tailnet, advertised in headscale's DERP map
+    # (president/headscale/compose.yaml) alongside Tailscale's public regions.
+    #
+    # Why: nodes on filtered networks (e.g. school wifi with a Fortinet that blocks
+    # *.tailscale.com) cannot reach Tailscale's DERP servers, and direct UDP is
+    # blocked too, which leaves them with no path at all. This relay rides ordinary
+    # HTTPS to derp.${DOMAINNAME}:443 instead.
+    #
+    # traefik does SNI passthrough on the websecure entrypoint: TLS terminates at
+    # derper itself with the wildcard certificate traefik already holds (extracted
+    # by cert-sync.sh into ${APP_ROOT}/derp/certs), so the DERP upgrade/hijack
+    # happens end-to-end at derper, not through traefik's HTTP proxy.
+    derp:
+        build: .
+        image: president-derper:1.104.7
+        container_name: derp
+        restart: unless-stopped
+        command:
+            - -hostname
+            - derp.${DOMAINNAME}
+            - -a
+            - :8443
+            - -certmode
+            - manual
+            - -certdir
+            - /certs
+            - -http-port
+            - -1
+            - -stun
+            - -stun-port
+            - "3478"
+            - -mesh-psk-file
+            - /state/derp-mesh.key
+            - -verify-clients=false
+        volumes:
+            # <hostname>.crt/.key written by ./cert-sync.sh (host cron)
+            - "${APP_ROOT}/derp/certs:/certs:ro"
+            # the mesh key derper generates on first start; persist it so the
+            # server's mesh identity survives recreates
+            - "${APP_ROOT}/derp/state:/state"
+        # STUN is plain UDP on the host port; docker's DNAT carries it, so the only
+        # other hole needed is OCI's security list (UDP 3478 in from anywhere).
+        ports:
+            - "3478:3478/udp"
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+            traefik.tcp.routers.derp.rule: HostSNI(`derp.${DOMAINNAME}`)
+            traefik.tcp.routers.derp.entrypoints: websecure
+            traefik.tcp.routers.derp.tls.passthrough: true
+            traefik.tcp.routers.derp.service: derp-svc
+            traefik.tcp.services.derp-svc.loadbalancer.server.port: 8443

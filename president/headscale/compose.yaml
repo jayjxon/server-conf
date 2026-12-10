@@ -20,6 +20,8 @@ services:
         configs:
             - source: headscale-config
               target: /etc/headscale/config.yaml
+            - source: derp-map
+              target: /etc/headscale/derp.yaml
         expose:
             - 8080
         networks:
@@ -64,15 +66,17 @@ configs:
             noise:
                 private_key_path: /var/lib/headscale/noise_private.key
 
-            # no embedded DERP relay: this host is a single VPS and the relay only matters
-            # when a direct connection fails. Tailscale's public map is used instead, so
-            # nothing extra has to be exposed on the host
+            # no embedded DERP relay (the server itself does not relay), but a custom
+            # one is advertised next to Tailscale's public map: paths merge with urls.
+            # president/derp runs derper on this host so nodes on networks that block
+            # *.tailscale.com (school wifi/Fortinet) still have a relay to fall back on.
             derp:
                 server:
                     enabled: false
                 urls:
                     - https://controlplane.tailscale.com/derpmap/default
-                paths: []
+                paths:
+                    - /etc/headscale/derp.yaml
 
             database:
                 type: sqlite
@@ -138,3 +142,24 @@ configs:
                 pkce:
                     enabled: true
                     method: S256
+
+    # the custom DERP region advertised in the map above (region id 900 is the
+    # conventional custom range). a compose config so ${DOMAINNAME} interpolates;
+    # the public IPv4 is literal because DERP nodes are reached by address, and it
+    # is this host's DNS-only A record anyway. port 443 is traefik's SNI passthrough
+    # to derper (president/derp); STUN rides the published UDP 3478.
+    derp-map:
+        content: |
+            regions:
+              900:
+                regionid: 900
+                regioncode: pres
+                regionname: President (custom DERP)
+                nodes:
+                  - name: 900a
+                    regionid: 900
+                    hostname: derp.${DOMAINNAME}
+                    ipv4: 129.80.124.187
+                    stunport: 3478
+                    stunonly: false
+                    derpport: 443
