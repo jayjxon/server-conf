@@ -329,9 +329,14 @@ in
     useRoutingFeatures = "server";
     # Headscale tailnet. --ssh serves tailscale ssh on
     # this node; there is no guest subnet to advertise any more now that incus is
-    # gone, so this node publishes nothing but itself.
+    # gone, so this node publishes nothing but itself — except exit-node duty:
+    # --advertise-exit-node offers 0.0.0.0/0 + ::/0, which
+    # useRoutingFeatures = "server" above already enables (forwarding sysctls and
+    # firewall handling). The routes are approved for this node in headscale
+    # (`nodes approve-routes`); see AGENTS.md.
     extraUpFlags = [
       "--ssh"
+      "--advertise-exit-node"
       "--login-server=https://connect.${domain}"
     ];
   };
