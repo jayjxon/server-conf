@@ -297,8 +297,35 @@ UI is not the source of truth and nothing is clicked.
 -   State lives in `${APP_ROOT}/headscale`: sqlite, the noise key, the DERP key and the CLI
     socket. Losing it unregisters every node, because `server_url` is baked into each
     registration.
--   There is no embedded DERP relay — clients use Tailscale's public DERP map, so the host
-    needs no extra UDP port. That is the trade for not exposing 3478.
+-   There is no *embedded* DERP relay (the headscale container relays nothing), but a custom
+    one is advertised next to Tailscale's public map — see "DERP relay" below. The public
+    map alone was not enough: nodes on filtered networks (school wifi running a Fortinet
+    that blocks `*.tailscale.com`) had no relay to fall back on at all.
+-   **DERP relay** (`president/derp/`): the official `derper` built from a pinned Tailscale
+    release, reached as `derp.${DOMAINNAME}` on the normal HTTPS port. Traefik does SNI
+    *passthrough* on `websecure` (a TCP router with `tls.passthrough`), so TLS terminates at
+    derper itself — the DERP upgrade/hijack never goes through traefik's HTTP proxy. Derper
+    uses the wildcard certificate traefik already holds: `cert-sync.sh` (installed on the
+    host as `/usr/local/bin/derp-cert-sync.sh`, run weekly by the `derp-cert-sync.timer`)
+    extracts the `*.<domain>` pair from traefik's ACME storage into
+    `${APP_ROOT}/derp/certs/<host>.{crt,key}` and restarts the container only when it changed
+    (derper loads the pair once at startup).
+-   Advertising it: `president/headscale/compose.yaml` mounts a `derp-map` compose config at
+    `/etc/headscale/derp.yaml` (region 900, code `pres`, `derpport: 443`, `stunport: 3478`)
+    and lists it under `derp.paths` *alongside* the public `derp.urls` — headscale merges the
+    maps, so public regions remain as fallback and the custom one is just nearest/preferred
+    where reachable. The DNS `A` record for `derp.${DOMAINNAME}` is **manual** (one Cloudflare
+    API call, DNS-only — DERP is not HTTP, so no proxy): it is not created by any automation in
+    this repo, the same caveat as the game-server records.
+-   Ports: TCP needs nothing new (443 is already published and passed through by SNI). STUN is
+    UDP `3478`, published by the container and needed in OCI's security list as an ingress rule
+    from anywhere — without it the relay still works, but clients can't measure it (`tailscale
+    netcheck` shows the region with a blank latency) and endpoint discovery loses a source.
+-   Host state that must be recreated on a fresh host: the mesh key at
+    `${APP_ROOT}/derp/state/derp-mesh.key` (derper exits without an existing file — generate
+    with `openssl rand -hex 32`, 0600), the extracted certs above, the cert-sync script/timer,
+    and the DNS record. Verify with `curl https://derp.${DOMAINNAME}/` (derper's homepage,
+    200) and `tailscale netcheck` on any node (the `pres` region gets a latency).
 -   MagicDNS uses `ts.DOMAINNAME`, deliberately not a parent of `connect.DOMAINNAME`, which
     headscale refuses; nodes resolve as `<node>.ts.DOMAINNAME`.
 -   `policy.hujson` is bind-mounted read-only next to the config. It exists for `tagOwners`: a
