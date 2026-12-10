@@ -30,7 +30,9 @@ want = f"*.{domain}"
 data = json.load(open(acme))
 for zone in data.values():
     for cert in zone.get("Certificates", []):
-        if cert.get("domain", {}).get("main") == want:
+        dom = cert.get("domain", {})
+        # traefik stores the wildcard cert as main=<apex> with the wildcard in sans
+        if dom.get("main") == want or (dom.get("main") == domain and want in dom.get("sans", [])):
             open(f"{outdir}/{host}.crt", "wb").write(base64.b64decode(cert["certificate"]))
             open(f"{outdir}/{host}.key", "wb").write(base64.b64decode(cert["key"]))
             raise SystemExit(0)
