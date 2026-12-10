@@ -26,7 +26,7 @@ services:
             - -certdir
             - /certs
             - -http-port
-            - -1
+            - "-1"
             - -stun
             - -stun-port
             - "3478"
