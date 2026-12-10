@@ -66,15 +66,20 @@ configs:
             noise:
                 private_key_path: /var/lib/headscale/noise_private.key
 
-            # no embedded DERP relay (the server itself does not relay), but a custom
-            # one is advertised next to Tailscale's public map: paths merge with urls.
-            # president/derp runs derper on this host so nodes on networks that block
-            # *.tailscale.com (school wifi/Fortinet) still have a relay to fall back on.
+            # no embedded DERP relay (the server itself does not relay), and the custom
+            # one below is the ONLY region in the map: the public urls were removed
+            # 2026-12-10 because clients stick to their chosen home DERP (mia) even
+            # when it is unreachable rather than trying another region — a phone on
+            # school wifi never even attempted pres while mia was offered, although
+            # derp.${DOMAINNAME} loaded fine in its browser. With pres alone, relay
+            # traffic is forced onto a domain filtered networks do not block. The
+            # trade: if derper on this host is down there is no public fallback, but
+            # derper and headscale live on the same box, so that failure coincides
+            # with the control server being down anyway.
             derp:
                 server:
                     enabled: false
-                urls:
-                    - https://controlplane.tailscale.com/derpmap/default
+                urls: []
                 paths:
                     - /etc/headscale/derp.yaml
 

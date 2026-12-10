@@ -298,7 +298,7 @@ UI is not the source of truth and nothing is clicked.
     socket. Losing it unregisters every node, because `server_url` is baked into each
     registration.
 -   There is no *embedded* DERP relay (the headscale container relays nothing), but a custom
-    one is advertised next to Tailscale's public map — see "DERP relay" below. The public
+    one is the only advertised relay — see "DERP relay" below. The public
     map alone was not enough: nodes on filtered networks (school wifi running a Fortinet
     that blocks `*.tailscale.com`) had no relay to fall back on at all.
 -   **DERP relay** (`president/derp/`): the official `derper` built from a pinned Tailscale
@@ -312,9 +312,13 @@ UI is not the source of truth and nothing is clicked.
     (derper loads the pair once at startup).
 -   Advertising it: `president/headscale/compose.yaml` mounts a `derp-map` compose config at
     `/etc/headscale/derp.yaml` (region 900, code `pres`, `derpport: 443`, `stunport: 3478`)
-    and lists it under `derp.paths` *alongside* the public `derp.urls` — headscale merges the
-    maps, so public regions remain as fallback and the custom one is just nearest/preferred
-    where reachable. The DNS `A` record for `derp.${DOMAINNAME}` is **manual** (one Cloudflare
+    and lists it under `derp.paths` with `derp.urls` **emptied on purpose**: clients stick to
+    their chosen home DERP even when it is unreachable instead of trying another region (a
+    phone on school wifi never attempted `pres` while Tailscale's public regions were offered,
+    although `derp.${DOMAINNAME}` loaded fine in its browser), so `pres` is the only region in
+    the map and relay traffic has nowhere else to go. The accepted trade is no public fallback
+    if derper is down — derper and headscale share this host, so that coincides with the control
+    server being down. The DNS `A` record for `derp.${DOMAINNAME}` is **manual** (one Cloudflare
     API call, DNS-only — DERP is not HTTP, so no proxy): it is not created by any automation in
     this repo, the same caveat as the game-server records.
 -   Ports: TCP needs nothing new (443 is already published and passed through by SNI). STUN is
