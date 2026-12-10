@@ -17,11 +17,11 @@
 
 stdenv.mkDerivation {
   pname = "browse";
-  version = "0.3.1";
+  version = "0.4.0";
 
   src = fetchurl {
-    url = "https://anoma.ly/release/browse/files/e40dd5da5b03f378b42b77170de849100fd7b3e31174021a7efaacb74f2e29d9/opencode-browse-linux-x64-baseline-0.3.1.tgz";
-    hash = "sha256-5A3V2lsD83i0K3cXDehJEA/Xs+MRdAIafvqst08uKdk=";
+    url = "https://anoma.ly/release/browse/files/dbb3dac3f5f4db9770c1b54baeb1fddf57d0db6045f6f1092eefc8f2baf28611/opencode-browse-linux-x64-baseline-0.4.0.tgz";
+    hash = "sha256-27Paw/X025dwwbVLrrH931fQ22BF9vEJLu/I8rryhhE=";
   };
 
   nativeBuildInputs = [ autoPatchelfHook ];
