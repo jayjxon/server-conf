@@ -1066,6 +1066,14 @@ streams from another.
     with `user_level = 10` and `custom_properties.xc_password`; XC auth compares that property,
     **not** the Django password, and the playlist routes refuse a non-admin. Measured:
     6,259 channels and 89,640 EPG programmes imported.
+-   **Downloads of HLS sources are remuxed to a single file** (fork patch, not upstream yet):
+    `/items/{id}/download` defaults to copy-codec Matroska, and `videos_stream_inner` takes the
+    progressive FFmpeg path for HLS sources on a download instead of serving the playlist
+    statically. Without it, a download client (Streamyfin falls back to
+    `/Items/{mediaSourceId}/Download` when the negotiated source has no `TranscodingUrl`,
+    because its download profile direct-plays `hls`) saved the `.m3u8` playlist text under a
+    media filename. File sources keep being served directly (Range intact); the bytes are MKV
+    even where the client names the file `.mp4`, which MPV-based players sniff by content.
 
 Gotchas worth remembering before editing any of it:
 
