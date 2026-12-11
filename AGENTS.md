@@ -9,6 +9,21 @@ stacks are wired and the rules that keep them consistent — not the specifics o
     with …" footer, no emoji trailer. The commit message ends with its own last line.
 -   **Do not push without permission.** Commit locally, show what is staged, and wait to be
     told. The deployed hosts pull from this repository, so a push is a deployment trigger.
+-   **Hand coding work in another repo to a session based in that repo.** When a prompt asks
+    for coding — edits, builds, tests, commits — in a repository other than this one (Remux
+    in `~/projects/remux` is the usual case), spawn a subagent session based in that repo, on
+    the same model as this session, and hand the task off with all the context it needs. Do
+    not do that coding from this session yourself: this session coordinates — it may read the
+    other repo to scope the handoff, and it reports back what the child did — while the child
+    works under that repo's own `AGENTS.md` and does the edits, builds, tests and commits
+    there. Changes to this repository itself (its compose files, `president/` wiring, these
+    notes) are done here, by this session.
+-   **Parallel requests go to parallel subagents.** When one prompt bundles several requests
+    to be worked in parallel (update the president image *and* review the open PRs, say),
+    spawn one subagent on the same model **per request**, working concurrently, each
+    reporting back on its own — not one subagent serialising the batch. This session
+    coordinates and relays the results; the per-repository handoff above still applies to
+    any coding inside each request.
 -   **No secrets in the repo.** Stack config lives in `.env` files next to each
     `compose.yaml`; those are git-ignored. Only `example.env` is tracked, and it holds empty
     values with a note on how to generate each one.
