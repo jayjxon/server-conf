@@ -1604,6 +1604,64 @@ class VidSrcTests(unittest.TestCase):
         self.assertEqual(len([url for url in self.urls() if "api.php" in url]), 1)
 
 
+class UpstreamRetryTest(unittest.TestCase):
+    """A dropped upstream connection is retried with a backoff.
+
+    KotoPlay's CDN intermittently closes a playlist request without an answer
+    (`RemoteDisconnected`); one such moment must not fail the whole play.
+    A timeout is retried once only, so a dead host cannot hold the request
+    for a multiple of the timeout.
+    """
+
+    class _FlakyConn:
+        def __init__(self, state, failures, error):
+            self.state = state
+            self.failures = failures
+            self.error = error
+
+        def request(self, method, target, headers=None):
+            self.state["n"] += 1
+
+        def getresponse(self):
+            if self.state["n"] <= self.failures:
+                raise self.error()
+            return "response"
+
+        def close(self):
+            pass
+
+    def _pool(self, failures, error):
+        pool = providers.UpstreamPool()
+        state = {"n": 0}
+        pool._connect = lambda parts, timeout: self._FlakyConn(
+            state, failures, error
+        )
+        return pool, state
+
+    def test_a_dropped_connection_is_retried_twice_with_backoff(self):
+        import http.client
+
+        pool, state = self._pool(2, http.client.RemoteDisconnected)
+        with mock.patch.object(providers.time, "sleep") as sleep:
+            _key, _conn, response = pool._request(
+                providers.urlsplit("https://cdn.example/x.m3u8"), {}, 5
+            )
+        self.assertEqual(response, "response")
+        self.assertEqual(state["n"], 3)
+        self.assertEqual(
+            [call.args[0] for call in sleep.call_args_list], [0.25, 0.5]
+        )
+
+    def test_a_timeout_is_retried_once(self):
+        pool, state = self._pool(5, TimeoutError)
+        with mock.patch.object(providers.time, "sleep"):
+            with self.assertRaises(TimeoutError):
+                pool._request(
+                    providers.urlsplit("https://cdn.example/x.m3u8"), {}, 5
+                )
+        self.assertEqual(state["n"], 2)
+
+
 class UpstreamBodyCapTest(unittest.TestCase):
     """A segment URL that answers with a whole file must not be buffered.
 

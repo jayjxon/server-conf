@@ -464,9 +464,8 @@ class UpstreamPool:
         if parts.query:
             target += "?" + parts.query
         error = None
-        # one retry: an idle connection the server has closed fails on send,
-        # and a fresh one has to be tried before the request is lost
-        for _attempt in (0, 1):
+        attempt = 0
+        while True:
             conn = self._take(key)
             if conn is None:
                 conn = self._connect(parts, timeout)
@@ -476,6 +475,15 @@ class UpstreamPool:
             except (http.client.HTTPException, OSError) as exc:
                 error = exc
                 conn.close()
+                # An idle connection the server has closed fails on send, and
+                # a dropped connection is often the origin's momentary state
+                # (a CDN resetting mid-burst), so a fresh connection is tried
+                # again with a short backoff. A timeout gets one retry only: a
+                # dead host must not hold the request for a multiple of it.
+                if attempt >= 2 or (attempt >= 1 and isinstance(exc, TimeoutError)):
+                    break
+                time.sleep(0.25 * (attempt + 1))
+                attempt += 1
         raise error
 
     def fetch(self, url: str, headers: dict, timeout: float,
