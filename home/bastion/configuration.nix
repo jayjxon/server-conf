@@ -69,6 +69,37 @@ in
   # client's path, which the browser needs either way.
   hardware.graphics.enable = true;
 
+  # No GPU driver at all (2026-12-11): with the proprietary driver off, nouveau
+  # bound the 750 Ti by default and kept it powered (runtime_status active, fan
+  # spinning) for a card nothing displays to. Blacklisting every GPU module
+  # leaves mesa/llvmpipe for the browser; the service below then removes the
+  # card from the PCI bus at each boot so it draws nothing at all.
+  boot.blacklistedKernelModules = [
+    "nouveau"
+    "nvidia"
+    "nvidia_modeset"
+    "nvidia_drm"
+    "nvidia_uvm"
+  ];
+
+  systemd.services.gpu-power-off = {
+    description = "Remove the GTX 750 Ti from the PCI bus (driverless, unpowered)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "local-fs.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "gpu-power-off" ''
+        for d in /sys/bus/pci/devices/*; do
+          if [ "$(cat $d/vendor 2>/dev/null)" = "0x10de" ] && [ -e $d/remove ]; then
+            echo "removing $d" >&2
+            echo 1 > $d/remove
+          fi
+        done
+      '';
+    };
+  };
+
   # ------------------------------------------------------------- network ----
   networking.hostName = "bastion";
   networking.useNetworkd = true;
