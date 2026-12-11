@@ -178,6 +178,11 @@ class Press(Provider):
 
     name = "press"
     label = "Press"
+    # ahead of LE-Embed: CNO declares its ladder (codec, bandwidth, size) and
+    # its segments are plain transport streams, where LE-Embed's arrive
+    # PNG-wrapped for the proxy to descramble and its variant names no codec.
+    # Below KotoPlay, whose own encode still leads its anime episodes.
+    rank = 5
     # the defaults the CLI and the compose file fall back to
     api_base = DEFAULT_API_BASE
     site_url = DEFAULT_SITE_URL
