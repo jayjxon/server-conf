@@ -33,6 +33,11 @@ services:
             # the addon proxies this personal URL for remux, because Cloudflare
             # answers remux's own client with 403
             PENGUPLAY_URL: ${PENGUPLAY_URL:-}
+            # pengu.uk's first look at a title can exceed the 10 s default
+            # (Arcane S1E1 timed out cold on 2026-12-10 and answered empty);
+            # 20 s stays inside remux's 30 s addon-fetch budget. Cache hits and
+            # the stale path are unaffected.
+            PENGUPLAY_STREAM_TIMEOUT: "20"
             # what remux and its ffprobe fetch instead of pengu.uk; the bytes
             # come back through this process with a browser User-Agent
             PENGUPLAY_PROXY_BASE: http://catalog:8791/penguplay
