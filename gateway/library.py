@@ -1371,7 +1371,7 @@ def parse_args(argv=None):
 
 
 def build_registry(args, data_dir: Path) -> Registry:
-    """The sources to ask, in order: press mirrors, LE-Embed, Movy, VidSrc, KotoPlay.
+    """The sources to ask, in order: press mirrors, KotoPlay.
 
     A source that cannot be built at all (a missing KotoPlay catalogue origin,
     say) is skipped rather than failing the service: the others still have to
@@ -1399,16 +1399,17 @@ def build_registry(args, data_dir: Path) -> Registry:
             ).start()
     except Exception as exc:
         log_fn(f"press unavailable: {type(exc).__name__}: {exc}")
-    if args.lemovie_base:
-        try:
-            sources.append(LeMovie(base=args.lemovie_base, timeout=args.timeout))
-        except Exception as exc:
-            log_fn(f"lemovie unavailable: {type(exc).__name__}: {exc}")
-    # Movy and VidSrc are not asked: measured 2026-12-04 over eight titles,
-    # movy's /seed answered 403 every time and every VidSrc title came back
-    # captcha-gated, so both offered nothing while vidsrc still cost ~0.4 s of
-    # every listing. Their modules and tests stay; the adapters are only left
-    # out of the registry until those endpoints answer from this host again.
+    # LE-Embed, Movy and VidSrc are not asked. Movy and VidSrc, measured
+    # 2026-12-04 over eight titles: movy's /seed answered 403 every time and
+    # every VidSrc title came back captcha-gated, so both offered nothing
+    # while vidsrc still cost ~0.4 s of every listing. LE-Embed, measured
+    # 2026-12-11 on Arcane S1E2: segments.lemovie.site serves a 2963-byte PNG
+    # placeholder instead of scattered segments (video #2 — ffmpeg remuxing
+    # dies there at 20s with no audio — and ~12% of sampled audio segments),
+    # deterministically, including direct upstream fetches; the labelled
+    # 4.5 Mbps variant is ~780 kb/s of actual video. Their modules and tests
+    # stay; the adapters are only left out of the registry until those
+    # endpoints answer from this host again.
     if args.anime_catalog_base:
         try:
             kotoplay = KotoPlay(
