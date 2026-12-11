@@ -100,6 +100,53 @@ in
     };
   };
 
+  # SATA ALPM and USB autosuspend: the onboard ports already default to
+  # med_power_with_dipm (the kernel picks it from drive features); this setter
+  # is best-effort for the rest — ASMedia/Marvell ports reject DIPM writes and
+  # are skipped. Powertop's auto-tune (below) handles USB/runtime-PM tunables.
+  systemd.services.sata-alpm = {
+    description = "Set SATA ALPM to med_power_with_dipm where supported";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "local-fs.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "sata-alpm" ''
+        for h in /sys/class/scsi_host/host*; do
+          p=$h/link_power_management_policy
+          [ -f $p ] && [ -s $p ] && echo med_power_with_dipm > $p 2>/dev/null || true
+        done
+      '';
+    };
+  };
+
+  # Optical drives draw standby power even spun down, and nothing here burns
+  # discs unattended, so they are removed from the SCSI bus at boot. To use
+  # one again, rescan (they also come back on the next boot):
+  #   sudo sh -c 'for h in /sys/class/scsi_host/host*; do echo "- - -" > $h/scan; done'
+  systemd.services.optical-drives-off = {
+    description = "Remove optical drives from the SCSI bus (unpowered until rescan)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "local-fs.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = pkgs.writeShellScript "optical-drives-off" ''
+        for d in /sys/block/sr*; do
+          tgt=$(readlink -f $d/device)
+          [ -e $tgt/delete ] && echo 1 > $tgt/delete
+        done
+      '';
+    };
+  };
+
+  powerManagement.powertop = {
+    enable = true;
+    # Powertop's auto-tune wants to save power by disabling Wake-on-LAN; this
+    # host is woken by magic packet, so re-assert it after tuning.
+    postStart = "${lib.getExe pkgs.ethtool} -s enp3s0 wol g";
+  };
+
   # ------------------------------------------------------------- network ----
   networking.hostName = "bastion";
   networking.useNetworkd = true;
