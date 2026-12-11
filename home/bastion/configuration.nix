@@ -201,7 +201,7 @@ in
   users.users.jj = {
     isNormalUser = true;
     description = "jj";
-    extraGroups = [ "wheel" "libvirtd" "kvm" "docker" ];
+    extraGroups = [ "wheel" "libvirtd" "kvm" "docker" "dialout" ];
     # password set with `passwd` on first boot, then removed from
     # server.md; the value is deliberately not in this repository (server.md §9)
     # initialPassword = <redacted>;
