@@ -49,7 +49,14 @@ in
       WorkingDirectory = "/home/jj";
       # OPENCODE_PASSWORD, the same value traefik injects as Basic auth
       EnvironmentFile = "-/srv/bastion/.env";
-      ExecStart = "${pkgs.opencode}/bin/opencode serve --hostname 127.0.0.1 --port ${toString port}";
+      # --service: this daemon also registers itself in
+      # ~/.local/state/opencode/service.json, so CLI/TUI clients attach to it
+      # instead of spawning a second background service on a random port.
+      # Note the password source changes in service mode: the persisted
+      # password in ~/.config/opencode/service.json wins and OPENCODE_PASSWORD
+      # is ignored, so that file's password must be kept equal to the
+      # OPENCODE_PASSWORD traefik injects (EnvironmentFile above).
+      ExecStart = "${pkgs.opencode}/bin/opencode serve --service --hostname 127.0.0.1 --port ${toString port}";
       Restart = "always";
       RestartSec = 5;
       # a runaway build should not take the host down with it
