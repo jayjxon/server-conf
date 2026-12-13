@@ -10,7 +10,8 @@ a compose file. This script speaks the same API the dashboard does:
   * register PenguPlay (when PENGUPLAY_URL is set) as the preferred stream
     source, and the gateway behind it as the fallback;
   * restrict subtitles to the languages in REMUX_SUBTITLE_LANGS;
-  * register Dispatcharr's Xtream endpoint as the Live TV source;
+  * register captiond's M3U playlist as the Live TV source (it wraps
+    Dispatcharr's streams with caption renditions, guide still from Dispatcharr);
   * run the library and IPTV refresh tasks.
 
 Every step is idempotent: an addon is matched by name, the wizard refuses to
@@ -99,6 +100,11 @@ TMDB_CATALOG_ITEMS = {
 XC_URL = (os.environ.get("DISPATCHARR_XC_URL") or "http://dispatcharr:9191").rstrip("/")
 XC_USER = os.environ.get("REMUX_XC_USER") or "remux"
 XC_PASSWORD = os.environ.get("REMUX_XC_PASSWORD") or ""
+# captiond proxies the same Dispatcharr streams and adds WebVTT caption
+# renditions; it is the Live TV source now (the Xtream credentials stay for
+# the XMLTV guide)
+CAPTIOND_URL = (os.environ.get("CAPTIOND_URL") or "http://captiond:9192").rstrip("/")
+CAPTIOND_TOKEN = os.environ.get("CAPTIOND_TOKEN") or ""
 
 AUTH_CLIENT = (
     'MediaBrowser Client="remux-init", Device="remux-init", '
@@ -529,25 +535,29 @@ def main() -> int:
     configure_server(token)
 
     items = addons(token)
-    if XC_PASSWORD and by_name(items, "Dispatcharr Live TV") is None:
-        query = urllib.parse.urlencode({"username": XC_USER, "password": XC_PASSWORD})
-        create_addon(
-            token,
-            "iptv-xtream",
-            "Dispatcharr Live TV",
-            {
-                "server_url": XC_URL,
-                "username": XC_USER,
-                "password": XC_PASSWORD,
-                "epg_url": f"{XC_URL}/xmltv.php?{query}",
-                "sync_vod": False,
-                "sync_series": False,
-                "enable_new_channels": True,
-            },
-        )
+    # Live TV now comes from captiond, not from Dispatcharr's Xtream endpoint:
+    # it serves the same channels as HLS with WebVTT caption renditions. Drop
+    # the old addon first so the channel list is not imported twice.
+    old = by_name(items, "Dispatcharr Live TV")
+    if old is not None:
+        addon_id = field(old, "Id", "id")
+        status, body = request("DELETE", f"/addons/{addon_id}", token=token)
+        log(f"removed the old Dispatcharr Live TV source: {status}")
+
+    if by_name(addons(token), "Captiond Live TV") is None:
+        playlist = f"{CAPTIOND_URL}/playlist.m3u"
+        if CAPTIOND_TOKEN:
+            playlist += "?" + urllib.parse.urlencode({"token": CAPTIOND_TOKEN})
+        source = {"url": playlist, "enable_new_channels": True}
+        if XC_PASSWORD:
+            # the guide still comes from Dispatcharr's XMLTV; only the stream
+            # URLs move to captiond
+            query = urllib.parse.urlencode(
+                {"username": XC_USER, "password": XC_PASSWORD}
+            )
+            source["epg_url"] = f"{XC_URL}/xmltv.php?{query}"
+        create_addon(token, "iptv-m3u", "Captiond Live TV", source)
         created = True
-    elif not XC_PASSWORD:
-        log("REMUX_XC_PASSWORD is empty: skipping Live TV")
     else:
         log("Live TV addon already registered")
 

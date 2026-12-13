@@ -49,7 +49,8 @@ services:
             traefik.http.routers.captiond-public-rtr.rule: >-
                 Host(`captions.${DOMAINNAME}`) && (
                 PathPrefix(`/vtt/`) ||
-                PathPrefix(`/hls/`)
+                PathPrefix(`/hls/`) ||
+                Path(`/playlist.m3u`)
                 )
             traefik.http.routers.captiond-public-rtr.priority: 100
             traefik.http.routers.captiond-public-rtr.service: captiond-svc

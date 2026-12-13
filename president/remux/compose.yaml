@@ -97,6 +97,11 @@ services:
             DISPATCHARR_XC_URL: http://dispatcharr:9191
             REMUX_XC_USER: ${REMUX_XC_USER:-remux}
             REMUX_XC_PASSWORD: ${REMUX_XC_PASSWORD:?generate one, see example.env}
+            # captiond is the Live TV source: same Dispatcharr streams, plus
+            # WebVTT caption renditions. The token is the one its stream
+            # endpoints require
+            CAPTIOND_URL: http://captiond:9192
+            CAPTIOND_TOKEN: ${CAPTIOND_TOKEN:-}
         volumes:
             - ./init.py:/remux-init.py:ro
         entrypoint:
