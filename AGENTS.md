@@ -104,6 +104,7 @@ read its notes file first:
 -   `notes/pingvin.md` — Pingvin Share config and its failure modes
 -   `notes/traefik-crowdsec.md` — traefik routing and the (disabled) CrowdSec bouncer
 -   `notes/dispatcharr.md` — dispatcharr image pin, proxy auth, init sidecar
+-   `notes/captiond.md` — caption sidecar: deployment, routing, remux Live TV source
 -   `notes/pterodactyl.md` — panel and Wings on president
 -   `notes/bastion.md` — the `home/bastion` stack: traefik edge, cockpit, OpenCode host service, GPU
 -   `notes/public-exposure.md` — what the internet can reach without a session, and the known gaps
