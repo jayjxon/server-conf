@@ -19,6 +19,7 @@ include:
     - ./catalog/compose.yaml
     - ./remux/compose.yaml
     - ./dispatcharr/compose.yaml
+    - ./captiond/compose.yaml
     - ./pingvin/compose.yaml
     - ./static/compose.yaml
 

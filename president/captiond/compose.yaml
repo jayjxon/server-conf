@@ -1,0 +1,60 @@
+services:
+    # CEA-608/708 caption sidecar: pulls live channels from dispatcharr's
+    # Xtream API and serves the captions embedded in the video as WebVTT and
+    # HLS subtitle renditions. Nothing is transcoded; one upstream connection
+    # per channel is shared by every viewer. Source: github.com/jayjxon/captiond
+    captiond:
+        image: ghcr.io/jayjxon/captiond:latest
+        container_name: captiond
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        # one extraction session per watched channel; the cap keeps a runaway
+        # session from taking the host (and sshd) down with it
+        mem_limit: 1g
+        memswap_limit: 1g
+        environment:
+            TZ: ${TZ:-Etc/UTC}
+            CAPTIOND_LISTEN: 0.0.0.0:9192
+            # in-stack dispatcharr; it authenticates the Xtream user with the
+            # password dispatcharr-init stored in custom_properties.xc_password
+            DISPATCHARR_URL: http://dispatcharr:9191
+            # same source of truth as remux: the Xtream user/password pair
+            REMUX_XC_USER: ${REMUX_XC_USER:-remux}
+            REMUX_XC_PASSWORD: ${REMUX_XC_PASSWORD:?generate one, see example.env}
+            # the same knobs remux exposes for its own caption decoding; a
+            # player can override per request (?cc=cc2, ?service=2)
+            CAPTION_608_CHANNEL: ${CAPTION_608_CHANNEL:-cc1}
+            CAPTION_708_SERVICE: ${CAPTION_708_SERVICE:-1}
+            # shared secret for the stream endpoints a player fetches itself;
+            # empty leaves them open
+            CAPTIOND_TOKEN: ${CAPTIOND_TOKEN:-}
+            RUST_LOG: ${CAPTIOND_LOG:-info}
+        expose:
+            - 9192
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+
+            # inspection surface (resolved channel list, health): forward auth
+            # like the other admin hosts
+            traefik.http.routers.captiond-rtr.rule: Host(`captions.${DOMAINNAME}`)
+            traefik.http.routers.captiond-rtr.middlewares: middlewares-authentik@file
+            traefik.http.services.captiond-svc.loadbalancer.server.port: 9192
+
+            # the paths a player fetches itself and cannot complete a login
+            # redirect for, same reasoning as dispatcharr's public router. the
+            # token query parameter is the gate when CAPTIOND_TOKEN is set
+            traefik.http.routers.captiond-public-rtr.rule: >-
+                Host(`captions.${DOMAINNAME}`) && (
+                PathPrefix(`/vtt/`) ||
+                PathPrefix(`/hls/`)
+                )
+            traefik.http.routers.captiond-public-rtr.priority: 100
+            traefik.http.routers.captiond-public-rtr.service: captiond-svc
+
+            homepage.group: media
+            homepage.name: Captions
+            homepage.icon: mdi-subtitles
+            homepage.href: https://captions.${DOMAINNAME}
