@@ -50,13 +50,14 @@ services:
             TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_RESOLVERS: "1.1.1.1:53,8.8.8.8:53"
             CF_API_EMAIL: ${CF_API_EMAIL:?needs cloudflare email}
             CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:?needs cloudflare dns token}
-        # /rules is the host's tmpfs (/run/bastion-rules, cleared by a reboot): the
-        # ephemeral dev routes `devroute` writes live there, so a reboot deletes them.
-        # The static rules below are still compose configs, mounted at /static-rules
-        # and copied into the tmpfs on every start. They cannot be mounted at
-        # /rules/<name>.yaml directly: docker materialises the payload inside the
-        # bind-mounted host directory, and a stale file there keeps serving routers
-        # after the compose entry is removed (see notes/bastion.md).
+        # /rules is a host directory (${APP_ROOT}/traefik/rules): the static rules below
+        # are compose configs, copied in by the entrypoint on every start, and
+        # `devroute` adds/removes ephemeral eph-*.yaml routes there. A route persists
+        # until the tool removes it (down/reap) - nothing clears them on reboot.
+        # Configs cannot be mounted at /rules/<name>.yaml directly: docker
+        # materialises the payload inside the bind-mounted host directory, and a
+        # stale file there keeps serving routers after the compose entry is removed
+        # (see notes/bastion.md).
         entrypoint:
             - /bin/sh
             - -c
@@ -68,7 +69,7 @@ services:
                     cat "$$f" > "/rules/.$$name.tmp"
                     mv -f "/rules/.$$name.tmp" "/rules/$$name"
                 done
-                # the tmpfs is created root-owned on first use; hand it to jj
+                # docker creates a missing bind source root-owned; hand it to jj
                 chown 1000:100 /rules
                 chmod 0775 /rules
                 exec /entrypoint.sh traefik
@@ -76,8 +77,8 @@ services:
             # acme.json; traefik creates it 0600 itself
             - ${APP_ROOT}/traefik/data:/data
             - ${APP_ROOT}/traefik/logs:/logs
-            # tmpfs: ephemeral dev routes (devroute) never survive a reboot
-            - /run/bastion-rules:/rules
+            # static + ephemeral rules; devroute manages the eph-*.yaml files here
+            - ${APP_ROOT}/traefik/rules:/rules
         configs:
             # the file provider does not expand ${...}, so the routes are a compose
             # config: compose interpolates the values below and the entrypoint copies

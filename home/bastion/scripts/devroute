@@ -4,10 +4,10 @@
 #
 # A route is one file, <rules-dir>/eph-<name>.yaml, and traefik's file provider
 # watches that directory (watch: true), so `up` is live within seconds and
-# `down` removes it again. The rules directory is a tmpfs (/run/bastion-rules)
-# bind-mounted into the traefik container, so every ephemeral route is gone
-# after a reboot; the static routes are re-copied from the compose configs on
-# every container start.
+# `down` removes it again. The rules directory is the persistent host directory
+# ${APP_ROOT}/traefik/rules (default /srv/bastion/traefik/rules, APP_ROOT from
+# the bastion .env), bind-mounted into the traefik container. Routes persist
+# across reboots: this tool is the only thing that adds or removes them.
 #
 # Nothing else is needed for a new name: the bastion firewall opens 80/443 on
 # tailscale0 alone, the `*.home.<domain>` certificate already exists, and the
@@ -17,7 +17,7 @@
 
 set -euo pipefail
 
-RULES_DIR=${DEVROUTE_RULES_DIR:-/run/bastion-rules}
+RULES_DIR=${DEVROUTE_RULES_DIR:-}
 ENV_FILE=${DEVROUTE_ENV_FILE:-/srv/bastion/.env}
 DOMAIN=${DEVROUTE_DOMAIN:-}
 TTL=${DEVROUTE_TTL:-43200}          # reap routes older than 12 h
@@ -39,8 +39,8 @@ commands:
   reap                    remove routes with a dead port or an expired age
 
 options:
-  --rules-dir <dir>       route directory (default /run/bastion-rules)
-  --env-file <file>       where DOMAINNAME is read (default /srv/bastion/.env)
+  --rules-dir <dir>       route directory (default $APP_ROOT/traefik/rules)
+  --env-file <file>       where DOMAINNAME/APP_ROOT are read (default /srv/bastion/.env)
   --domain <domain>       skip the env lookup
   --ttl <seconds>         reap age limit (default 43200, 12h)
   -h, --help
@@ -87,11 +87,21 @@ port_listening() {
     (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
+resolve_rules_dir() {
+    if [ -z "$RULES_DIR" ]; then
+        local app_root
+        app_root=$(env_value APP_ROOT || true)
+        [ -n "$app_root" ] || die "rules dir unknown: pass --rules-dir or set APP_ROOT in $ENV_FILE"
+        RULES_DIR=$app_root/traefik/rules
+    fi
+}
+
 require_rules_dir() {
+    resolve_rules_dir
     [ -d "$RULES_DIR" ] ||
         die "$RULES_DIR does not exist - start the traefik container first (docker compose up -d traefik)"
     [ -w "$RULES_DIR" ] ||
-        die "$RULES_DIR is not writable by $(id -un) - has traefik started since the last reboot?"
+        die "$RULES_DIR is not writable by $(id -un)"
 }
 
 # refuse a name already served by a static route (cockpit, opencode, ...)
@@ -188,6 +198,7 @@ cmd_up() {
 }
 
 cmd_down() {
+    resolve_rules_dir
     if [ "${1:-}" = "--all" ]; then
         rm -f "$RULES_DIR"/eph-*.yaml
         return 0
