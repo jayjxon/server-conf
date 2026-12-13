@@ -50,16 +50,42 @@ services:
             TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_RESOLVERS: "1.1.1.1:53,8.8.8.8:53"
             CF_API_EMAIL: ${CF_API_EMAIL:?needs cloudflare email}
             CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:?needs cloudflare dns token}
+        # /rules is the host's tmpfs (/run/bastion-rules, cleared by a reboot): the
+        # ephemeral dev routes `devroute` writes live there, so a reboot deletes them.
+        # The static rules below are still compose configs, mounted at /static-rules
+        # and copied into the tmpfs on every start. They cannot be mounted at
+        # /rules/<name>.yaml directly: docker materialises the payload inside the
+        # bind-mounted host directory, and a stale file there keeps serving routers
+        # after the compose entry is removed (see notes/bastion.md).
+        entrypoint:
+            - /bin/sh
+            - -c
+            - |
+                set -eu
+                for f in /static-rules/*; do
+                    [ -f "$$f" ] || continue
+                    name=$$(basename "$$f")
+                    cat "$$f" > "/rules/.$$name.tmp"
+                    mv -f "/rules/.$$name.tmp" "/rules/$$name"
+                done
+                # the tmpfs is created root-owned on first use; hand it to jj
+                chown 1000:100 /rules
+                chmod 0775 /rules
+                exec /entrypoint.sh traefik
         volumes:
             # acme.json; traefik creates it 0600 itself
             - ${APP_ROOT}/traefik/data:/data
             - ${APP_ROOT}/traefik/logs:/logs
+            # tmpfs: ephemeral dev routes (devroute) never survive a reboot
+            - /run/bastion-rules:/rules
         configs:
-            # the file provider does not expand ${...}, so the routes are a compose config:
-            # compose interpolates the values below and mounts the result. A changed rule
-            # needs `up -d --force-recreate traefik` — a plain `up -d` keeps the old file.
+            # the file provider does not expand ${...}, so the routes are a compose
+            # config: compose interpolates the values below and the entrypoint copies
+            # them into /rules at start. A changed rule needs
+            # `up -d --force-recreate traefik` (a plain `up -d` keeps the old file) or
+            # `docker restart traefik`.
             - source: home-rules
-              target: /rules/home.yaml
+              target: /static-rules/home.yaml
               mode: 0444
 
 configs:

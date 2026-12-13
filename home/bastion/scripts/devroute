@@ -1,0 +1,275 @@
+#!/usr/bin/env bash
+# devroute - publish a loopback dev server on the tailnet through the bastion
+# traefik edge, as an ephemeral route.
+#
+# A route is one file, <rules-dir>/eph-<name>.yaml, and traefik's file provider
+# watches that directory (watch: true), so `up` is live within seconds and
+# `down` removes it again. The rules directory is a tmpfs (/run/bastion-rules)
+# bind-mounted into the traefik container, so every ephemeral route is gone
+# after a reboot; the static routes are re-copied from the compose configs on
+# every container start.
+#
+# Nothing else is needed for a new name: the bastion firewall opens 80/443 on
+# tailscale0 alone, the `*.home.<domain>` certificate already exists, and the
+# name resolves through the `*.home` wildcard record.
+#
+# See notes/bastion.md in the server-conf repository for the full setup.
+
+set -euo pipefail
+
+RULES_DIR=${DEVROUTE_RULES_DIR:-/run/bastion-rules}
+ENV_FILE=${DEVROUTE_ENV_FILE:-/srv/bastion/.env}
+DOMAIN=${DEVROUTE_DOMAIN:-}
+TTL=${DEVROUTE_TTL:-43200}          # reap routes older than 12 h
+DEAD_PORT_GRACE=${DEVROUTE_DEAD_PORT_GRACE:-120}
+
+die() { printf 'devroute: %s\n' "$*" >&2; exit 1; }
+note() { printf 'devroute: %s\n' "$*" >&2; }
+
+usage() {
+    cat <<'EOF'
+usage: devroute [options] <command> ...
+
+commands:
+  up <name> <port>        publish https://<name>.home.<domain> -> 127.0.0.1:<port>
+  down <name>|--all       remove one (or every) ephemeral route
+  ls                      list ephemeral routes
+  run <name> <port> -- <cmd...>
+                          publish, run <cmd>, unpublish when it exits
+  reap                    remove routes with a dead port or an expired age
+
+options:
+  --rules-dir <dir>       route directory (default /run/bastion-rules)
+  --env-file <file>       where DOMAINNAME is read (default /srv/bastion/.env)
+  --domain <domain>       skip the env lookup
+  --ttl <seconds>         reap age limit (default 43200, 12h)
+  -h, --help
+EOF
+}
+
+# value of KEY in the dotenv file; single/double quotes are stripped
+env_value() {
+    local key=$1 line value
+    [ -r "$ENV_FILE" ] || return 1
+    line=$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1) || return 1
+    value=${line#*=}
+    case $value in
+        \'*) value=${value#\'}; value=${value%\'} ;;
+        \"*) value=${value#\"}; value=${value%\"} ;;
+    esac
+    printf '%s' "$value"
+}
+
+need_domain() {
+    if [ -z "$DOMAIN" ]; then
+        DOMAIN=$(env_value DOMAINNAME || true)
+        [ -n "$DOMAIN" ] || die "domain unknown: pass --domain or set DOMAINNAME in $ENV_FILE"
+    fi
+}
+
+route_file() { printf '%s/eph-%s.yaml' "$RULES_DIR" "$1"; }
+
+route_meta() { # <file> <key>
+    sed -n "s/^# devroute: .*$2=\([^ ]*\).*/\1/p" "$1" | head -n 1
+}
+
+validate_name() {
+    [[ ${1:-} =~ ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$ ]] ||
+        die "invalid name '${1:-}': lowercase letters, digits and '-', at most 40 chars, starting and ending alphanumeric"
+}
+
+validate_port() {
+    [[ ${1:-} =~ ^[0-9]+$ ]] && (( 1 <= $1 && $1 <= 65535 )) ||
+        die "invalid port '${1:-}'"
+}
+
+port_listening() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+require_rules_dir() {
+    [ -d "$RULES_DIR" ] ||
+        die "$RULES_DIR does not exist - start the traefik container first (docker compose up -d traefik)"
+    [ -w "$RULES_DIR" ] ||
+        die "$RULES_DIR is not writable by $(id -un) - has traefik started since the last reboot?"
+}
+
+# refuse a name already served by a static route (cockpit, opencode, ...)
+check_not_static() {
+    local host=$1 f base
+    for f in "$RULES_DIR"/*.yaml; do
+        [ -e "$f" ] || continue
+        base=$(basename "$f")
+        case $base in eph-*) continue ;; esac
+        if grep -Fq "Host(\`$host\`)" "$f"; then
+            die "$host is already routed by static rule $base"
+        fi
+    done
+}
+
+write_route() {
+    local name=$1 port=$2 host file tmp created now
+    host="$name.home.$DOMAIN"
+    file=$(route_file "$name")
+    check_not_static "$host"
+    now=$(date +%s)
+    created=$now
+    if [ -f "$file" ]; then
+        # keep the original creation time on a rewrite so the reaper's age is honest
+        created=$(route_meta "$file" created || true)
+        [ -n "${created:-}" ] || created=$now
+    fi
+    tmp="$RULES_DIR/.eph-$name.yaml.tmp"
+    cat > "$tmp" <<EOF
+# devroute: managed file, do not edit - remove with \`devroute down $name\`
+# devroute: name=$name port=$port created=$created
+http:
+  routers:
+    eph-$name:
+      rule: Host(\`$host\`)
+      entryPoints: [websecure]
+      service: eph-$name
+      tls:
+        certResolver: le
+        domains:
+          - main: home.$DOMAIN
+            sans: ['*.home.$DOMAIN']
+  services:
+    eph-$name:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:$port
+EOF
+    mv -f "$tmp" "$file"
+}
+
+age_human() {
+    local s=$1
+    if (( s < 60 )); then printf '%ss' "$s"
+    elif (( s < 3600 )); then printf '%sm' "$((s / 60))"
+    elif (( s < 86400 )); then printf '%sh%sm' "$((s / 3600))" "$((s % 3600 / 60))"
+    else printf '%sd%sh' "$((s / 86400))" "$((s % 86400 / 3600))"
+    fi
+}
+
+reap() {
+    local f port created age now
+    now=$(date +%s)
+    for f in "$RULES_DIR"/eph-*.yaml; do
+        [ -e "$f" ] || continue
+        port=$(route_meta "$f" port)
+        created=$(route_meta "$f" created)
+        if [ -z "$port" ] || [ -z "$created" ]; then
+            rm -f "$f"
+            note "reaped $(basename "$f"): unreadable metadata"
+            continue
+        fi
+        age=$((now - created))
+        if (( age > TTL )); then
+            rm -f "$f"
+            note "reaped $(basename "$f"): older than ${TTL}s"
+        elif (( age > DEAD_PORT_GRACE )) && ! port_listening "$port"; then
+            rm -f "$f"
+            note "reaped $(basename "$f"): nothing listening on 127.0.0.1:$port"
+        fi
+    done
+}
+
+cmd_up() {
+    validate_name "${1:-}"
+    validate_port "${2:-}"
+    need_domain
+    require_rules_dir
+    reap
+    port_listening "$2" ||
+        note "nothing is listening on 127.0.0.1:$2 yet - the route answers 502 until it is"
+    write_route "$1" "$2"
+    printf 'https://%s.home.%s\n' "$1" "$DOMAIN"
+}
+
+cmd_down() {
+    if [ "${1:-}" = "--all" ]; then
+        rm -f "$RULES_DIR"/eph-*.yaml
+        return 0
+    fi
+    validate_name "${1:-}"
+    rm -f "$(route_file "$1")"
+}
+
+cmd_ls() {
+    local f name port created age status
+    need_domain
+    require_rules_dir
+    printf '%-16s %-6s %-6s %-8s %s\n' NAME PORT AGE STATUS URL
+    for f in "$RULES_DIR"/eph-*.yaml; do
+        [ -e "$f" ] || continue
+        name=$(route_meta "$f" name)
+        port=$(route_meta "$f" port)
+        created=$(route_meta "$f" created)
+        age=$(($(date +%s) - ${created:-$(date +%s)}))
+        if port_listening "${port:-0}"; then status=up; else status=dead; fi
+        printf '%-16s %-6s %-6s %-8s %s\n' "$name" "$port" "$(age_human "$age")" "$status" \
+            "https://$name.home.$DOMAIN"
+    done
+}
+
+cmd_run() {
+    local name=$1 port=$2 route
+    shift 3 # <name> <port> --
+    [ $# -gt 0 ] || die "run needs a command: devroute run <name> <port> -- <command...>"
+    validate_name "$name"
+    validate_port "$port"
+    need_domain
+    require_rules_dir
+    reap
+    write_route "$name" "$port"
+    route=$(route_file "$name")
+    trap "rm -f '$route'" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    printf 'https://%s.home.%s\n' "$name" "$DOMAIN" >&2
+    "$@"
+}
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --rules-dir) [ $# -ge 2 ] || die "--rules-dir needs a value"; RULES_DIR=$2; shift 2 ;;
+        --env-file) [ $# -ge 2 ] || die "--env-file needs a value"; ENV_FILE=$2; shift 2 ;;
+        --domain) [ $# -ge 2 ] || die "--domain needs a value"; DOMAIN=$2; shift 2 ;;
+        --ttl) [ $# -ge 2 ] || die "--ttl needs a value"; TTL=$2; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        -*) die "unknown option $1 (try --help)" ;;
+        *) break ;;
+    esac
+done
+
+cmd=${1:-}
+[ -n "$cmd" ] || { usage >&2; exit 2; }
+shift
+
+case $cmd in
+    up)
+        [ $# -eq 2 ] || die "usage: devroute up <name> <port>"
+        cmd_up "$1" "$2"
+        ;;
+    down)
+        [ $# -eq 1 ] || die "usage: devroute down <name>|--all"
+        cmd_down "$1"
+        ;;
+    ls)
+        cmd_ls
+        ;;
+    run)
+        [ $# -ge 4 ] || die "usage: devroute run <name> <port> -- <command...>"
+        [ "$3" = "--" ] || die "expected -- before the command"
+        cmd_run "$@"
+        ;;
+    reap)
+        require_rules_dir
+        reap
+        ;;
+    *)
+        die "unknown command $cmd (try --help)"
+        ;;
+esac

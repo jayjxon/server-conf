@@ -70,11 +70,24 @@ are host state in incus's database, set with `incus config set`, not repo state;
 in `configuration.nix`. `oidc.audience` stays unset on purpose so incus accepts tokens issued for
 its own client id. Every OIDC identity gets full access (incus has no role handling without
 OpenFGA), which is safe only because authentik has exactly one account.
--   The rules file is compose `configs:` with inline `content:`, not a bind mount, because the
-file provider does not expand `${DOMAINNAME}`. Mount **into** `configs`, never into a bind
-mounted rules directory: docker materialises the payload inside the host directory, and a stale
-file there keeps serving routers after the compose entry is removed (that is exactly what a
-reverted VPS change did).
+-   Static rules are compose `configs:` with inline `content:` (the file provider does not
+expand `${DOMAINNAME}`), mounted at `/static-rules` and copied into `/rules` by the container
+entrypoint on every start. Never mount a config at `/rules/<name>.yaml` directly: docker
+materialises the payload inside the bind-mounted host directory, and a stale file there keeps
+serving routers after the compose entry is removed (that is exactly what a reverted VPS change
+did).
+-   **`/rules` is tmpfs on purpose.** It is the host's `/run/bastion-rules` bind-mounted in, so
+a reboot empties it; the entrypoint re-copies the static rules at container start. Ephemeral
+routes are written by `devroute` (`home/bastion/scripts/devroute`, installed as
+`~/.local/bin/devroute`): `devroute up <name> <port>` publishes
+`https://<name>.home.DOMAINNAME` -> `127.0.0.1:<port>`, `down <name>|--all` removes, `ls`
+lists with port/age/status, `run <name> <port> -- <cmd>` publishes around a dev server and
+removes the route when it exits, `reap` drops routes whose port is dead or older than 12 h
+(`up`/`run` reap opportunistically). No firewall or DNS change is needed for a new name:
+80/443 are open on `tailscale0` only, `*.home` resolves through the wildcard record, and the
+wildcard certificate already covers it. The entrypoint chowns `/rules` to jj (1000:100), and
+the script refuses names that a static rule already routes. A route can outlive its server
+after a crash (`kill -9`); the next `devroute` call or `devroute reap` cleans it up.
 -   `docker compose up -d` does not recreate a container when only a `configs:` payload changed;
 use `up -d --force-recreate traefik`.
 -   **The GPU is host-level, and nothing else gets it.** A GTX 750 Ti (Maxwell, 2 GB) on
