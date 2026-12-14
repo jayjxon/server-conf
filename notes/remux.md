@@ -167,6 +167,11 @@ streams from another.
     timeout=5s`, `subtitles fetched subs=0`) no matter how the mirrors were ordered.
     The catalogue addon's own subtitle cache is 180 s for that reason: the mirror tracks land
     after the first answer, and a longer TTL would hide them until it expired.
+    Since 2026-12-14 the addon no longer waits for its slowest leg at all: it answers after
+    `SUBTITLE_ANSWER_BUDGET` (3.5 s, env-overridable) with whichever sources have finished,
+    and the rest of the lookup keeps running behind the answer and caches the merged list
+    for the next request. Concurrent requests for one title join that same lookup
+    (`SubtitleLookup` in `catalog/catalog.py`) instead of repeating every source's work.
 -   Subtitles otherwise come from the addon's `subtitles` resource, which proxies
     `opensubtitles-v3.strem.io` by **IMDb id**, which Remux takes from the TMDB addon's
     metadata. English and Spanish only: the addon filters its own answers, and Remux

@@ -234,5 +234,90 @@ class Proxy429Test(unittest.TestCase):
         self.assertEqual(calls, [key])
 
 
+class SubtitleAnswerBudgetTest(unittest.TestCase):
+    """The subtitle addon answers inside Remux's 5 s budget.
+
+    Remux drops an addon's subtitle answer after 5 s and caches the empty
+    result for five minutes, so the addon returns what is ready when its own
+    budget is spent and lets the slow source finish behind it.
+    """
+
+    def make_addon(self):
+        return catalog.Addon("http://catalog:8791/play")
+
+    @staticmethod
+    def searching(*urls):
+        payload = json.dumps(
+            {"subtitles": [{"id": f"s{i}", "url": url, "lang": "eng"} for i, url in enumerate(urls)]}
+        ).encode()
+
+        def fake(request, timeout=None):
+            return Reply(payload, "application/json")
+
+        return fake
+
+    def test_a_slow_library_leg_does_not_hold_the_search_tracks(self):
+        addon = self.make_addon()
+        release = threading.Event()
+
+        def slow_library(imdb, season=None, episode=None):
+            release.wait(2)
+            return [{"id": "own", "url": "https://cdn/own.vtt", "lang": "en"}]
+
+        addon.library_subtitles = slow_library
+        key = ("series", "tt0000001", "1", "1")
+        with mock.patch.object(catalog, "SUBTITLE_ANSWER_BUDGET", 0.05), mock.patch.object(
+            catalog, "urlopen", self.searching("https://cdn/found.vtt")
+        ):
+            started = time.monotonic()
+            answer = addon.subtitles("series", "tt0000001:1:1")
+            elapsed = time.monotonic() - started
+            release.set()
+            # the slow leg keeps running and completes the cached answer
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                cached = addon.subtitle_cache.get(key)
+                if cached and len(cached["subtitles"]) == 2:
+                    break
+                time.sleep(0.01)
+
+        self.assertLess(elapsed, 1)
+        self.assertEqual([s["id"] for s in answer["subtitles"]], ["s0"])
+        cached = addon.subtitle_cache.get(key)
+        self.assertIsNotNone(cached)
+        self.assertEqual([s["id"] for s in cached["subtitles"]], ["own", "s0"])
+
+    def test_a_burst_of_requests_shares_one_lookup(self):
+        addon = self.make_addon()
+        calls = []
+        release = threading.Event()
+
+        def slow_library(imdb, season=None, episode=None):
+            calls.append(imdb)
+            release.wait(2)
+            return []
+
+        addon.library_subtitles = slow_library
+        answers = []
+
+        def ask():
+            answers.append(addon.subtitles("series", "tt0000002:1:1"))
+
+        with mock.patch.object(catalog, "SUBTITLE_ANSWER_BUDGET", 0.02), mock.patch.object(
+            catalog, "urlopen", self.searching("https://cdn/found.vtt")
+        ):
+            first = threading.Thread(target=ask)
+            first.start()
+            time.sleep(0.01)
+            second = threading.Thread(target=ask)
+            second.start()
+            first.join(2)
+            second.join(2)
+            release.set()
+
+        self.assertEqual(len(answers), 2)
+        self.assertEqual(calls, ["tt0000002"])
+
+
 if __name__ == "__main__":
     unittest.main()

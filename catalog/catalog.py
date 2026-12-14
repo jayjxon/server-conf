@@ -27,7 +27,6 @@ import re
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlsplit
@@ -545,6 +544,12 @@ SUBTITLE_LANGS = tuple(
     for lang in (os.environ.get("SUBTITLE_LANGS") or "en,es").split(",")
     if lang.strip()
 )
+# How long a subtitle request may wait for the sources before answering with
+# whatever is ready. Remux abandons an addon's subtitle answer after a hardcoded
+# 5 s and caches the empty result for five minutes, so an addon that waits for
+# the slowest source answers too late to be seen at all; the rest of the lookup
+# keeps running and caches the merged list for the next request.
+SUBTITLE_ANSWER_BUDGET = float(os.environ.get("SUBTITLE_ANSWER_BUDGET", "3.5"))
 
 ID_RE = re.compile(r"^tmdb:(\d+)(?::(\d+))?(?::(\d+))?$")
 IMDB_RE = re.compile(r"^(tt\d+)(?::(\d+))?(?::(\d+))?$")
@@ -584,6 +589,20 @@ class Cache:
                     self._items.pop(stale, None)
 
 
+class SubtitleLookup:
+    """One subtitle lookup in flight, shared by every request for its key.
+
+    Each leg fills its slot as it finishes and the last one caches the merged
+    answer, so a request only waits for as many legs as its budget allows
+    while the rest keep running behind it.
+    """
+
+    def __init__(self, legs: dict):
+        self.parts = {}
+        self.done = {name: threading.Event() for name in legs}
+        self.lock = threading.Lock()
+
+
 class Addon:
     def __init__(
         self,
@@ -601,6 +620,11 @@ class Addon:
         # first answer for it: a long-ish 180 s keeps the list fresh enough to
         # pick them up without repeating the search on every open
         self.subtitle_cache = Cache(180)
+        # key -> SubtitleLookup still running for it: a burst of requests for
+        # one title (one per variant remux probes) joins the same lookup
+        # instead of repeating every source's slow work
+        self.subtitle_pending = {}
+        self.subtitle_lock = threading.Lock()
         # the gateway's per-quality list costs a resolution pass, and it is
         # asked for inside PlaybackInfo: serve the last answer and refresh it
         # behind the request rather than making the client wait
@@ -813,17 +837,82 @@ class Addon:
 
         # The source's own tracks come first: they are timed to the encode the
         # player is watching, where a searched track was timed to another one.
-        # Both lookups go out together because Remux abandons a subtitle answer
-        # after a hardcoded 5 s, and one after the other the library's cold
-        # resolve plus the search overran it (*Fury* answered 0 tracks until
-        # this, 2026-12-04).
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            own = pool.submit(self.library_subtitles, imdb, season, episode)
-            searched = pool.submit(search)
-            entries = own.result() + searched.result()
-        result = {"subtitles": entries}
-        self.subtitle_cache.set(key, result)
-        return result
+        # Both lookups go out together and the answer goes out once the budget
+        # is spent, with whichever have finished: Remux abandons the whole
+        # answer after a hardcoded 5 s, so waiting for the slowest source (the
+        # library's cold resolve, up to its own 15 s timeout) delivered nothing
+        # at all (*Fury* answered 0 tracks until the legs were started
+        # together, 2026-12-04; Arcane's library leg still times out).
+        lookup = self._subtitle_lookup(
+            key,
+            identifier,
+            {
+                "own": lambda: self.library_subtitles(imdb, season, episode),
+                "searched": search,
+            },
+        )
+        deadline = time.monotonic() + SUBTITLE_ANSWER_BUDGET
+        for event in lookup.done.values():
+            event.wait(max(0.0, deadline - time.monotonic()))
+        with lookup.lock:
+            own = lookup.parts.get("own") or []
+            searched = lookup.parts.get("searched") or []
+            answered = len(lookup.parts)
+        if answered < len(lookup.done):
+            log(
+                f"subtitle lookup for {identifier}: answered with "
+                f"{answered}/{len(lookup.done)} sources after "
+                f"{SUBTITLE_ANSWER_BUDGET:g} s"
+            )
+        return {"subtitles": own + searched}
+
+    def _subtitle_lookup(self, key: tuple, identifier: str, legs: dict):
+        """The lookup in flight for `key`, started if there is none.
+
+        Each leg runs on its own daemon thread and records its answer as it
+        finishes; the one that finishes last caches the merged list for the
+        usual 180 s. A request that runs out of budget first still returns the
+        legs that are ready, so the next one is answered from the cache.
+        """
+        with self.subtitle_lock:
+            lookup = self.subtitle_pending.get(key)
+            if lookup is not None:
+                return lookup
+            lookup = SubtitleLookup(legs)
+            self.subtitle_pending[key] = lookup
+
+        def fill(name: str, leg) -> None:
+            found = []
+            try:
+                found = leg() or []
+            except Exception as exc:  # a worker must not take the process down
+                log(
+                    f"subtitle lookup for {identifier} failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+            finally:
+                with lookup.lock:
+                    lookup.parts[name] = found
+                    complete = len(lookup.parts) == len(lookup.done)
+                    merged = (lookup.parts.get("own") or []) + (
+                        lookup.parts.get("searched") or []
+                    )
+                if complete:
+                    # cache before waking a waiter, so a request arriving right
+                    # after it cannot start the same lookup again
+                    self.subtitle_cache.set(key, {"subtitles": merged})
+                    with self.subtitle_lock:
+                        self.subtitle_pending.pop(key, None)
+                lookup.done[name].set()
+
+        for name, leg in legs.items():
+            threading.Thread(
+                target=fill,
+                args=(name, leg),
+                name=f"subtitle-{name}",
+                daemon=True,
+            ).start()
+        return lookup
 
     def library_subtitles(self, imdb: str, season=None, episode=None) -> list:
         """Caption tracks the gateway's own source publishes for a title.
