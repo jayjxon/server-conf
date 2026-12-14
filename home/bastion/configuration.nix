@@ -17,6 +17,12 @@ let
   # The domain is host-local: local.nix (git-excluded) is a plain string with the real
   # value, and the fallback only keeps evaluation working on a machine without it.
   domain = if builtins.pathExists ./local.nix then import ./local.nix else "example.invalid";
+
+  # turnbell (Slack I/O for agent turns), vendored in ./turnbell from jj's
+  # checkout. The repo is private and a rebuild runs as root with no GitHub
+  # credentials, so a snapshot is kept beside this config instead; refresh it
+  # with `git archive HEAD | tar -x -C /etc/nixos/turnbell` after pulling.
+  turnbell = pkgs.callPackage ./turnbell/nix/package.nix { };
 in
 {
   imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ./mcp-servers.nix ./opencode.nix ];
@@ -28,6 +34,10 @@ in
 
   boot.tmp.useTmpfs = true;
   boot.tmp.cleanOnBoot = true;
+  # /tmp is tmpfs, so every byte written there costs RAM: a default of 50%
+  # would let a /tmp fill-up exhaust half the host's memory silently. 25%
+  # turns that into a plain ENOSPC inside /tmp instead.
+  boot.tmp.tmpfsSize = "25%";
   boot.supportedFilesystems = [ "btrfs" "vfat" ];
 
   # the nvidia trio used to ride here; the driver is disabled below (see the gpu
@@ -41,6 +51,8 @@ in
     "net.ipv4.ip_forward" = 1;
     "net.ipv6.conf.all.forwarding" = 1;
     "vm.max_map_count" = 2147483642;
+    # a kernel panic reboots after 30 s instead of sitting there forever
+    "kernel.panic" = 30;
   };
 
   hardware.enableRedistributableFirmware = true;
@@ -84,8 +96,8 @@ in
 
   systemd.services.gpu-power-off = {
     description = "Remove the GTX 750 Ti from the PCI bus (driverless, unpowered)";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "local-fs.target" ];
+    wantedBy = ["multi-user.target"];
+    after = ["local-fs.target"];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
@@ -106,8 +118,8 @@ in
   # are skipped. Powertop's auto-tune (below) handles USB/runtime-PM tunables.
   systemd.services.sata-alpm = {
     description = "Set SATA ALPM to med_power_with_dipm where supported";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "local-fs.target" ];
+    wantedBy = ["multi-user.target"];
+    after = ["local-fs.target"];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
@@ -126,8 +138,8 @@ in
   #   sudo sh -c 'for h in /sys/class/scsi_host/host*; do echo "- - -" > $h/scan; done'
   systemd.services.optical-drives-off = {
     description = "Remove optical drives from the SCSI bus (unpowered until rescan)";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "local-fs.target" ];
+    wantedBy = ["multi-user.target"];
+    after = ["local-fs.target"];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;
@@ -194,6 +206,22 @@ in
       X11Forwarding = false;
       MaxAuthTries = 4;
     };
+  };
+
+  # sshd is the last door into the box, so it must survive what the host
+  # survived on 2026-12-13 (see "resource protection" below):
+  #   OOMScoreAdjust -1000  the kernel OOM killer skips it entirely
+  #   OOMPolicy continue    a killed session child must not stop the daemon
+  #   MemoryMin 256M        reclaim other cgroups before touching this one
+  #   CPU/IOWeight 10000    it still gets scheduled while everything thrashes
+  #   ManagedOOMPreference  systemd-oomd picks anything else first
+  systemd.services.sshd.serviceConfig = {
+    OOMScoreAdjust = -1000;
+    OOMPolicy = "continue";
+    MemoryMin = "256M";
+    CPUWeight = 10000;
+    IOWeight = 10000;
+    ManagedOOMPreference = "avoid";
   };
 
   # --------------------------------------------------------------- users ----
@@ -407,17 +435,67 @@ in
     useRoutingFeatures = "server";
     # Headscale tailnet. --ssh serves tailscale ssh on
     # this node; there is no guest subnet to advertise any more now that incus is
-    # gone, so this node publishes nothing but itself — except exit-node duty:
-    # --advertise-exit-node offers 0.0.0.0/0 + ::/0, which
-    # useRoutingFeatures = "server" above already enables (forwarding sysctls and
-    # firewall handling). The routes are approved for this node in headscale
-    # (`nodes approve-routes`); see AGENTS.md.
+    # gone, so this node publishes nothing but itself.
     extraUpFlags = [
       "--ssh"
       "--advertise-exit-node"
       "--login-server=https://connect.${domain}"
     ];
   };
+
+  # ssh from outside arrives over the tailnet, so tailscaled is part of the
+  # path to sshd: keep it out of the OOM killer's reach too (it is small).
+  systemd.services.tailscaled.serviceConfig = {
+    OOMScoreAdjust = -900;
+    ManagedOOMPreference = "avoid";
+  };
+
+  # -------------------------------------------------- resource protection ----
+  # What the host learned on 2026-12-13: a nix build started from an agent
+  # shell drove it into a global OOM (all 30G RAM and the zram swap gone,
+  # thrashing), and it had to be power-cycled. Layered from here on:
+  #
+  #   1. systemd-oomd acts on memory pressure before the kernel's global OOM
+  #      killer picks victims. sshd and tailscaled are marked `avoid`, so the
+  #      cgroup causing pressure (a build, a container, an agent session) is
+  #      killed instead of the door. This is the layer that keeps sshd
+  #      answerable, not just alive.
+  #   2. the big consumers are throttled, not only hard-capped: MemoryHigh
+  #      makes the kernel reclaim from that cgroup first, so a runaway build
+  #      slows down instead of pushing the host into thrash.
+  #   3. if it hangs anyway, the hardware watchdog (sp5100_tco) reboots the
+  #      box after 5 minutes without systemd making progress - no physical
+  #      power cycle needed - and kernel.panic above covers a panic.
+  systemd.oomd = {
+    enableRootSlice = true;
+    enableSystemSlice = true;
+    enableUserSlices = true;
+    settings.OOM = {
+      # act earlier than the 80% default: at 60% sustained pressure the box
+      # is already sluggish, and killing the hog then still leaves the UI usable
+      DefaultMemoryPressureLimit = "60%";
+      # with zram as the only swap, a nearly full swap is a reliable signal
+      SwapUsedLimit = "90%";
+    };
+  };
+
+  # the module writes mkDefault 80% onto the monitored slices, which wins over
+  # DefaultMemoryPressureLimit above - force the earlier threshold everywhere
+  systemd.slices."-".sliceConfig.ManagedOOMMemoryPressureLimit = lib.mkForce "60%";
+  systemd.slices."system".sliceConfig.ManagedOOMMemoryPressureLimit = lib.mkForce "60%";
+  systemd.slices."user".sliceConfig.ManagedOOMMemoryPressureLimit = lib.mkForce "60%";
+  systemd.user.units."slice".text = lib.mkForce ''
+    [Slice]
+    ManagedOOMMemoryPressure=kill
+    ManagedOOMMemoryPressureLimit=60%
+  '';
+
+  # builds run in nix-daemon's cgroup (that is where the 20:19 OOM fired);
+  # MemoryHigh throttles them instead of letting them exhaust RAM
+  systemd.services.nix-daemon.serviceConfig.MemoryHigh = "16G";
+
+  # last resort: arm the hardware watchdog
+  systemd.settings.Manager.RuntimeWatchdogSec = "5min";
 
   # ------------------------------------------------------------ packages ----
   environment.systemPackages = with pkgs; [
@@ -427,7 +505,7 @@ in
     lsof strace tcpdump
     # optical: cdrecord (audio CDs), xorriso (data discs), growisofs (BD/DVD)
     xorriso cdrtools dvdplusrwtools cdrdao ffmpeg
-    gcc gnumake pkg-config
+    gcc gnumake pkg-config mold clang
     python3 nodejs go rustc cargo
     # gh auths from root's own credentials file (~/.config/gh/hosts.yml, 0600), so the
     # GitHub token is never in a container env or a compose file
@@ -438,6 +516,9 @@ in
     # the browse MCP server (./browse.nix); its relay port is opened on tailscale0
     # in networking.firewall above
     (callPackage ./browse.nix { })
+
+    # turnbell's commands (see the `turnbell` binding above)
+    turnbell
   ];
 
   # -------------------------------------------------------------- locale ----

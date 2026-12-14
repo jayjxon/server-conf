@@ -61,6 +61,14 @@ in
       RestartSec = 5;
       # a runaway build should not take the host down with it
       MemoryMax = "8G";
+      # soft cap under the hard cap above: above this the kernel reclaims from
+      # this cgroup first. (The deployed host currently runs 20G/16G; this copy
+      # keeps the tighter draft cap.)
+      MemoryHigh = "6G";
+      # the UI is how most management happens, so oomd picks other cgroups
+      # first and a global OOM weighs it as less expendable than builds
+      ManagedOOMPreference = "avoid";
+      OOMScoreAdjust = -500;
     };
   };
 
