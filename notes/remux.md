@@ -267,22 +267,24 @@ Gotchas worth remembering before editing any of it:
     a `?height=` query. The public gateway also matches an explicit path regex, which has to
     allow the `/<source>/<height>` tail or ffprobe gets a 404 from the gateway itself.
 -   The first stream request for a title **waits** for that resolution (`GATEWAY_VARIANT_WAIT`,
-    20 s) rather than answering the single `Auto • Gateway` fallback. Remux asks once per
-    title and keeps the answer, so an early fallback means the client shows `Auto • Gateway`
-    forever even though the list resolved a second later. Later requests get the last list and
+    20 s) rather than answering with an empty list while the lookup runs. Remux asks once per
+    title and keeps the answer, so an early empty answer means the client never sees the
+    variants even though the list resolved a second later. Later requests get the last list and
     refresh behind them.
--   Two kinds of "nothing" are not the same, and treating them alike is what made **Chainsaw
-    Man** take ~70 s to start (2026-12-01). When the library **answers** with an empty variant
-    list, the gateway has no rendition for that coordinate and its `/play` 404s for the same one
-    (both go through one resolve), so a `Gateway` entry is a dead source: Remux probes the first
-    stream it is given and burned 25-30 s on it twice (failed at 12:16:23 and 12:16:56, started
-    on PenguPlay at 12:17:06), after a `refresh_streams` that had already waited 20 s. An empty
-    answer is now remembered for `GATEWAY_VARIANT_EMPTY_TTL` (900 s) and no gateway stream is
-    offered at all; the adaptive fallback survives only for a lookup that **failed** to answer
-    (timeout, restart), remembered for `GATEWAY_VARIANT_MISS_TTL` (60 s). Chainsaw Man is the
-    example worth keeping: every VidNest mirror is useless for it (`vidora` 404, `q7mv` 502,
-    `f3xr` answers a DASH manifest, `j5wq` no HLS), so the gateway can never play it and
-    PenguPlay is the only real source.
+-   No variants, no gateway stream — in particular there is no `Auto • Gateway` fallback entry.
+    Offering the adaptive `/play` URL when the gateway found no CNO/KotoPlay (or other mirror)
+    rendition is a dead source: the library **answers** an empty variant list for a coordinate
+    it cannot serve and its `/play` 404s for the same one (both go through one resolve), and a
+    lookup that merely **failed** to answer (timeout, restart) is likely dead too. Treating
+    the two alike is what made **Chainsaw Man** take ~70 s to start (2026-12-01): Remux probes
+    the first stream it is given and burned 25-30 s on the dead URL twice (failed at 12:16:23
+    and 12:16:56, started on PenguPlay at 12:17:06), after a `refresh_streams` that had already
+    waited 20 s — and the guess sat first in the source list. The two cases still differ in how
+    long the wait is skipped afterwards: an answered-empty list is remembered for
+    `GATEWAY_VARIANT_EMPTY_TTL` (900 s), a failed lookup for `GATEWAY_VARIANT_MISS_TTL` (60 s),
+    but neither offers a stream meanwhile. Chainsaw Man is the example worth keeping: every
+    VidNest mirror is useless for it (`vidora` 404, `q7mv` 502, `f3xr` answers a DASH manifest,
+    `j5wq` no HLS), so the gateway can never play it and PenguPlay is the only real source.
 -   `PlaybackInfo` probes **only the first ranked source** (`probe_candidates` in
     `services/stream_service.rs`); every other candidate is answered from its cached probe or
     the release filename. `ProbeTimeoutSecs` applies to that one probe and

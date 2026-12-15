@@ -319,5 +319,47 @@ class SubtitleAnswerBudgetTest(unittest.TestCase):
         self.assertEqual(calls, ["tt0000002"])
 
 
+class GatewayStreamsTest(unittest.TestCase):
+    """No gateway variant, no gateway stream — no "Auto • Gateway" guess."""
+
+    def make_addon(self, variants):
+        addon = catalog.Addon("http://gateway:8789/play")
+        addon.gateway_variants = lambda key: list(variants)
+        return addon
+
+    def test_no_variants_offers_no_auto_gateway(self):
+        # the library found no CNO/KotoPlay (or mirror) rendition, or the
+        # lookup failed to answer: offering the adaptive /play URL would put
+        # a likely-dead source first, where Remux probes it
+        addon = self.make_addon([])
+        addon.variant_empty.set(("movie", "603", None, None), True)
+        self.assertEqual(addon.streams("movie", "tmdb:603"), {"streams": []})
+
+    def test_a_failed_lookup_offers_no_auto_gateway_either(self):
+        addon = self.make_addon([])
+        addon.variant_miss.set(("movie", "603", None, None), True)
+        self.assertEqual(addon.streams("movie", "tmdb:603"), {"streams": []})
+
+    def test_variants_are_offered_without_an_auto_gateway(self):
+        addon = self.make_addon(
+            [
+                {
+                    "source": "cno",
+                    "label": "CNO",
+                    "height": 1080,
+                    "width": 1920,
+                    "bandwidth": 5_000_000,
+                    "codec": "",
+                    "level": 0,
+                    "lang": "",
+                }
+            ]
+        )
+        streams = addon.streams("movie", "tmdb:603")["streams"]
+        self.assertEqual(len(streams), 1)
+        self.assertIn("1080p • CNO", streams[0]["name"])
+        self.assertNotIn("Auto • Gateway", streams[0]["name"])
+
+
 if __name__ == "__main__":
     unittest.main()

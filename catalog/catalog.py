@@ -86,13 +86,14 @@ STREAM_LIST_TTL = float(os.environ.get("PENGUPLAY_STREAM_TTL") or 120)
 VARIANT_TTL = float(os.environ.get("GATEWAY_VARIANT_TTL") or 300)
 VARIANT_TIMEOUT = float(os.environ.get("GATEWAY_VARIANT_TIMEOUT") or 20)
 # Remux asks for a title's stream list once per PlaybackInfo and keeps what it
-# gets, so answering the fallback while the first lookup runs means the client
-# never sees the variants at all. Wait for that lookup instead (a lookup costs
-# 0.2-0.5 s when a mirror answers, at most a few seconds when none does); the
-# wait stays under Remux's 30 s AddonFetchTimeoutSecs.
+# gets, so answering with an empty list while the first lookup runs means the
+# client never sees the variants at all. Wait for that lookup instead (a lookup
+# costs 0.2-0.5 s when a mirror answers, at most a few seconds when none does);
+# the wait stays under Remux's 30 s AddonFetchTimeoutSecs.
 VARIANT_WAIT = float(os.environ.get("GATEWAY_VARIANT_WAIT") or 20)
-# a title with no rendition at all is remembered briefly, so it does not pay the
-# wait on every request
+# a lookup that failed to answer is remembered briefly, so a title the gateway
+# could not resolve does not pay the wait on every request (and no stream is
+# offered for it meanwhile — see `streams`)
 VARIANT_MISS_TTL = float(os.environ.get("GATEWAY_VARIANT_MISS_TTL") or 60)
 # A lookup that *answered* "nothing" is a different case: the gateway has no
 # rendition for that coordinate, so its /play 404s too and offering a stream
@@ -710,31 +711,23 @@ class Addon:
                     },
                 }
             )
-        if not streams and not self.variant_empty.get(key):
-            # The lookup failed to answer at all (a timeout, a restart), so the
-            # adaptive entry is still a guess worth making. When it *did* answer
-            # "nothing" the gateway has no rendition for this coordinate and
-            # /play 404s for it too, which is not worth offering: Remux probes
-            # the first stream and spent 25-30 s on that dead URL before it
-            # fell through to the next addon (Chainsaw Man, 2026-12-01).
-            streams.append(
-                {
-                    "name": "Auto • Gateway",
-                    "title": "Adaptive HLS\nH.264 + AAC",
-                    "url": url,
-                }
-            )
+        # No variants, no stream: an "Auto • Gateway" guess at the adaptive
+        # /play URL is a dead source when the gateway found no rendition for
+        # this coordinate (its /play 404s for the same one) and is still
+        # likely dead when the lookup merely failed to answer. Remux probes
+        # the first source it is given, so offering the guess cost it 25-30 s
+        # before falling through to the next addon (Chainsaw Man, 2026-12-01).
         return {"streams": streams}
 
     def gateway_variants(self, key: tuple) -> list:
         """The gateway's (source, quality) list for a title.
 
         A known list is returned at once and refreshed behind the request. A
-        title seen for the first time is worth waiting for: the fallback stream
-        is a single "Auto" entry, and Remux keeps the first answer it gets, so
-        answering early means the variants never reach the client. A title the
-        gateway has already answered for and cannot serve returns no list at
-        all, since there is nothing to wait for.
+        title seen for the first time is worth waiting for: Remux keeps the
+        first answer it gets, so answering early with an empty list means the
+        variants never reach the client. A title the gateway has already
+        answered for and cannot serve returns no list at all, since there is
+        nothing to wait for.
         """
         if not self.play_base:
             return []
