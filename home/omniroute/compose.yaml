@@ -1,0 +1,62 @@
+# OmniRoute - self-hosted AI gateway (https://github.com/cheaper-inference/OmniRoute)
+#
+# One OpenAI-compatible endpoint on :20128 in front of every provider you
+# connect, with quota-aware routing and fallback. Reachable only through the
+# internal tailscale traefik, like the rest of this stack.
+#
+# First run: open https://omniroute.<INTERNAL_DOMAINNAME>, set the dashboard
+# password, connect providers, then create an API key under "API Keys" and
+# point clients at https://omniroute.<INTERNAL_DOMAINNAME>/v1 with model `auto`.
+#
+# State lives in /app/data (SQLite + encrypted keys): back up ${APP_ROOT}/omniroute/data.
+# The data directory must be writable by uid/gid 1000 (the image runs as node).
+#
+# Tested 2026-12-16 (v3.8.55): a fresh install has zero providers. Keyless
+# providers can be added from the onboarding list (AI Horde works out of the
+# box); web-cookie providers (DuckDuckGo, Gemini web) answer 503 until
+# OMNIROUTE_BROWSER_POOL=on and a Chromium runtime are available. The catalog's
+# steady free budget is ~111M tokens/month; the larger headline sums retired offers.
+
+services:
+    omniroute:
+        image: cheaperinference/omniroute:latest
+        container_name: omniroute
+        restart: unless-stopped
+        # the gateway flushes state on shutdown; the image expects a long stop window
+        stop_grace_period: 40s
+        security_opt:
+            - no-new-privileges:true
+        pids_limit: 400
+
+        # V8 heap for long coding-agent requests. The image default is 1024 MB,
+        # which only covers the dashboard and light chat: coding agents
+        # (POST /v1/responses) need 8192 MB, and two overlapping long contexts
+        # need 10-12 GB. The container limit must sit above the heap, because
+        # native buffers live outside V8.
+        mem_limit: ${OMNIROUTE_MEM_LIMIT:-10g}
+
+        environment:
+            TZ: ${TZ:-Etc/UTC}
+            OMNIROUTE_MEMORY_MB: ${OMNIROUTE_MEMORY_MB:-8192}
+
+        volumes:
+            - ${APP_ROOT}/omniroute/data:/app/data
+
+        expose:
+            - 20128
+
+        networks:
+            - traefik-tailscale
+
+        labels:
+            expose.external: false
+
+            traefik.enable: true
+            traefik.http.routers.omniroute-rtr.rule: Host(`omniroute.${INTERNAL_DOMAINNAME}`)
+            traefik.http.routers.omniroute-rtr.service: omniroute-svc
+            traefik.http.services.omniroute-svc.loadbalancer.server.port: 20128
+
+            homepage.group: internal
+            homepage.name: OmniRoute
+            homepage.icon: mdi-routes
+            homepage.href: https://omniroute.${INTERNAL_DOMAINNAME}
