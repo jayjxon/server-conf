@@ -1,0 +1,39 @@
+services:
+    # Public MCP endpoint for the OpenCode agent on bastion. It is deliberately
+    # narrow: `prompt` is the only tool that can act, and the project/session
+    # tools are read-only. The OAuth layer is the app itself (FastMCP's OIDC
+    # proxy): MCP clients register with it, and the human login is delegated to
+    # authentik's `mcp` provider, so no forward-auth middleware is on this
+    # router. The provider/application pair lives in the authentik blueprint.
+    mcp-opencode:
+        build: .
+        image: mcp-opencode:latest
+        container_name: mcp-opencode
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        environment:
+            # the OpenCode server this wrapper drives. In production this is
+            # bastion's tailnet-only web UI host, whose traefik injects the
+            # server credential, so no OpenCode secret is held here.
+            OPENCODE_URL: ${OPENCODE_URL:?see example.env}
+            MCP_PUBLIC_URL: https://mcp.${DOMAINNAME:?}
+            MCP_OIDC_CONFIG_URL: https://open.${DOMAINNAME}/application/o/mcp/.well-known/openid-configuration
+            MCP_OIDC_CLIENT_ID: mcp
+            MCP_OIDC_CLIENT_SECRET: ${MCP_OIDC_CLIENT_SECRET:?generate one, see example.env}
+            MCP_JWT_SIGNING_KEY: ${MCP_JWT_SIGNING_KEY:?generate one, see example.env}
+            # optional: where new prompt sessions start when the caller names
+            # neither a project nor a directory
+            MCP_DEFAULT_DIRECTORY: ${MCP_DEFAULT_DIRECTORY:-}
+            XDG_DATA_HOME: /data
+        volumes:
+            # encrypted OAuth client registrations and upstream tokens
+            - ${APP_ROOT}/mcp-opencode/data:/data
+        expose:
+            - 8000
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+            traefik.http.routers.mcp-opencode-rtr.rule: Host(`mcp.${DOMAINNAME}`)
+            traefik.http.services.mcp-opencode-svc.loadbalancer.server.port: 8000

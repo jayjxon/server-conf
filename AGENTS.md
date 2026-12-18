@@ -110,6 +110,7 @@ read its notes file first:
 -   `notes/public-exposure.md` — what the internet can reach without a session, and the known gaps
 -   `notes/gateway.md` — the stream gateway/library: providers, proxy, caches, prefetch
 -   `notes/remux.md` — Remux fork, catalogue addon, PenguPlay proxy, seasons gotcha
+-   `notes/mcp-opencode.md` — the public MCP endpoint: tools, OAuth wiring, prompt power
 -   `notes/president-host.md` — host firewall, IPv6, exit node, memory limits
 
 ## How configuration reaches a container

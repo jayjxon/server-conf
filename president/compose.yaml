@@ -23,6 +23,10 @@ include:
     - ./pingvin/compose.yaml
     - ./static/compose.yaml
 
+    # public MCP endpoint for this machine's OpenCode agent: prompt plus
+    # read-only project/session tools, OAuth in front (authentik is the login)
+    - ./mcp-opencode/compose.yaml
+
     # the tailnet's control server: nodes log in through authentik
     - ./headscale/compose.yaml
     # its admin UI, behind the same forward auth as the other admin hosts
