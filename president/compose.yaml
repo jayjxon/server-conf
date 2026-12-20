@@ -44,6 +44,10 @@ include:
     # advertises this host as a tailscale exit node
     - ./exit-node/compose.yaml
 
+    # SideStore packet reflector: an iOS device refreshes apps by talking to
+    # itself through this tailnet node
+    - ./sidestore-vpn/compose.yaml
+
     # game server panel (wings, the daemon that runs the servers, is a host
     # service on president - see president/pterodactyl/compose.yaml)
     - ./pterodactyl/compose.yaml

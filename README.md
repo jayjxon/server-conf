@@ -100,6 +100,7 @@ cd ../home && cp example.env .env
 | `PINGVIN_STORAGE_SIZE_MEGABITS` | only for `setup.sh` | see step 4 |
 | `UPTIME_KUMA_SLUG` | no | extra homepage widget |
 | `HEADSCALE_EXIT_NODE_AUTHKEY` | only for the exit node | headscale preauth key tagged `tag:exit`, see the exit node section |
+| `HEADSCALE_SIDESTORE_AUTHKEY` | only for the SideStore reflector | untagged headscale preauth key, see the SideStore section |
 
 Generate the authentik secrets:
 
@@ -554,6 +555,37 @@ get no connectivity through the node, check that the host forwards (`net.ipv4.ip
 and that the VCN security list allows the outbound traffic — inbound 80/443 has nothing to do
 with it. Headscale serves no embedded DERP, so client-to-node traffic uses Tailscale's public
 DERP map when a direct path fails.
+
+## SideStore reflector
+
+`president/sidestore-vpn/` runs a packet reflector that lets SideStore on an iOS device
+install and refresh apps over the tailnet: SideStore dials this node, the reflector swaps
+source and destination and sends every packet back, so the device ends up talking to its
+own lockdownd/RSD services. The image is `ghcr.io/jayjxon/sidestore-vpn-tailscale`, built
+by GitHub Actions from the fork `jayjxon/sidestore-vpn-tailscale` of
+`shiqi917/sidestore-vpn-tailscale`.
+
+1. mint an untagged preauth key and put it in `president/.env` as
+   `HEADSCALE_SIDESTORE_AUTHKEY`:
+
+    ```bash
+    docker compose exec headscale headscale preauthkeys create --user 2 --expiration 1h
+    ```
+
+2. `docker compose up -d sidestore-vpn`, then read the node address from the log:
+
+    ```bash
+    docker logs sidestore-vpn | grep "node address"     # reflector: node address 100.64.0.x
+    ```
+
+3. On the iOS device (Tailscale on and connected to this tailnet, and on Wi-Fi - iOS only
+   opens lockdownd/RSD while associated): SideStore -> Settings -> Connection Config ->
+   Use Local VPN off (Remote Endpoint mode) -> Device IP = the node address above,
+   RemotePair port empty. Health Check should show Device Reachability green.
+
+The node listens on UDP `41642` for direct connections; when they fail it falls back to
+the `pres` DERP relay, which is on this same host. If peers ever stop reaching it
+directly, UDP `41642` in the OCI security list is what to check.
 
 ## Not deployed
 

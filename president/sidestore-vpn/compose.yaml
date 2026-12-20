@@ -1,0 +1,49 @@
+services:
+    # packet reflector for SideStore over the tailnet (a fork of
+    # shiqi917/sidestore-vpn-tailscale; the image is built by GitHub Actions).
+    # the container is a normal headscale node: packets SideStore sends to its
+    # Tailscale IP are DNATed into a TUN device, reflected (src/dst swapped) and
+    # SNATed back, so the iOS device ends up talking to its own lockdownd/RSD
+    # services. no subnet routes and no admin-console changes are involved.
+    sidestore-vpn:
+        image: ghcr.io/jayjxon/sidestore-vpn-tailscale:latest
+        container_name: sidestore-vpn
+
+        # alpine links iptables to iptables-legacy, which cannot create its tables
+        # here (a container may not load kernel modules, and the host uses
+        # nf_tables). point the symlinks at the nft backend, then run the upstream
+        # entrypoint that sets up the reflector's DNAT/SNAT rules.
+        entrypoint: ["/bin/sh", "-c"]
+        command:
+            - |
+              ln -sf /usr/sbin/iptables-nft /usr/sbin/iptables
+              ln -sf /usr/sbin/ip6tables-nft /usr/sbin/ip6tables
+              exec /tailscale-entrypoint.sh
+
+        cap_add:
+            - NET_ADMIN
+        devices:
+            - /dev/net/tun:/dev/net/tun
+        sysctls:
+            # the reflector forwards packets between its two tun paths
+            - net.ipv4.ip_forward=1
+        volumes:
+            - ${APP_ROOT}/sidestore-vpn/tailscale-state:/var/lib/tailscale
+        environment:
+            # a headscale preauth key, minted inside the headscale container:
+            #   docker compose exec headscale headscale preauthkeys create \
+            #       --user 2 --expiration 1h    # 2 is Jay's id from `users list`
+            TS_AUTHKEY: ${HEADSCALE_SIDESTORE_AUTHKEY:?needs a headscale authkey}
+            TS_HOSTNAME: sidestore-vpn
+            # fixed UDP port so peers can connect directly instead of through DERP;
+            # 41642 keeps clear of the exit node's 41641
+            TS_TAILSCALED_EXTRA_ARGS: --verbose=-1 --port=41642
+            # --reset: apply exactly this config on every boot
+            # --snat-subnet-routes=false: REQUIRED, tailscale's MASQUERADE rewrites the
+            #   source address before the reflector sees the packet, which bounces
+            #   reflected traffic back into the container itself
+            # --login-server: this tailnet is headscale, not tailscale's cloud
+            TS_EXTRA_ARGS: --reset --snat-subnet-routes=false --login-server https://connect.${DOMAINNAME}
+        ports:
+            - "41642:41642/udp"
+        restart: unless-stopped
