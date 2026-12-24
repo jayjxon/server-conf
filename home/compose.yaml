@@ -27,9 +27,6 @@ include:
     - ./arrs/compose.yaml
     - ./downloader/compose.yaml
 
-    # AI gateway: one OpenAI-compatible endpoint with quota-aware routing
-    - ./omniroute/compose.yaml
-
     # not deployed anymore, kept for reference
     # - ./frpc/compose.yaml # needs the frps server
     # - ./upload/compose.yaml # only knows how to talk to romm
