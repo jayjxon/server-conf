@@ -1,0 +1,55 @@
+services:
+    # Recall main server + web PWA: accounts, cross-device sync, school
+    # provider pulls, learning engine and AI routing. It has its own mandatory
+    # login (cookie sessions for web, bearer tokens for mobile/extension), so
+    # the router is public without authentik forward-auth.
+    recall-server:
+        image: recall-server:2026-12-27
+        container_name: recall-server
+        restart: unless-stopped
+        user: ${PUID}:${PGID}
+        security_opt:
+            - no-new-privileges:true
+        mem_limit: 2g
+        memswap_limit: 2g
+        stop_grace_period: 10s
+        environment:
+            TZ: ${TZ:-Etc/UTC}
+            PORT: 8787
+            HOST: 0.0.0.0
+            DATA_DIR: /data
+            DATABASE_PATH: /data/recall.sqlite
+            WEB_DIST: /app/web
+            BETTER_AUTH_URL: https://recall.${DOMAINNAME:?needs domain name}
+            CORS_ORIGINS: https://recall.${DOMAINNAME}
+            BETTER_AUTH_SECRET: ${RECALL_AUTH_SECRET:?see example.env}
+            TOKEN_ENCRYPTION_KEY: ${RECALL_TOKEN_ENCRYPTION_KEY:?see example.env}
+            TRUST_PROXY: 1
+            # copied from the dev server's ai.env (empty keeps offline rubric)
+            GRADING_BASE_URL: ${RECALL_GRADING_BASE_URL:-}
+            GRADING_MODEL: ${RECALL_GRADING_MODEL:-}
+            GRADING_API_KEY: ${RECALL_GRADING_API_KEY:-}
+            GRADING_HEADERS: ${RECALL_GRADING_HEADERS:-}
+            GRADING_TIMEOUT_MS: ${RECALL_GRADING_TIMEOUT_MS:-}
+            # copied from the dev server's sentry.env
+            SENTRY_DSN: ${RECALL_SENTRY_DSN:-}
+            SENTRY_ENVIRONMENT: ${RECALL_SENTRY_ENVIRONMENT:-}
+            SENTRY_TRACES_SAMPLE_RATE: ${RECALL_SENTRY_TRACES_SAMPLE_RATE:-}
+        volumes:
+            # SQLite database, snapshots, generated OCR/model state
+            - ${APP_ROOT}/recall/data:/data
+            # prebuilt web PWA (`npm run build`)
+            - ${APP_ROOT}/recall/web:/app/web:ro
+        expose:
+            - 8787
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+            traefik.http.routers.recall-server-rtr.rule: Host(`recall.${DOMAINNAME}`)
+            traefik.http.services.recall-server-svc.loadbalancer.server.port: 8787
+
+            homepage.group: internal
+            homepage.name: Recall
+            homepage.icon: mdi-school
+            homepage.href: https://recall.${DOMAINNAME}

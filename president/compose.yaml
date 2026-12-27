@@ -23,6 +23,10 @@ include:
     - ./pingvin/compose.yaml
     - ./static/compose.yaml
 
+    # Recall study app: main server + web PWA. Own account login; no authentik
+    # forward-auth because the API and extension/mobile clients use bearer tokens.
+    - ./recall/compose.yaml
+
     # public MCP endpoint for this machine's OpenCode agent: prompt plus
     # read-only project/session tools, OAuth in front (authentik is the login)
     - ./mcp-opencode/compose.yaml
