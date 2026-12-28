@@ -4,7 +4,7 @@ services:
     # login (cookie sessions for web, bearer tokens for mobile/extension), so
     # the router is public without authentik forward-auth.
     recall-server:
-        image: recall-server:2026-12-27
+        image: recall-server:2026-12-28
         container_name: recall-server
         restart: unless-stopped
         user: ${PUID}:${PGID}
@@ -24,6 +24,7 @@ services:
             CORS_ORIGINS: https://recall.${DOMAINNAME}
             BETTER_AUTH_SECRET: ${RECALL_AUTH_SECRET:?see example.env}
             TOKEN_ENCRYPTION_KEY: ${RECALL_TOKEN_ENCRYPTION_KEY:?see example.env}
+            ADMIN_USERNAMES: ${RECALL_ADMIN_USERNAMES:-}
             TRUST_PROXY: 1
             # copied from the dev server's ai.env (empty keeps offline rubric)
             GRADING_BASE_URL: ${RECALL_GRADING_BASE_URL:-}
