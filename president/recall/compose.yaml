@@ -4,7 +4,7 @@ services:
     # login (cookie sessions for web, bearer tokens for mobile/extension), so
     # the router is public without authentik forward-auth.
     recall-server:
-        image: recall-server:2026-12-28
+        image: recall-server:2026-12-28-uxfix
         container_name: recall-server
         restart: unless-stopped
         user: ${PUID}:${PGID}
