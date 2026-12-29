@@ -49,24 +49,18 @@ in
       WorkingDirectory = "/home/jj";
       # OPENCODE_PASSWORD, the same value traefik injects as Basic auth
       EnvironmentFile = "-/srv/bastion/.env";
-      # --service: this daemon also registers itself in
-      # ~/.local/state/opencode/service.json, so CLI/TUI clients attach to it
-      # instead of spawning a second background service on a random port.
-      # Note the password source changes in service mode: the persisted
-      # password in ~/.config/opencode/service.json wins and OPENCODE_PASSWORD
-      # is ignored, so that file's password must be kept equal to the
-      # OPENCODE_PASSWORD traefik injects (EnvironmentFile above).
-      ExecStart = "${pkgs.opencode}/bin/opencode serve --service --hostname 127.0.0.1 --port ${toString port}";
+      ExecStart = "${pkgs.opencode}/bin/opencode serve --hostname 127.0.0.1 --port ${toString port}";
       Restart = "always";
       RestartSec = 5;
-      # a runaway build should not take the host down with it
-      MemoryMax = "8G";
-      # soft cap under the hard cap above: above this the kernel reclaims from
-      # this cgroup first. (The deployed host currently runs 20G/16G; this copy
-      # keeps the tighter draft cap.)
-      MemoryHigh = "6G";
-      # the UI is how most management happens, so oomd picks other cgroups
-      # first and a global OOM weighs it as less expendable than builds
+      # a runaway build should not take the host down with it; 20G leaves
+      # ~11G for docker, the login sessions, chrome and zram on a 31G host
+      MemoryMax = "20G";
+      # ...and above 16G the kernel reclaims from this cgroup first, so it
+      # slows down instead of jumping straight from comfortable to the hard cap
+      MemoryHigh = "16G";
+      # the UI is how most day-to-day management happens, so it sits just
+      # below sshd in the OOM priority ladder: oomd picks anything else first,
+      # and a global OOM weighs it as less expendable than builds/containers
       ManagedOOMPreference = "avoid";
       OOMScoreAdjust = -500;
     };
