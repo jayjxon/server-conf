@@ -6,14 +6,13 @@ Moved verbatim from `AGENTS.md` on 2026-12-12 (AGENTS.md now keeps only the inde
 
 The bastion host runs NixOS. `home/bastion/compose.yaml` holds one container, traefik (host
 networking), the edge for `*.home.DOMAINNAME`; OpenCode's web UI is a systemd service on the
-host itself (`home/bastion/opencode.nix`) so the agent can manage the machine. (Incus and
-freebuff were removed; libvirt stays a host service.)
+host itself (`home/bastion/opencode.nix`) so the agent can manage the machine.
 
 -   **It is tailnet-only by construction.** The NixOS firewall allows TCP `80`/`443` on
-    `tailscale0` and nothing else (`configuration.nix`), and the names resolve to the node's
+    `tailscale0` (plus the browse relay `19988`, Focus relay `39271` and secret-intake `39272`)
+    and nothing else (`configuration.nix`), and the names resolve to the node's
     tailnet address (`100.64.0.7`) through ordinary public A records. A LAN or internet client can
-resolve them and has nowhere to route. `8443` (incus UI) and `9090` (cockpit) are no longer in
-`allowedTCPPorts` at all.
+resolve them and has nowhere to route. `8443` and `9090` are not in `allowedTCPPorts` at all.
 -   **No forward auth on these hosts any more (removed 2026-12-08).** They are tailnet-only
     at the firewall, and the authentik hop left the opencode web UI with CORS failures
     against the portal and a stale login state that only a hard reload escaped. The tailnet
@@ -59,17 +58,7 @@ https page. Two traps found on the way: section names in `settings` carry no bra
 `Origins` needs `lib.mkForce` because the module already defines it. The bridge runs as **root**
 — this is the admin panel, and a
 jj-owned bridge would put a sudo password prompt back in front of every privileged page. The
-trade-off is that a process on the host can reach `127.0.0.1:9090` without a credential, the same
-trust `pilot` already has through incus-admin.
--   **Incus logs in through authentik itself**, on top of the gate rather than instead of it: the
-UI's login button goes to the portal, so no browser certificate has to be trusted and
-`incus config trust add` is not needed. The client is `incus-provider` in the blueprint — public,
-no secret, redirect `https://incus.home.DOMAINNAME/oidc/callback` — and the daemon holds only
-`oidc.issuer`, `oidc.client.id` (`incus`) and `oidc.scopes` (`openid,email,profile`). Those three
-are host state in incus's database, set with `incus config set`, not repo state; the commands are
-in `configuration.nix`. `oidc.audience` stays unset on purpose so incus accepts tokens issued for
-its own client id. Every OIDC identity gets full access (incus has no role handling without
-OpenFGA), which is safe only because authentik has exactly one account.
+trade-off is that a process on the host can reach `127.0.0.1:9090` without a credential.
 -   Static rules are compose `configs:` with inline `content:` (the file provider does not
 expand `${DOMAINNAME}`), mounted at `/static-rules` and copied into `/rules` by the container
 entrypoint on every start. Never mount a config at `/rules/<name>.yaml` directly: docker
@@ -102,10 +91,5 @@ use `up -d --force-recreate traefik`.
 -   A **reboot** is what loads the driver: `modprobe nvidia` before it reads
     `/run/booted-system/kernel-modules` and cannot succeed, so `nixos-rebuild switch` alone
     leaves `nvidia-smi` answering `couldn't communicate with the NVIDIA driver`.
--   **Incus containers cannot share it.** `nvidia.runtime = true` fails in the container's nvidia
-    mount hook, `incus config device add <c> gpu gpu` refuses with `NVIDIA GPU "0000:01:00.0" is
-    missing its UUID`, and `nvidia-container-cli` cannot start at all — NixOS has no
-    `/etc/ld.so.cache`, so it reports `load library failed: libnvidia-ml.so.1`. `unix-char`
-    device nodes start a container that sees `/dev/nvidia*` but has none of the driver's
-    libraries, so there is no GL in it. GPU work belongs on the host; a VM would need VFIO and
-    there is only the one card.
+-   **GPU work belongs on the host**, in containers or on the bare system; a VM would need
+    VFIO and there is only the one card.

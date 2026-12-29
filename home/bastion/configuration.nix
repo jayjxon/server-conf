@@ -2,14 +2,9 @@
 # 2026-12-05. The only redaction is each account's initial password: set them with
 # `passwd` after a rebuild, or the accounts come up without one.
 #
-# /etc/nixos is the build truth, not this copy. Two host-only pieces a rebuild
-# cannot fetch live there and are absent here by design: ./local.nix (the
-# domain, git-excluded) and ./turnbell/ (a vendored snapshot of the private
-# turnbell checkout; refresh it with `git archive HEAD | tar -x -C
-# /etc/nixos/turnbell` from that repo). autoUpgrade likewise rewrites
-# /etc/nixos/flake.lock in place. Syncing this file or flake.lock over
-# /etc/nixos by hand therefore has to re-check the turnbell binding and
-# copy the lock back here afterwards, or both silently revert.
+# The only host-only piece a rebuild cannot fetch live is ./local.nix (the
+# domain, git-excluded). autoUpgrade rewrites /etc/nixos/flake.lock in place,
+# so copy the lock back here after a rebuild or it silently reverts.
 #
 { config, lib, pkgs, ... }:
 
@@ -17,12 +12,6 @@ let
   # The domain is host-local: local.nix (git-excluded) is a plain string with the real
   # value, and the fallback only keeps evaluation working on a machine without it.
   domain = if builtins.pathExists ./local.nix then import ./local.nix else "example.invalid";
-
-  # turnbell (Slack I/O for agent turns), vendored in ./turnbell from jj's
-  # checkout. The repo is private and a rebuild runs as root with no GitHub
-  # credentials, so a snapshot is kept beside this config instead; refresh it
-  # with `git archive HEAD | tar -x -C /etc/nixos/turnbell` after pulling.
-  turnbell = pkgs.callPackage ./turnbell/nix/package.nix { };
 in
 {
   imports = [ ./hardware-configuration.nix ./fb-chrome.nix ./openterm.nix ./mcp-servers.nix ./opencode.nix ];
@@ -47,10 +36,18 @@ in
     "vhost_net"
     "vhost_vsock"
   ];
+  # IOMMU is enabled in the BIOS. Default to passthrough domains: the AHCI
+  # controller logged an IO_PAGE_FAULT at boot under translated domains, and
+  # identity-mapping DMA is the standard fix. Interrupt remapping still works
+  # and explicit VFIO domains can still be configured.
+  boot.kernelParams = [ "iommu=pt" ];
   boot.kernel.sysctl = {
     "net.ipv4.ip_forward" = 1;
     "net.ipv6.conf.all.forwarding" = 1;
     "vm.max_map_count" = 2147483642;
+    "vm.swappiness" = 150;
+    "vm.page-cluster" = 0;
+    "vm.watermark_scale_factor" = 150;
     # a kernel panic reboots after 30 s instead of sitting there forever
     "kernel.panic" = 30;
   };
@@ -179,7 +176,9 @@ in
     # a browser on another computer pairs against: browse install --remote prints this
     # host as the relay address. Without it the pairing times out.
     # 39271 is the separate Focus relay; apply the same tailnet-only rule.
-    interfaces."tailscale0".allowedTCPPorts = [ 80 443 19988 39271 ];
+    # 39272 is secret-intake (~/.local/bin/secret-intake): one-shot URLs that hand
+    # a secret to an agent without it entering the chat log.
+    interfaces."tailscale0".allowedTCPPorts = [ 80 443 19988 39271 39272 ];
     # required for tailscale subnet routing / exit node duty
     checkReversePath = false;
   };
@@ -296,7 +295,7 @@ in
   };
   zramSwap = {
     enable = true;
-    memoryPercent = 25;
+    memoryPercent = 50;
   };
 
   # ------------------------------------------------------ virtualisation ----
@@ -309,8 +308,7 @@ in
     qemu.package = pkgs.qemu_kvm;
   };
   # Incus is gone: the one instance (fb-vm) was a throwaway Arch cloud image, and the
-  # services it was going to host now run as compose stacks on this host — the private
-  # freebuff wrapper in /srv/bastion/freebuff and openwebui in ./compose.yaml. Nothing
+  # services it was going to host now run as compose stacks on this host. Nothing
   # here needs a hypervisor, so incus.br0 and the advertised guest subnet went with it.
 
   # host control panel: systemd units, journal, browser terminal, storage,
@@ -516,9 +514,6 @@ in
     # the browse MCP server (./browse.nix); its relay port is opened on tailscale0
     # in networking.firewall above
     (callPackage ./browse.nix { })
-
-    # turnbell's commands (see the `turnbell` binding above)
-    turnbell
   ];
 
   # -------------------------------------------------------------- locale ----
