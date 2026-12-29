@@ -37,16 +37,6 @@ services:
             homepage.name: Pingvin Share
             homepage.icon: sh-pingvin-share.svg
             homepage.href: https://pingvin.${DOMAINNAME}
-# volumes:
-#     pingvin-data:
-#         name: pingvin-data
-#         driver: local
-#         driver_opts:
-#             type: none
-#             device: ${APP_ROOT}/pingvin/uploads/pingvin.img
-#             # https://stackoverflow.com/questions/62586541/volume-device-disk-mount-docker-compose-error-not-a-directory
-#             # o: bind
-
 configs:
     pingvin_config:
         content: |

@@ -1,0 +1,65 @@
+services:
+    # Wake-request polling endpoint for the ESP8266 D1 and the wake page behind
+    # authentik forward auth. The host-local wake_bastion.py CLI talks to it
+    # over 127.0.0.1:8091 (--request-wake).
+    wol:
+        # Python version is pinned deliberately; `docker compose pull wol`
+        # bumps it on purpose, never by accident.
+        image: python:3.13-alpine
+        container_name: wol
+        restart: unless-stopped
+        user: "65534:65534"          # nobody; the service needs no privileges
+        read_only: true
+        cap_drop:
+            - ALL
+        security_opt:
+            - no-new-privileges:true
+        pids_limit: 64
+        mem_limit: 128m
+        environment:
+            WOL_DEVICE_TOKEN: ${WOL_DEVICE_TOKEN:?see example.env}
+            WOL_ADMIN_TOKEN: ${WOL_ADMIN_TOKEN:?see example.env}
+        volumes:
+            - ./server.py:/app/server.py:ro
+        command: ["python", "-u", "/app/server.py"]
+        expose:
+            - "8080"
+        ports:
+            # host loopback only: the president-local admin caller
+            # (wake_bastion.py --request-wake) reaches the service here.
+            # The public path is traefik on 443.
+            - "127.0.0.1:8091:8080"
+        networks:
+            - traefik
+        labels:
+            traefik.enable: true
+            # The wake page and the admin action are behind authentik forward
+            # auth (middlewares-authentik@file, defined in traefik's file
+            # config). /poll keeps its own device token and /healthz stays open,
+            # so neither router carries the middleware: the D1 has no browser
+            # session.
+            traefik.http.routers.wol-page.rule: "Host(`wol.${DOMAINNAME}`) && Path(`/`) && Method(`GET`)"
+            traefik.http.routers.wol-page.entrypoints: websecure
+            traefik.http.routers.wol-page.service: wol-svc
+            traefik.http.routers.wol-page.priority: 102
+            traefik.http.routers.wol-page.middlewares: middlewares-authentik@file
+            traefik.http.routers.wol-poll.rule: "Host(`wol.${DOMAINNAME}`) && Path(`/poll`) && Method(`GET`)"
+            traefik.http.routers.wol-poll.entrypoints: websecure
+            traefik.http.routers.wol-poll.service: wol-svc
+            traefik.http.routers.wol-poll.priority: 100
+            traefik.http.routers.wol-request.rule: "Host(`wol.${DOMAINNAME}`) && Path(`/request`) && Method(`POST`)"
+            traefik.http.routers.wol-request.entrypoints: websecure
+            traefik.http.routers.wol-request.service: wol-svc
+            traefik.http.routers.wol-request.priority: 101
+            traefik.http.routers.wol-request.middlewares: middlewares-authentik@file
+            traefik.http.routers.wol-health.rule: "Host(`wol.${DOMAINNAME}`) && Path(`/healthz`) && Method(`GET`)"
+            traefik.http.routers.wol-health.entrypoints: websecure
+            traefik.http.routers.wol-health.service: wol-svc
+            traefik.http.routers.wol-health.priority: 99
+            # fallback for this host only: anything unmatched above gets the
+            # service's own JSON 404/405 instead of the stack catch-all page
+            traefik.http.routers.wol-fallback.rule: "Host(`wol.${DOMAINNAME}`)"
+            traefik.http.routers.wol-fallback.entrypoints: websecure
+            traefik.http.routers.wol-fallback.service: wol-svc
+            traefik.http.routers.wol-fallback.priority: 50
+            traefik.http.services.wol-svc.loadbalancer.server.port: "8080"

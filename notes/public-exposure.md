@@ -52,11 +52,10 @@ Known gaps, currently deliberate rather than fixed:
     **2FA on GitHub is the whole second factor**, and losing the account means editing the
     blueprint. A `PolicyBinding` restricting the forward-auth applications to the group would be
     defence in depth only, and the proxy serializer has no `policies` field, so it is not there.
--   CrowdSec is disabled (above), so nothing bans abusive IPs at the edge. authentik has its own
-    brute-force protection and the portal has no password to guess; remux relies on
-    `middlewares-login-guard` (5/min per IP, `429`, no ban) for the same job. Re-enabling
-    CrowdSec needs a whitelist for your own address and an exclusion for dispatcharr's artwork
-    404s.
+-   There is no IP-banning layer at the edge (CrowdSec was removed), so nothing bans abusive
+    IPs at the edge. authentik has its own brute-force protection and the portal has no
+    password to guess; remux relies on `middlewares-login-guard` (5/min per IP, `429`, no ban)
+    for the same job.
 -   Every container on the `traefik` network can still reach `dispatcharr:9191`, but the
     header is only honoured from traefik's `/32`, so a compromised sibling cannot assert
     `X-authentik-username: jayjxon`. A dispatcharr-only network would close the reachability

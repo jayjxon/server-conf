@@ -48,36 +48,3 @@ services:
                 ipv4_address: 10.125.0.96 # connect to cross-seed from bittorrent with this ip
         command: daemon # this enables the daemon, change to search to specifically run a search ONLY
         restart: unless-stopped # make sure to not enable it in search mode, otherwise it will keep rerunning constantly
-
-# due to storage constraints, autobrr is disabled for now :(
-# autobrr:
-#     container_name: autobrr
-#     image: ghcr.io/autobrr/autobrr:latest
-#     restart: unless-stopped
-#     security_opt:
-#         - no-new-privileges:true
-#     pids_limit: 200
-#     #logging:
-#     #  driver: json-file
-#     #  options:
-#     #    max-file: ${DOCKERLOGGING_MAXFILE}
-#     #    max-size: ${DOCKERLOGGING_MAXSIZE}
-#     user: ${PUID}:${PGID}
-#     environment:
-#         - TZ=${TZ:-Etc/UTC}
-#     volumes:
-#         - ${APP_ROOT}/autobrr/config:/config
-#     networks:
-#         - arrs
-#         - traefik
-#     expose:
-#         - 7474
-#     labels:
-#         traefik.enable: true
-#         traefik.http.routers.autobrr-rtr.rule: Host(`autobrr.${DOMAINNAME}`)
-#         traefik.http.routers.autobrr-rtr.middlewares: middlewares-authentik@file
-
-#         homepage.group: internal
-#         homepage.name: AutoBRR
-#         homepage.icon: sh-autobrr.svg
-#         homepage.href: https://autobrr.${DOMAINNAME}

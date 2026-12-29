@@ -40,10 +40,8 @@ include:
     # public regions - the fallback for nodes on networks that block them
     - ./derp/compose.yaml
 
-    # abuse protection, reads the traefik access log.
-    # disabled for now: its http-probing scenario banned the owner's own address over
-    # dispatcharr's 404 artwork paths. uncomment to bring the service back
-    # - ./crowdsec/compose.yaml
+    # wake-page polling endpoint and wake helper for bastion
+    - ./wol/compose.yaml
 
     # advertises this host as a tailscale exit node
     - ./exit-node/compose.yaml

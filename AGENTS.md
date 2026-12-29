@@ -83,9 +83,10 @@ least every 30 seconds. Anything that needs longer is either known to be long-ru
 ## Layout
 
 -   `president/` — the public stack (traefik, authentik, homepage, remux, dispatcharr,
-    pingvin, static, headscale, crowdsec, exit node).
--   `home/` — the home stack (traefik on two tailscale ingress nodes, the *arrs, qbittorrent,
-    aria2, cross-seed).
+    pingvin, static, headscale, exit node, derp, captiond, recall, mcp-opencode,
+    sidestore-vpn, pterodactyl, wol, library/gateway/catalogue).
+-   `home/` — the parked home stack (not currently deployed; traefik on two tailscale
+    ingress nodes, the *arrs, qbittorrent, aria2, cross-seed).
 -   `home/bastion/` — the NixOS build/VM host (`server.md`): its
     `/etc/nixos` config and the compose stack that serves `*.home.DOMAINNAME`.
 -   `common/` — definitions shared by both: the docker socket proxy and the traefik base.
@@ -102,7 +103,6 @@ read its notes file first:
 -   `notes/authentik.md` — authentik blueprint, forward auth, outpost, branding
 -   `notes/headscale.md` — headscale, DERP relay, headplane
 -   `notes/pingvin.md` — Pingvin Share config and its failure modes
--   `notes/traefik-crowdsec.md` — traefik routing and the (disabled) CrowdSec bouncer
 -   `notes/dispatcharr.md` — dispatcharr image pin, proxy auth, init sidecar
 -   `notes/captiond.md` — caption sidecar: deployment, routing, remux Live TV source
 -   `notes/pterodactyl.md` — panel and Wings on president
@@ -111,6 +111,7 @@ read its notes file first:
 -   `notes/gateway.md` — the stream gateway/library: providers, proxy, caches, prefetch
 -   `notes/remux.md` — Remux fork, catalogue addon, PenguPlay proxy, seasons gotcha
 -   `notes/mcp-opencode.md` — the public MCP endpoint: tools, OAuth wiring, prompt power
+-   `notes/recall.md` — Recall study app deployment, DB migration, admin access
 -   `notes/president-host.md` — host firewall, IPv6, exit node, memory limits
 
 ## How configuration reaches a container
@@ -184,7 +185,6 @@ docker compose ps --format '{{.Name}}|{{.Status}}'
 curl -sI https://<host> --resolve <host>:443:127.0.0.1    # no -k: a bad cert must fail
 curl -s -o /dev/null -w '%{http_code}\n' https://open.<domain>/-/health/live/   # 204
 curl -sI https://connect.<domain>/health                  # 200 (headscale, not forward-auth)
-docker compose exec crowdsec cscli bouncers list
 docker compose logs --tail=50 <service>
 ```
 

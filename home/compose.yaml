@@ -1,3 +1,4 @@
+# Parked: this stack is not currently deployed; the files are kept for reference.
 networks:
     arrs:
         driver: bridge
@@ -26,7 +27,3 @@ include:
     - ./traefik/compose.yaml
     - ./arrs/compose.yaml
     - ./downloader/compose.yaml
-
-    # not deployed anymore, kept for reference
-    # - ./frpc/compose.yaml # needs the frps server
-    # - ./upload/compose.yaml # only knows how to talk to romm

@@ -28,6 +28,7 @@ services:
             # files under /data/logs have no size cap, so keep logging on stdout
             # where docker's own rotation applies
             LOG_FILE_ENABLED: "false"
+            RUST_LOG: "warn,remux=debug"
         volumes:
             - ${APP_ROOT}/remux:/data
         expose:

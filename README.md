@@ -7,7 +7,7 @@ The docker compose configurations for my extremely hacky and messy server setup.
 The VPS (from here on referred to as president) runs on an Oracle Cloud Free Tier machine,
 and is pretty much only used for exposing the services I run on my local machine to the internet.
 
-On the VPS, I have the following services running:
+On the VPS (president), I have the following services running:
 
 -   [x] Traefik
 -   [x] Authentik
@@ -16,27 +16,39 @@ On the VPS, I have the following services running:
 -   [x] Headscale
 -   [x] Pingvin Share
 -   [x] Static site
--   [x] CrowdSec
+-   [x] Remux, library/stream gateway and catalogue
+-   [x] Captiond
+-   [x] Recall
+-   [x] OpenCode MCP endpoint
+-   [x] Pterodactyl panel (+ Wings on the host)
+-   [x] Tailnet exit node and DERP relay
+-   [x] SideStore reflector
+-   [x] Wake-bastion endpoint
 
-On the local machine, I have the following services running:
+The local/home stack (`home/`) is **parked** — its files are kept for reference
+but it is not currently deployed:
 
--   [x] Traefik
--   [x] qbittorrent (& gluetun)
--   [x] aria2
--   [x] Sonarr
--   [x] Radarr
--   [x] Prowlarr
--   [x] flaresolverr
--   [x] cross-seed
+-   [ ] Traefik
+-   [ ] qbittorrent (& gluetun)
+-   [ ] aria2
+-   [ ] Sonarr
+-   [ ] Radarr
+-   [ ] Prowlarr
+-   [ ] flaresolverr
+-   [ ] cross-seed
 
 ## Repository layout
 
--   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr, pingvin, static, headscale, crowdsec)
--   `home/` — the home server stack (traefik + tailscale nodes, *arrs, qbittorrent/gluetun, aria2, cross-seed)
+-   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr,
+    pingvin, static, headscale, exit node, derp, captiond, recall, mcp-opencode,
+    sidestore-vpn, pterodactyl, wol, library/gateway/catalogue)
+-   `home/` — the parked home server stack (traefik + tailscale nodes, *arrs,
+    qbittorrent/gluetun, aria2, cross-seed)
 -   `home/bastion/` — the NixOS bastion's own config and its compose stack (traefik, the
-    edge for `*.home.DOMAINNAME`; tailnet-only, authentik-gated)
+    edge for `*.home.DOMAINNAME`; tailnet-only)
 -   `common/` — socket proxy and traefik definitions shared by both stacks
--   everything outside `president/` and `home/` at the top level is docs or devenv plumbing
+-   `notes/` — topic notes for agents; everything outside `president/` and `home/` at the
+    top level is docs
 
 ## Before you deploy
 
@@ -93,14 +105,16 @@ cd ../home && cp example.env .env
 | `AUTHENTIK_DISCORD_CLIENT_ID` | no | Discord OAuth2 client id, enables the Discord button (step 3) |
 | `AUTHENTIK_DISCORD_CLIENT_SECRET` | no | the same application's client secret |
 | `PINGVIN_OIDC_CLIENT_SECRET` | yes | client secret handed to pingvin, generated in step 3 |
-| `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 9) |
-| `HEADPLANE_COOKIE_SECRET` | yes | 32 chars, signs the admin UI's session (step 9) |
-| `HEADPLANE_HEADSCALE_API_KEY` | yes | `headscale apikeys create`, what the admin UI calls headscale with (step 9) |
-| `CROWDSEC_BOUNCER_LAPI_KEY` | yes | bouncer key, see step 6 |
-| `PINGVIN_STORAGE_SIZE_MEGABITS` | only for `setup.sh` | see step 4 |
+| `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 7) |
+| `HEADPLANE_COOKIE_SECRET` | yes | 32 chars, signs the admin UI's session (step 7) |
+| `HEADPLANE_HEADSCALE_API_KEY` | yes | `headscale apikeys create`, what the admin UI calls headscale with (step 7) |
 | `UPTIME_KUMA_SLUG` | no | extra homepage widget |
 | `HEADSCALE_EXIT_NODE_AUTHKEY` | only for the exit node | headscale preauth key tagged `tag:exit`, see the exit node section |
 | `HEADSCALE_SIDESTORE_AUTHKEY` | only for the SideStore reflector | untagged headscale preauth key, see the SideStore section |
+| `WOL_DEVICE_TOKEN`, `WOL_ADMIN_TOKEN` | yes for the wake page | two distinct 32+ char tokens (`openssl rand -hex 32`), see the Wake bastion section |
+| `WOL_SERVICE_URL`, `WOL_BROKER_IP`, `WOL_TOKEN` | for `wake_bastion.py` | polling URL, ESP32 broker tailnet IP and shared secret |
+| `MCP_OIDC_CLIENT_SECRET`, `MCP_JWT_SIGNING_KEY`, `OPENCODE_URL` | for MCP | see `notes/mcp-opencode.md` |
+| `RECALL_AUTH_SECRET`, `RECALL_TOKEN_ENCRYPTION_KEY`, `RECALL_ADMIN_USERNAMES` | for Recall | see `notes/recall.md` |
 
 Generate the authentik secrets:
 
@@ -129,7 +143,7 @@ the Discord ones if you want that button.
 | `WIREGUARD_PROVIDER`, `WIREGUARD_PRIVATE_KEY`, `WIREGUARD_ADDRESSES`, `WIREGUARD_PRESHARED_KEY`, `WIREGUARD_SERVER_CITIES` | yes | gluetun VPN config |
 | `CF_API_EMAIL`, `CF_DNS_API_TOKEN` | yes | the home traefik also gets its cert via DNS-01 |
 | `ARIA2_RPC_SECRET` | yes | generate, see below |
-| `HEADSCALE_INTERNAL_AUTHKEY`, `HEADSCALE_EXTERNAL_AUTHKEY` | yes, see step 7 | pre-auth keys for the two tailscale ingress nodes |
+| `HEADSCALE_INTERNAL_AUTHKEY`, `HEADSCALE_EXTERNAL_AUTHKEY` | yes, see step 5 | pre-auth keys for the two tailscale ingress nodes |
 
 ```bash
 echo "ARIA2_RPC_SECRET=$(openssl rand -base64 60 | tr -d '\n')" >> .env
@@ -147,7 +161,7 @@ president:
 
 ```bash
 cd president && . ./.env
-mkdir -p "$APP_ROOT"/{traefik/{data,logs,plugins},authentik/{media,certs,blueprint-state,postgres,redis},crowdsec/{config,data,logs},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},headscale,headplane,tailscale/{data,cache}}
+mkdir -p "$APP_ROOT"/{traefik/{data,logs},authentik/{media,certs,blueprint-state,postgres,redis},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},headscale,headplane,tailscale/{data,cache},recall/{data,web},mcp-opencode/data,sidestore-vpn/tailscale-state,pterodactyl}
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
@@ -165,13 +179,11 @@ Notes:
 -   `${APP_ROOT}/authentik` holds authentik's own state: `postgres` (the database), `redis`
     (cache and sessions), `media` (generated icons and uploaded files) and `certs` (the signing
     keypair it generates on first start). All of it is host state, none of it is in the repo.
--   `${APP_ROOT}/crowdsec/{config,data,logs}` is populated by the crowdsec image on first start.
-    crowdsec runs as root (the image bootstraps its config with `rsync` from a root-owned
-    `/staging`), so those directories only need to be writable by root.
 -   `${APP_ROOT}/traefik/data` holds `acme.json`; traefik creates it with `0600` itself.
--   `${APP_ROOT}/traefik/plugins` caches the crowdsec bouncer plugin.
 -   `${APP_ROOT}/dispatcharr/data` is everything dispatcharr owns — its postgres and redis
     run inside the container, so nothing else on the host or network is needed.
+-   `${APP_ROOT}/recall/{data,web}` hold the SQLite database and prebuilt PWA; the WOL
+    service, Pterodactyl, SideStore and MCP state live in their own directories.
 
 ### 3. Configure authentik
 
@@ -273,34 +285,11 @@ file exists, pingvin's admin UI is read-only for those keys — change the value
     source will ever match, so the security of the stack is the security of that GitHub account
     — turn on 2FA there.
 
-### 4. Pingvin storage image (optional)
-
-`president/setup.sh` preallocates `PINGVIN_STORAGE_SIZE_MEGABITS` MiB at
-`${APP_ROOT}/pingvin/uploads/pingvin.img` and runs `mkfs.ext4` on it:
-
-```bash
-cd president && ./setup.sh
-```
-
-The active compose file mounts `${APP_ROOT}/pingvin/uploads/uploads` as a plain directory.
-The image is only used if you uncomment the `volumes:` block at the bottom of
-`president/pingvin/compose.yaml` that mounts `pingvin.img`. Skipping `setup.sh` is fine if
-you keep the directory mount.
-
-### 5. Start the VPS stack
-
-`traefik` requires `CROWDSEC_BOUNCER_LAPI_KEY`, but that key can only be created after
-crowdsec has run once. On a fresh deploy, bootstrap in three moves:
+### 4. Start the VPS stack
 
 ```bash
 cd president
-# 1. validate the config and start what crowdsec needs, with a throwaway key for traefik
-CROWDSEC_BOUNCER_LAPI_KEY=placeholder docker compose config -q   # fail fast on missing env
-CROWDSEC_BOUNCER_LAPI_KEY=placeholder docker compose up -d socket-proxy crowdsec
-
-# 2. register the bouncer (step 6) and write the real key into .env
-
-# 3. now everything else can come up, traefik and authentik included
+docker compose config -q
 docker compose up -d
 docker compose ps
 ```
@@ -327,47 +316,11 @@ change the two together and recreate the container. The header is only believed 
 request comes from `DISPATCHARR_TRUSTED_PROXIES` (traefik's single fixed address, pinned in the
 compose file), and traefik overwrites it on the way in, so a client cannot set it for itself.
 
-### 6. Register the CrowdSec bouncer
+### 5. Start the home stack (parked)
 
-**CrowdSec is currently disabled.** Its `include:` in `president/compose.yaml` is commented out
-and `middlewares-crowdsec@file` is not in the traefik entrypoint chain, because the
-`crowdsecurity/http-probing` scenario banned the owner's own address over dispatcharr's 404
-artwork responses (`/api/vod/vodlogos/<id>/cache/`). Nothing was deleted: the config, the
-plugin and the decision database are untouched, so re-enabling is the two commented lines. The
-rest of this section is what that re-enabling looks like.
+**This stack is currently parked and not deployed.** The steps are kept for reference.
 
-The traefik plugin is enabled and the bouncer middleware is applied to the `websecure`
-entrypoint, but it needs an API key before it can read decisions:
-
-```bash
-cd president
-docker compose exec crowdsec cscli bouncers add traefik-bouncer
-# copy the printed key into .env as CROWDSEC_BOUNCER_LAPI_KEY=...
-docker compose up -d            # picks up the key and starts traefik + the rest
-```
-
-Verification:
-
-```bash
-docker compose exec crowdsec cscli bouncers list     # traefik-bouncer should be listed
-docker compose exec crowdsec cscli metrics           # should show the traefik acquisition
-docker compose logs traefik | grep -i crowdsec       # plugin loading, no auth errors
-```
-
-Things to know:
-
--   Traefik downloads `github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin` v1.8.2 from the
-    plugin catalogue on startup. The first start needs outbound internet; after that the
-    `/plugins-storage` volume keeps it cached. If the catalogue is unreachable, traefik will
-    not start.
--   CrowdSec reads `${APP_ROOT}/traefik/logs/traefik-access.log` (mounted read-only as
-    `/var/log/traefik`), so keep traefik's access log enabled.
--   Bans are applied on every route, including the public ones and the authentik portal, and
-    visitors get `president/traefik/ban.html`.
-
-### 7. Start the home stack
-
-**Read this first:** both tailscale nodes in `home/traefik/compose.yaml` log into this
+Both tailscale nodes in `home/traefik/compose.yaml` log into this
 repository's headscale (`--login-server https://connect.ROOT_DOMAINNAME`), so mint their keys
 before starting the stack — without them the ingress cannot join the tailnet. The tag rides on
 the **key**, not on the node: headscale 0.28+ rejects any preauth-key registration that also
@@ -399,11 +352,11 @@ docker compose ps
 ```
 
 The *arrs and qbittorrent only publish inside the tailnet: `sonarr.`, `radarr.`,
-`prowlarr.`, `qbit.` and `aria.INTERNAL_DOMAINNAME`, plus `romm-to-pingvin` — see the
-"Not deployed" section. Traefik here serves the external (`traefik-external`) and internal
-(`traefik-tailscale`) tailscale nodes, so nothing listens on the LAN directly.
+`prowlarr.`, `qbit.` and `aria.INTERNAL_DOMAINNAME`. Traefik here serves the external
+(`traefik-external`) and internal (`traefik-tailscale`) tailscale nodes, so nothing listens
+on the LAN directly.
 
-### 8. Post-deploy verification
+### 6. Post-deploy verification
 
 ```bash
 curl -sI https://traefik.DOMAINNAME | grep -i ^location     # https://open.DOMAINNAME/application/o/authorize/…
@@ -423,7 +376,7 @@ service is not on the `traefik` network. If a gated host answers `500` with
 `localhost` instead of `open.DOMAINNAME`, the embedded outpost's `authentik_host` is unset —
 re-apply the blueprint (`docker compose up -d authentik-init`).
 
-### 9. Headscale (the tailnet's control server)
+### 7. Headscale (the tailnet's control server)
 
 `headscale` serves `https://connect.DOMAINNAME` and is the control plane for the Tailscale
 clients pointed at it. It is not a forward-auth host: nodes authenticate with OIDC through
@@ -455,7 +408,7 @@ the container, so `docker compose exec headscale headscale …` needs no API key
 MagicDNS names nodes as `<node>.ts.DOMAINNAME`. `server_url` is baked into every node's
 registration: deleting `${APP_ROOT}/headscale` unregisters the whole tailnet.
 
-### 10. Headplane (the admin UI)
+### 8. Headplane (the admin UI)
 
 `headplane` serves `https://headplane.DOMAINNAME/admin` and is the web UI for the tailnet:
 machines, users, preauth keys, routes, the policy file and headscale's settings. It is behind
@@ -499,7 +452,7 @@ Two rules keep it that way when adding services:
 | `president/homepage/config/` | mounted straight onto `/app/config` | `docker compose restart homepage` |
 | `president/authentik/blueprints/10-stack.yaml` | bind-mounted read-only at `/blueprints/custom`, applied by authentik on start and again by `authentik-init` when the file's hash changed | `docker compose up -d authentik-init` |
 | `AUTHENTIK_*` in `.env` | authentik's own environment (secret key, postgres password, GitHub client) and the blueprint's `!Env` values | `docker compose up -d --force-recreate authentik-server authentik-worker && docker compose up -d authentik-init` |
-| `president/crowdsec/config/` | mounted as-is (acquis + whitelist) | `docker compose restart crowdsec` |
+| `president/wol/server.py` | bind-mounted read-only at `/app/server.py` | `docker compose up -d --force-recreate wol` |
 | `${APP_ROOT}/dispatcharr/data` | plain bind mount at `/data` | `docker compose restart dispatcharr` |
 | `${APP_ROOT}/dispatcharr/vods` | VOD `.strm` tree, read-only at `/VODS` in dispatcharr | `docker compose restart dispatcharr` |
 | `president/headscale/compose.yaml` (configs) | rendered to `/etc/headscale/config.yaml`, `${...}` from `.env` | `docker compose up -d --force-recreate headscale` |
@@ -587,20 +540,20 @@ The node listens on UDP `41642` for direct connections; when they fail it falls 
 the `pres` DERP relay, which is on this same host. If peers ever stop reaching it
 directly, UDP `41642` in the OCI security list is what to check.
 
-## Not deployed
+## Wake bastion (WOL)
 
-The files are kept in the repo but are **not** included by either `compose.yaml`:
--   `home/frpc/` — its `frps` server was removed from `president/` (`FRP_OIDC_ISSUER`,
-    `FRP_OIDC_AUDIENCE`, `FRP_OIDC_CLIENT_SECRET`, `FRP_OIDC_TOKEN_ENDPOINT`).
--   `home/upload/` — only knows how to talk to `romm`, which was removed
-    (`PINGVIN_UPLOAD_ROMM_USERNAME`, `PINGVIN_UPLOAD_ROMM_PASSWORD`,
-    `PINGVIN_UPLOAD_PINGVIN_USERNAME`, `PINGVIN_UPLOAD_PINGVIN_PASSWORD`).
+`president/wol/` serves the wake page at `https://wol.DOMAINNAME` (authentik forward auth)
+and the D1's polling endpoint. It needs two distinct 32+ character tokens,
+`WOL_DEVICE_TOKEN` and `WOL_ADMIN_TOKEN`, in `president/.env`; the wake page and `/request`
+are gated by authentik, `/poll` carries the device token, and `/healthz` is open.
+`president/wol/wake_bastion.py` is run on president to trigger a wake (either the D1
+polling path via `--request-wake`, or the ESP32 WoL broker over UDP); it reads its
+configuration from `president/.env` by default.
 
-Two more pieces are commented out inside deployed files and are therefore unused too: the
-`autobrr` block in `home/downloader/qbit/compose.yaml` (`${APP_ROOT}/autobrr/config`,
-`DOCKERLOGGING_MAXFILE`, `DOCKERLOGGING_MAXSIZE`) and the `game-unpackerr` block in
-`home/downloader/aria/compose.yaml` (`${APP_ROOT}/unpackerr/logs`). Create their
-directories and set their variables only if you re-enable them.
+## Parked stack
 
-To bring a parked service back, uncomment its `include:` line in the relevant `compose.yaml`
-(and restore the service it depends on first).
+The `home/` stack (traefik + tailscale ingress nodes, the *arrs, qbittorrent/gluetun,
+aria2, cross-seed) is kept in the repo for reference but is **not currently deployed**.
+Its files are not included by any active stack; to reactivate it, restore the service
+dependencies it expects (headscale preauth keys and the media host) before starting
+`home/compose.yaml`.

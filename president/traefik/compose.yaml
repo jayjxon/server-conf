@@ -20,21 +20,9 @@ services:
         volumes:
             - "${APP_ROOT}/traefik/logs:/logs"
             - "${APP_ROOT}/traefik/data:/data" # acme.json defined in traefik.yaml
-            - "${APP_ROOT}/traefik/plugins:/plugins-storage"
-            - ./ban.html:/ban.html
         environment:
             ROOT_DOMAINNAME: ${DOMAINNAME:?needs domain name}
 
-            # crowdsec bouncer, downloaded from the plugin catalogue on startup
-            TRAEFIK_EXPERIMENTAL_PLUGINS_BOUNCER_MODULENAME: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
-            TRAEFIK_EXPERIMENTAL_PLUGINS_BOUNCER_VERSION: v1.8.2
-
-            # create it once with: docker compose exec crowdsec cscli bouncers add traefik-bouncer
-            CROWDSEC_API_KEY: ${CROWDSEC_BOUNCER_LAPI_KEY:?needs a crowdsec bouncer key}
-
-            # bans used to be applied on every route, including the ones without authentik.
-            # crowdsec is disabled for now (see the include in president/compose.yaml):
-            # append middlewares-crowdsec@file back here to re-enable the bouncer
             TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_MIDDLEWARES: >-
                 middlewares-rate-limit@file,
                 middlewares-compress@file,
