@@ -823,6 +823,33 @@ class PressTests(unittest.TestCase):
             press._choose_once("movie", 1, None, None, None, None)
         self.assertEqual(overlapped, [True])
 
+    def test_hanging_mirrors_do_not_blow_the_variant_budget(self):
+        """Dead mirrors must not hold CNO's answer past the client's 20 s wait.
+
+        When every VidNest mirror times out, waiting for all of them took ~58 s,
+        so Remux's GATEWAY_VARIANT_WAIT (20 s) expired with an empty list even
+        for titles CNO itself had answered 404 for in milliseconds.
+        """
+        with mock.patch.object(cno.Press, "warm"):
+            press = self.build(sources="q7mv")
+        release = threading.Event()
+
+        def stalled(*_args):
+            release.wait(2)
+            raise cno.NoSource("too late")
+
+        press.gate = lambda: "1abcdef.abcdefghijkl.mnopqrstuvwxyz12"
+        press.refresh_sources = lambda: ["q7mv"]
+        press._text = lambda url: (_ for _ in ()).throw(cno.PressError("404 from cno"))
+        press._from_source = stalled
+        with mock.patch.object(cno, "MIRROR_WAIT", 0.1):
+            started = time.monotonic()
+            with self.assertRaises(cno.NoSource):
+                press._choose_once("movie", 1, None, None, None, None)
+            elapsed = time.monotonic() - started
+        release.set()
+        self.assertLess(elapsed, 1.0)
+
     def test_cno_tokens_carry_its_referer_and_transport(self):
         press = self.build()
         payload = press.token("https://cno.to/api/v/x", "https://vidnest.pro/", "curl")

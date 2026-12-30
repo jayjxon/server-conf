@@ -76,6 +76,11 @@ DEFAULT_SOURCES = "j5wq,q7mv,vidora"
 # upstreams answer 403 without them; the wrapper's own segment paths serve a
 # 1x1 placeholder image, so the target has to be fetched directly.
 DEFAULT_UPSTREAM_HEADERS = ("Origin", "Referer")
+# How long the VidNest mirror walk may hold a lookup. All nine mirrors timing
+# out at 20 s in four-worker waves cost ~58 s, past Remux's 20 s
+# GATEWAY_VARIANT_WAIT budget, so CNO's empty answer never reached the source
+# list in time. A healthy mirror answers in ~1-2 s; cap the dead ones.
+MIRROR_WAIT = float(os.environ.get("PRESS_MIRROR_WAIT") or 6)
 # CNO's /screen/master only answers with a `g=` gate token, which its own
 # /screen-api/pass.js mints by running an obfuscated browser challenge. The
 # token is `base36(<expiry unix>).<12 chars>.<16 chars>`.
@@ -746,6 +751,7 @@ class Press(Provider):
         # and CNO's own 404 the rest).
         pool = None
         futures = {}
+        started = time.monotonic()
         if wanted:
             pool = ThreadPoolExecutor(max_workers=min(4, len(wanted)))
             futures = {
@@ -760,10 +766,10 @@ class Press(Provider):
             if self.cno_base and only_source in (None, "cno"):
                 # no gate token means CNO answers 403 "Open this from the site"
                 gate = ""
-                started = time.time()
+                gate_started = time.monotonic()
                 try:
                     gate = self.gate()
-                    log(f"cno gate {time.time() - started:.2f}s")
+                    log(f"cno gate {time.monotonic() - gate_started:.2f}s")
                 except PressError as exc:
                     log(f"cno gate failed after {time.time() - started:.2f}s: {exc}")
                     errors.append(f"cno: {exc}")
@@ -780,14 +786,20 @@ class Press(Provider):
                             f"/{int(season)}/{int(episode)}{suffix}",
                             "cno",
                         )
-            for future in as_completed(futures):
-                source = futures[future]
-                try:
-                    value = future.result()
-                except (NoSource, PressError) as exc:
-                    errors.append(f"{source}: {exc}")
-                    continue
-                yield value, source
+            try:
+                remaining = max(0.5, MIRROR_WAIT - (time.monotonic() - started))
+                for future in as_completed(futures, timeout=remaining):
+                    source = futures[future]
+                    try:
+                        value = future.result()
+                    except (NoSource, PressError) as exc:
+                        errors.append(f"{source}: {exc}")
+                        continue
+                    yield value, source
+            except TimeoutError:
+                # Every mirror still running is hanging; close out the walk
+                # instead of paying the full stack of upstream timeouts.
+                pass
         finally:
             # the consumer stops as soon as it has a playable stream, and the
             # lookups nobody needs should not keep running
