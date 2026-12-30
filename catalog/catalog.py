@@ -199,7 +199,7 @@ def _refresh_stream_list(key: str, headers: dict) -> None:
             response = urlopen(
                 Request(key, headers=headers), timeout=STREAM_LIST_TIMEOUT
             )
-            body = response.read()
+            body = _processed_stream_list(response.read())
             if body and body not in EMPTY_STREAM_LISTS:
                 _stream_list_set(key, response.status, body)
                 log(f"penguplay listing refreshed ({len(body)}B)")
@@ -210,6 +210,49 @@ def _refresh_stream_list(key: str, headers: dict) -> None:
                 _STREAM_REFRESH.discard(key)
 
     threading.Thread(target=work, name="penguplay-listing", daemon=True).start()
+
+
+def _processed_stream_list(raw: bytes) -> bytes | None:
+    """Rewrite, trim, mark and rank an upstream PenguPlay stream listing.
+
+    Both the direct proxy answer and the stale-refresh worker cache this
+    processed body. Caching the raw upstream JSON instead handed Remux
+    `https://pengu.uk/play/...` URLs (which Cloudflare 502s for ffprobe) and
+    five-line unmarked names (which made the TV boxes transcode); the body
+    served from cache has to look exactly like the body served on a miss.
+    """
+    try:
+        payload = json.loads(raw or b"{}")
+    except ValueError:
+        return None
+    streams = payload.get("streams") if isinstance(payload, dict) else None
+    for stream in streams or []:
+        if stream.get("url"):
+            stream["url"] = Handler._rewrite_uri(stream["url"])
+        # the codec, bitrate and resolution live in `description`, but a
+        # provider that states none there (Vidy's 480p, say) still names its
+        # resolution on the first line, so the mark reads both and is decided
+        # before the trim
+        details = "\n".join(
+            str(part)
+            for part in (
+                stream.get("name"),
+                stream.get("description") or stream.get("title"),
+            )
+            if part
+        )
+        # `description` is where the addon puts the release details, and Remux
+        # joins whichever of these it is given into the one name it lists
+        for field in ("name", "title", "description"):
+            if isinstance(stream.get(field), str):
+                stream[field] = trim_penguplay_name(stream[field])
+        if stream.get("name") and tv_playable(details):
+            stream["name"] = TV_MARK + stream["name"]
+    if streams:
+        payload["streams"] = sorted(streams, key=stream_rank)
+    return json.dumps(payload, separators=(",", ":")).encode("utf-8")
+
+
 # jellyfin-ffmpeg refuses an HLS segment whose URL extension is not on this
 # list (upstream names real fMP4 segments .jpg/.png), so rewritten segments
 # keep an allowed name
@@ -1023,7 +1066,8 @@ class Handler(BaseHTTPRequestHandler):
             name = f"{stem or name}.mp4"
         return f"{PENGUPLAY_MEDIA_BASE}/hls/direct/resource/{token}/{name}"
 
-    def _rewrite_uri(self, uri: str, base: dict | None = None) -> str:
+    @staticmethod
+    def _rewrite_uri(uri: str, base: dict | None = None) -> str:
         """Point a playlist URI at the proxy, or straight at the CDN."""
         if uri.startswith(("http://", "https://")):
             parts = urlsplit(uri)
@@ -1037,7 +1081,7 @@ class Handler(BaseHTTPRequestHandler):
             # a relative URI inside a provider playlist resolves against the
             # CDN address in the token, not against this proxy's own path
             resolved = urljoin(base["url"], uri)
-            return self._direct_uri(resolved, base.get("headers") or {})
+            return Handler._direct_uri(resolved, base.get("headers") or {})
         return uri
 
     def _rewrite_playlist(self, text: str, base: dict | None = None) -> str:
@@ -1311,41 +1355,12 @@ class Handler(BaseHTTPRequestHandler):
             if "json" in content_type:
                 # Buffered, so a body the provider cut short is a 502 here
                 # instead of a 200 carrying half a document.
-                raw = response.read()
-                try:
-                    payload = json.loads(raw or b"{}")
-                except ValueError:
+                body = _processed_stream_list(response.read())
+                if body is None:
                     log(f"penguplay proxy truncated json for {path}")
                     self._send(502, {"error": "penguplay truncated json"}, head_only)
                     return
-                streams = payload.get("streams") if isinstance(payload, dict) else None
-                for stream in streams or []:
-                    if stream.get("url"):
-                        stream["url"] = self._rewrite_uri(stream["url"])
-                    # the codec, bitrate and resolution live in `description`,
-                    # but a provider that states none there (Vidy's 480p, say)
-                    # still names its resolution on the first line, so the mark
-                    # reads both and is decided before the trim
-                    details = "\n".join(
-                        str(part)
-                        for part in (
-                            stream.get("name"),
-                            stream.get("description") or stream.get("title"),
-                        )
-                        if part
-                    )
-                    # `description` is where the addon puts the release
-                    # details, and Remux joins whichever of these it is
-                    # given into the one name it lists
-                    for field in ("name", "title", "description"):
-                        if isinstance(stream.get(field), str):
-                            stream[field] = trim_penguplay_name(stream[field])
-                    if stream.get("name") and tv_playable(details):
-                        stream["name"] = TV_MARK + stream["name"]
-                if streams:
-                    payload["streams"] = sorted(streams, key=stream_rank)
-                body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-                if cache_key and streams:
+                if cache_key and body not in EMPTY_STREAM_LISTS:
                     _stream_list_set(cache_key, response.status, body)
                 self._send_raw(response.status, "application/json", body, head_only)
                 return

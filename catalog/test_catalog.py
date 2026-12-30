@@ -199,7 +199,18 @@ class Proxy429Test(unittest.TestCase):
     def test_a_stale_listing_is_served_at_once_and_refreshed_behind_it(self):
         key = "https://pengu.uk/api/auth/stream/movie/tmdb:603.json"
         stale = b'{"streams": [{"name": "old"}]}'
-        fresh = b'{"streams": [{"name": "new"}]}'
+        fresh = json.dumps(
+            {
+                "streams": [
+                    {
+                        "name": "🐧 PenguPlay 🧊 1080p • Cinejoy · Light",
+                        "description": "1080p • HLS • H.264 • 8.1 Mbps\n🛰️ Source: Cinejoy",
+                        "url": "https://pengu.uk/play/token",
+                    }
+                ]
+            }
+        ).encode()
+        processed = catalog._processed_stream_list(fresh)
         # older than the fresh TTL, inside the stale window: a title opened a
         # few minutes ago, which must not wait on pengu.uk's cold look again
         catalog._STREAM_LISTS[key] = (
@@ -223,13 +234,19 @@ class Proxy429Test(unittest.TestCase):
             deadline = time.time() + 2
             while time.time() < deadline:
                 entry = catalog._stream_list_get(key, catalog.STREAM_LIST_TTL)
-                if entry and entry[1] == fresh:
+                if entry and entry[1] == processed:
                     break
                 time.sleep(0.01)
 
         entry = catalog._stream_list_get(key, catalog.STREAM_LIST_TTL)
         self.assertIsNotNone(entry)
-        self.assertEqual(entry[1], fresh)
+        # the background refresh must cache the same processed body as a miss:
+        # rewritten public URL, trimmed name and the TV-playable mark, or
+        # Remux probes pengu.uk directly and the Roku boxes transcode
+        self.assertEqual(entry[1], processed)
+        refetched = json.loads(entry[1])["streams"][0]
+        self.assertIn("/penguplay-media/play/token", refetched["url"])
+        self.assertEqual(refetched["name"], "📺 1080p • Cinejoy · Light")
         # one refetch in total, and it happened off the request's thread
         self.assertEqual(calls, [key])
 
