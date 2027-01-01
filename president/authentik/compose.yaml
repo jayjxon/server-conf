@@ -140,6 +140,7 @@ services:
                  Host(`dispatcharr.${DOMAINNAME}`) ||
                  Host(`scraper.${DOMAINNAME}`) ||
                  Host(`watch.${DOMAINNAME}`) ||
+                 Host(`pyload.${DOMAINNAME}`) ||
                  Host(`wol.${DOMAINNAME}`)) &&
                 PathPrefix(`/outpost.goauthentik.io/`)
             traefik.http.routers.authentik-outpost.priority: 2000

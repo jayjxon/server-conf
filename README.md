@@ -16,7 +16,7 @@ On the VPS (president), I have the following services running:
 -   [x] Headscale
 -   [x] Pingvin Share
 -   [x] GameVault
--   [x] pyLoad-ng (tailnet only)
+-   [x] pyLoad-ng
 -   [x] Static site
 -   [x] Remux, library/stream gateway and catalogue
 -   [x] Captiond
@@ -289,13 +289,13 @@ Optional metadata comes from IGDB: create a free Twitch application and set
 `GAMEVAULT_IGDB_CLIENT_ID` and `GAMEVAULT_IGDB_CLIENT_SECRET`; with both empty the library still
 works but has no covers or descriptions.
 
-1.  Forward auth covers **five** hosts, each with its own provider and application: the homepage
+1.  Forward auth covers **six** hosts, each with its own provider and application: the homepage
     at `DOMAINNAME`, the traefik dashboard at `traefik.DOMAINNAME`, dispatcharr at
     `dispatcharr.DOMAINNAME`, `scraper.DOMAINNAME` (the library,
-    anime and stream-gateway admin routes) and `watch.DOMAINNAME/admin` — only the remux
-    dashboard, since the Jellyfin-compatible API on that host has to keep working for clients.
-    One provider per host also scopes the session cookie to that host instead of handing every
-    subdomain the same one.
+    anime and stream-gateway admin routes), `watch.DOMAINNAME/admin` — only the remux
+    dashboard, since the Jellyfin-compatible API on that host has to keep working for clients —
+    and `pyload.DOMAINNAME` for the download manager. One provider per host also scopes the
+    session cookie to that host instead of handing every subdomain the same one.
 
     `pingvin.` and `games.` sign in through authentik's OIDC providers (their own apps handle
     the OIDC flow, so neither has a forward-auth middleware), and `watch.` (outside `/admin`),
@@ -396,7 +396,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://open.DOMAINNAME/-/health/live/ 
 curl -sI https://pingvin.DOMAINNAME | head -1             # 302 to its own login, not the portal
 curl -s -o /dev/null -w '%{http_code}\n' https://games.DOMAINNAME/api/status     # 200, GameVault status
 curl -sI https://games.DOMAINNAME/api/auth/oauth2/login | grep -i ^location     # https://open.DOMAINNAME/application/o/authorize/…
-curl -s -o /dev/null -w '%{http_code}\n' http://100.64.0.1:8000                     # 200, pyLoad-ng over the tailnet only
+curl -sI https://pyload.DOMAINNAME | grep -i ^location                          # https://open.DOMAINNAME/application/o/authorize/…
 curl -sI https://dispatcharr.DOMAINNAME | grep -i ^location # the same as the others
 curl -sI https://connect.DOMAINNAME/health | head -1        # 200, no portal redirect
 curl -s  https://open.DOMAINNAME/application/o/headscale/.well-known/openid-configuration | head -c 60; echo
@@ -487,12 +487,21 @@ not download games, stream them or run them.
 
 ## pyLoad-ng
 
-`president/pyload/` runs pyLoad-ng as a hoster/DDL download queue reachable only over the
-tailnet at `http://100.64.0.1:8000`. The port is published on president's `tailscale0` address,
-not `0.0.0.0`, and there is no traefik router or public DNS name. Downloads land in
+`president/pyload/` runs pyLoad-ng as a hoster/DDL download queue at
+`https://pyload.DOMAINNAME`, behind authentik forward auth (the `pyload` provider/application
+in the blueprint) as well as pyLoad's own login. Downloads land in
 `${APP_ROOT}/gamevault/staging` (per-package folders); GameVault does not watch that staging
 directory, so move and rename a finished archive into `${APP_ROOT}/gamevault/files` once
 complete.
+
+Because the blueprint changed, after pulling a pyLoad blueprint update recreate authentik and
+apply it:
+
+```bash
+cd president
+docker compose up -d --force-recreate authentik-server authentik-worker
+docker compose up -d authentik-init
+```
 
 The image creates the `pyload` account with the default password `pyload` on first start. Once
 the container has started and created `${APP_ROOT}/pyload/config/data/pyload.db`, replace it
@@ -505,12 +514,13 @@ python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
 docker compose start pyload-ng
 ```
 
-Log in as `pyload` with `PYLOAD_ADMIN_PASSWORD`; add links in the web UI, or create an API key
-in the UI and call `POST http://100.64.0.1:8000/api/add_package` with header `X-API-Key:
-pl_…` and JSON `{"name": "...", "links": ["..."]}`. pyLoad 0.5 is pre-release and has had
-security advisories: keep it tailnet-only and update the pinned tag in
-`president/pyload/compose.yaml` deliberately. See `notes/pyload.md` for the hoster caveats
-and the Turnstile limits.
+Open `https://pyload.DOMAINNAME`, sign in through authentik, then log in to pyLoad as `pyload`
+with `PYLOAD_ADMIN_PASSWORD`. Add links in the web UI, or create an API key in the UI and call
+`POST https://pyload.DOMAINNAME/api/add_package` with header `X-API-Key: pl_…` and JSON
+`{"name": "...", "links": ["..."]}` (note: the API is behind authentik forward auth too, so a
+script needs a portal session; use the web UI unless you arrange that). pyLoad 0.5 is
+pre-release and has had security advisories: keep the pinned tag updated deliberately. See
+`notes/pyload.md` for the hoster caveats and the Turnstile limits.
 
 ### The president stack stands alone
 

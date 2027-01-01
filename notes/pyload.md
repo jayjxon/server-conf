@@ -1,7 +1,7 @@
 # pyLoad-ng (`president/pyload`)
 
-Lightweight hoster/DDL download manager on president, bound only to the tailnet at
-`http://100.64.0.1:8000`. It is the "paste a URL + package name and let a plugin resolve it"
+Lightweight hoster/DDL download queue on president at `https://pyload.DOMAINNAME`, behind
+authentik forward auth. It is the "paste a URL + package name and let a plugin resolve it"
 queue for Gofile/FuckingFast-style links; it does not handle torrents and does not feed GameVault
 automatically.
 
@@ -11,11 +11,14 @@ automatically.
     Next build; multi-arch arm64/amd64). That tag is the manifest behind `:latest` on
     2026-12-25; bump deliberately — pyLoad 0.5 is still pre-release and has had a string of
     2026 CVEs (auth bypass in API-key cache, path traversal in `set_package_data`, session
-    invalidation problems, SSRF variants, tar-extraction issues). Keep it tailnet-only; do not
-    add a Traefik router or public DNS name.
--   Port published as `100.64.0.1:8000:8000` only — president's `tailscale0` address, not
-    `0.0.0.0`. Nothing listens on the public IP; OCI's security list also publishes only
-    80/443 and game ports, but the explicit tailnet bind is the actual boundary.
+    invalidation problems, SSRF variants, tar-extraction issues).
+-   Public routing: Traefik router `pyload-rtr` on `pyload.${DOMAINNAME}` with
+    `middlewares-authentik@file`; the service joins the `traefik` network and exposes port 8000
+    internally (no host port publish). The blueprint has forward-auth provider/application
+    `fwd-pyload`/`pyload`, assigned to the embedded outpost, and `pyload.${DOMAINNAME}` is in
+    the `authentik-outpost` router rule so `/outpost.goauthentik.io/` answers there. Without
+    that rule a login callback is answered by pyLoad and loops.
+-   pyLoad has its own login underneath the forward auth (`pyload` / `PYLOAD_ADMIN_PASSWORD`).
 -   Volumes: `${APP_ROOT}/pyload/config:/config` (LinuxServer creates
     `settings/pyload.cfg` and `data/pyload.db` on first start) and
     `${APP_ROOT}/gamevault/staging:/downloads` (shared staging, **not** GameVault's watched
@@ -25,7 +28,7 @@ automatically.
 -   The default generated `pyload.cfg` has `debug_mode: True` / `debug_level: trace`; turn
     debug off in pyLoad's settings (or edit the file while the container is stopped) so URLs and
     tokens do not end up in logs.
--   Homepage tile points at `http://100.64.0.1:8000` in the `internal` group.
+-   Homepage tile points at `https://pyload.${DOMAINNAME}` in the `internal` group.
 
 ## First-start password
 
@@ -45,15 +48,18 @@ docker compose start pyload-ng
 
 ## Using it
 
--   Web UI: `http://100.64.0.1:8000` (login `pyload` / `PYLOAD_ADMIN_PASSWORD`).
+-   Web UI: `https://pyload.DOMAINNAME` (authentik forward auth first, then login `pyload` /
+    `PYLOAD_ADMIN_PASSWORD`).
 -   API: current pyLoad has no `/api/login`; create an API key in the web UI (keys start
     `pl_`) and call the RPC-style API:
     ```bash
-    curl -sS -X POST http://100.64.0.1:8000/api/add_package \
+    curl -sS -X POST https://pyload.DOMAINNAME/api/add_package \
       -H 'X-API-Key: pl_…' -H 'Content-Type: application/json' \
       -d '{"name": "Moon Sweepers (v1.1.2) (2026)", "links": ["https://gofile.io/d/…"]}'
     ```
-    `GET /api/status_downloads` and `GET /api/get_queue_data` report progress (same auth).
+    The API is behind forward auth too: a script also needs an authentik session cookie; a
+    browser already has one, curl does not. `GET /api/status_downloads` and
+    `GET /api/get_queue_data` report progress (same auth).
 -   Hoster reality: pyLoad has Gofile and FuckingFast plugins, but FuckingFast is behind
     Cloudflare Turnstile as of 2026 and Gofile API changes have broken plugins before. Test
     one link; when a plugin/captcha blocks, resolve in a browser or fall back to aria2 with a
@@ -72,10 +78,19 @@ cd president
 docker compose config -q
 docker compose pull pyload-ng
 docker compose up -d pyload-ng
+docker compose up -d --force-recreate authentik-server authentik-worker
+docker compose up -d authentik-init
 docker compose ps --format '{{.Name}}|{{.Status}}' | grep pyload
-curl -s -o /dev/null -w '%{http_code}\n' http://100.64.0.1:8000   # 200 over the tailnet
 ```
 
-The port should not answer on the public IP or via any Traefik hostname. Changing the image tag
-needs `docker compose pull pyload-ng && docker compose up -d pyload-ng`; the config/password
-survives it.
+The first request to `https://pyload.DOMAINNAME` must redirect to
+`https://open.DOMAINNAME/application/o/authorize/…`; after the authentik login it reaches
+pyLoad's own login page. The `authentik-init` apply can collide with a freshly restarted
+worker on the guardian tables (known deadlock); if so, stop `authentik-worker`, re-run
+`docker compose up -d --force-recreate authentik-init`, wait for it to exit, then start the
+worker.
+
+Changing the image tag needs `docker compose pull pyload-ng && docker compose up -d pyload-ng`;
+the config/password survives it. Changing the blueprint needs `authentik-init` and recreating
+`authentik-server`/`authentik-worker` only if the container env (`GAMEVAULT_OIDC_CLIENT_SECRET`
+etc.) changed; a plain blueprint edit is applied by `authentik-init`.

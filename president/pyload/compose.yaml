@@ -1,9 +1,8 @@
 services:
-    # pyLoad-ng: lightweight hoster/DDL download manager, reachable ONLY on the
-    # tailnet at http://100.64.0.1:8000. The port is published on president's
-    # tailscale0 address, not 0.0.0.0, and there is no traefik router or public
-    # DNS name. Do not expose it publicly: pyLoad 0.5 is still pre-release and
-    # has a significant CVE history.
+    # pyLoad-ng: lightweight hoster/DDL download manager, publicly routed at
+    # https://pyload.${DOMAINNAME} behind authentik forward auth. pyLoad 0.5 is
+    # still pre-release and has a significant CVE history, so the Traefik router
+    # carries middlewares-authentik@file and there is no direct port publish.
     #
     # Downloads land in GameVault's staging directory, not its watched /files:
     # package folders are created there (folder_per_package defaults true), so
@@ -29,10 +28,10 @@ services:
             - ${APP_ROOT}/pyload/config:/config
             # shared staging area; GameVault's /files mount is a sibling
             - ${APP_ROOT}/gamevault/staging:/downloads
-        ports:
-            # tailnet only: binding the host's tailscale0 address keeps the
-            # port off the public interface (OCI publishes 80/443 only anyway)
-            - "100.64.0.1:8000:8000"
+        expose:
+            - 8000
+        networks:
+            - traefik
         healthcheck:
             test: ['CMD-SHELL', 'nc -z 127.0.0.1 8000 || exit 1']
             start_period: 60s
@@ -40,7 +39,12 @@ services:
             retries: 5
             timeout: 5s
         labels:
+            traefik.enable: true
+            traefik.http.routers.pyload-rtr.rule: Host(`pyload.${DOMAINNAME}`)
+            traefik.http.routers.pyload-rtr.middlewares: middlewares-authentik@file
+            traefik.http.services.pyload-svc.loadbalancer.server.port: 8000
+
             homepage.group: internal
             homepage.name: pyLoad
             homepage.icon: pyload.png
-            homepage.href: http://100.64.0.1:8000
+            homepage.href: https://pyload.${DOMAINNAME}

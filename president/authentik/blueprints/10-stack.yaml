@@ -615,6 +615,28 @@ entries:
           meta_description: 'Tailnet machines, keys and policy'
 
     - model: authentik_providers_proxy.proxyprovider
+      id: fwd-pyload
+      identifiers:
+          name: 'fwd-pyload'
+      attrs:
+          name: 'fwd-pyload'
+          mode: 'forward_single'
+          external_host: !Format ['https://pyload.%s', !Env DOMAINNAME]
+          internal_host: !Format ['https://pyload.%s', !Env DOMAINNAME]
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'pyload'
+      attrs:
+          name: 'pyLoad'
+          slug: 'pyload'
+          provider: !KeyOf fwd-pyload
+          meta_launch_url: !Format ['https://pyload.%s', !Env DOMAINNAME]
+          meta_description: 'Download manager'
+
+    - model: authentik_providers_proxy.proxyprovider
       id: fwd-wol
       identifiers:
           name: 'fwd-wol'
@@ -702,4 +724,5 @@ entries:
               - !KeyOf fwd-scraper
               - !KeyOf fwd-remux
               - !KeyOf fwd-headplane
+              - !KeyOf fwd-pyload
               - !KeyOf fwd-wol
