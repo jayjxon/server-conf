@@ -73,13 +73,17 @@ trace logs record URLs/tokens.
     Cloudflare Turnstile as of 2026 and Gofile API changes have broken plugins before. Test
     one link; when a plugin/captcha blocks, resolve in a browser or fall back to aria2 with a
     real CDN URL + cookies.
--   FilesYard (`https://dl.filesyard.com/d/<token>`): a user plugin lives at
-    `president/pyload/plugins/FilesyardCom.py` and is installed to
-    `${APP_ROOT}/pyload/config/plugins/downloaders/FilesyardCom.py` (user plugin directory
-    `/config/plugins/downloaders`). pyLoad's DefaultPlugin (Http) uses the URL basename as the
-    filename, so the 800+ char token path fails with `IOError 36` (`ENAMETOOLONG`); the plugin
-    decodes the token's base64 JSON `n` field (`Satisfactory.ZeiRexaGames.com.rar` etc.) and
-    sets `pyfile.name` before calling `download()`. Reinstall the file and restart after edits.
+-   Tokenized URLs in general (e.g. FilesYard `https://dl.filesyard.com/d/<token>`): pyLoad's
+    stock `DefaultPlugin` (Http) uses the URL basename as the filename before
+    `Content-Disposition` can rename it, so an 800+ char token path fails with `IOError 36`
+    (`ENAMETOOLONG`). A user override lives at `president/pyload/plugins/DefaultPlugin.py`
+    (version 0.53, higher than stock 0.52) and is installed to
+    `${APP_ROOT}/pyload/config/plugins/downloaders/DefaultPlugin.py`; pyLoad's user plugin
+    directory is `/config/plugins/downloaders`. It detects token-like path basenames, decodes a
+    base64 JSON payload's `n`/`name`/`filename` (FilesYard uses `n`) or uses a short
+    `download-<hash>.bin` fallback, then lets `Content-Disposition` rename the final file. It is
+    the fallback for every unmatched URL, not just filesyard. Reinstall the file and restart
+    after edits; re-check the override version when bumping the pyLoad image.
 -   After a download completes, move and rename the archive from
     `${APP_ROOT}/gamevault/staging/<package>/` into `${APP_ROOT}/gamevault/files/` using
     GameVault's `Title (vX) (Year).ext` naming; GameVault indexes it automatically. Do not

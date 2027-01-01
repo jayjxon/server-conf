@@ -512,16 +512,19 @@ cd president && . ./.env && export PYLOAD_ADMIN_PASSWORD
 docker compose stop pyload-ng
 python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
 python3 pyload/configure.py "$APP_ROOT/pyload/config/settings/pyload.cfg"
-install -Dm644 pyload/plugins/FilesyardCom.py \
-    "$APP_ROOT/pyload/config/plugins/downloaders/FilesyardCom.py"
+install -Dm644 pyload/plugins/DefaultPlugin.py \
+    "$APP_ROOT/pyload/config/plugins/downloaders/DefaultPlugin.py"
 chown -R "$PUID:$PGID" "$APP_ROOT/pyload/config/plugins"
 docker compose start pyload-ng
 ```
 
-`FilesyardCom.py` is a user plugin for `dl.filesyard.com/d/<token>` links: the token is 800+
-characters and pyLoad's default HTTP plugin uses it as the filename, failing with `IOError 36`
-(`ENAMETOOLONG`). The plugin decodes the token's `n` field and sets the real filename before
-downloading. Re-run the `install` line whenever that file changes and restart `pyload-ng`.
+`DefaultPlugin.py` is a user override of pyLoad's fallback HTTP downloader (higher `__version__`
+than the stock 0.52). Stock `Http` uses the URL path as the filename before
+`Content-Disposition` can rename it, so signed URLs with an 800+ character token path fail with
+`IOError 36` (`ENAMETOOLONG`). The override detects token-like paths, decodes a base64 JSON
+payload's `n`/`name`/`filename` when present, otherwise uses a short hash-based name, and lets
+`Content-Disposition` rename the final file. Re-run the `install` line whenever that file changes
+and restart `pyload-ng`.
 
 `configure.py` turns on pyLoad's single-user `webui.autologin` and turns off its debug/trace
 logging. Together with authentik forward auth, **authentik is the only auth gate**: after the
