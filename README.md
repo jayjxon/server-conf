@@ -512,8 +512,16 @@ cd president && . ./.env && export PYLOAD_ADMIN_PASSWORD
 docker compose stop pyload-ng
 python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
 python3 pyload/configure.py "$APP_ROOT/pyload/config/settings/pyload.cfg"
+install -Dm644 pyload/plugins/FilesyardCom.py \
+    "$APP_ROOT/pyload/config/plugins/downloaders/FilesyardCom.py"
+chown -R "$PUID:$PGID" "$APP_ROOT/pyload/config/plugins"
 docker compose start pyload-ng
 ```
+
+`FilesyardCom.py` is a user plugin for `dl.filesyard.com/d/<token>` links: the token is 800+
+characters and pyLoad's default HTTP plugin uses it as the filename, failing with `IOError 36`
+(`ENAMETOOLONG`). The plugin decodes the token's `n` field and sets the real filename before
+downloading. Re-run the `install` line whenever that file changes and restart `pyload-ng`.
 
 `configure.py` turns on pyLoad's single-user `webui.autologin` and turns off its debug/trace
 logging. Together with authentik forward auth, **authentik is the only auth gate**: after the
