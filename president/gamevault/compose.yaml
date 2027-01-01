@@ -1,0 +1,121 @@
+services:
+    # GameVault: self-hosted game library at https://games.${DOMAINNAME}. It
+    # indexes archives under /files and serves them to the GameVault 2 desktop
+    # client, which downloads, extracts, installs and launches locally. The
+    # server does no acquisition and runs no games itself.
+    #
+    # Login is authentik OIDC only: the `gamevault` provider/application is in
+    # president/authentik/blueprints/10-stack.yaml, and the router has no
+    # forward-auth middleware because GameVault runs the OIDC flow itself (the
+    # desktop client and API need bearer tokens, not a portal session).
+    gamevault-backend:
+        image: phalcode/gamevault-backend:17.2.0
+        container_name: gamevault-backend
+        restart: unless-stopped
+        # The image's entrypoint only chowns/drops when started as root; running
+        # as PUID:PGID uses its non-root path, so ${APP_ROOT}/gamevault/* must
+        # already be owned by PUID:PGID (created in README step 2).
+        user: ${PUID}:${PGID}
+        security_opt:
+            - no-new-privileges:true
+        mem_limit: 2g
+        memswap_limit: 2g
+        pids_limit: 300
+        stop_grace_period: 30s
+        depends_on:
+            gamevault-db:
+                condition: service_healthy
+                restart: true
+        environment:
+            TZ: ${TZ:-Etc/UTC}
+            DB_HOST: gamevault-db
+            DB_USERNAME: gamevault
+            DB_PASSWORD: ${GAMEVAULT_DB_PASSWORD:?generate one, see example.env}
+            DB_DATABASE: gamevault
+
+            # authentik is the only identity source. OAuth2 auto-provisions the
+            # one allowed authentik user (jayjxon) on first login and the first
+            # user becomes admin; basic login/registration stay off so the
+            # GameVault server has no second way in.
+            AUTH_BASIC_AUTH_ENABLED: 'false'
+            SERVER_REGISTRATION_DISABLED: 'true'
+            SERVER_ACCOUNT_ACTIVATION_DISABLED: 'true'
+            AUTH_OAUTH2_ENABLED: 'true'
+            AUTH_OAUTH2_CLIENT_ID: gamevault
+            AUTH_OAUTH2_CLIENT_SECRET: ${GAMEVAULT_OIDC_CLIENT_SECRET:?generate one, see example.env}
+            AUTH_OAUTH2_AUTH_URL: https://open.${DOMAINNAME}/application/o/authorize/
+            AUTH_OAUTH2_TOKEN_URL: https://open.${DOMAINNAME}/application/o/token/
+            AUTH_OAUTH2_USERINFO_URL: https://open.${DOMAINNAME}/application/o/userinfo/
+            # trailing slash is part of the issuer; GameVault compares it to
+            # the id_token `iss` claim
+            AUTH_OAUTH2_ISSUER_URL: https://open.${DOMAINNAME}/application/o/gamevault/
+            AUTH_OAUTH2_JWKS_URL: https://open.${DOMAINNAME}/application/o/gamevault/jwks/
+            AUTH_OAUTH2_CALLBACK_URL: https://games.${DOMAINNAME}/api/auth/oauth2/login
+            AUTH_OAUTH2_SCOPES: openid,email,profile
+            AUTH_OAUTH2_VERIFY_ID_TOKEN: 'true'
+
+            # the desktop client's Tauri origins are always accepted by the
+            # server; only the web origin is cross-origin allowed here
+            SERVER_CORS_ALLOWED_ORIGINS: https://games.${DOMAINNAME}
+            # anonymous usage reports are on by default; opted out here
+            ANALYTICS_ENABLED: 'false'
+
+            # optional IGDB metadata (free Twitch application). With either
+            # value empty the provider disables itself cleanly; the library
+            # still indexes, just without covers/descriptions.
+            METADATA_IGDB_CLIENT_ID: ${GAMEVAULT_IGDB_CLIENT_ID:-}
+            METADATA_IGDB_CLIENT_SECRET: ${GAMEVAULT_IGDB_CLIENT_SECRET:-}
+        volumes:
+            # game archives the server indexes and serves (writable: the admin
+            # upload/delete APIs and indexer work here)
+            - ${APP_ROOT}/gamevault/files:/files
+            # downloaded covers, screenshots and other metadata media
+            - ${APP_ROOT}/gamevault/media:/media
+            # server-side config, news and cached Web UI build
+            - ${APP_ROOT}/gamevault/config:/config
+            - ${APP_ROOT}/gamevault/logs:/logs
+            # compiled plugin folders; trusted code with server permissions
+            - ${APP_ROOT}/gamevault/plugins:/plugins:ro
+        networks:
+            - traefik
+            - gamevault
+        expose:
+            - 8080
+        labels:
+            traefik.enable: true
+            traefik.http.routers.gamevault-rtr.rule: Host(`games.${DOMAINNAME}`)
+            traefik.http.services.gamevault-svc.loadbalancer.server.port: 8080
+
+            homepage.group: games
+            homepage.name: GameVault
+            homepage.icon: gamevault.png
+            homepage.href: https://games.${DOMAINNAME}
+
+    gamevault-db:
+        image: docker.io/library/postgres:18-alpine
+        container_name: gamevault-db
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        mem_limit: 1g
+        memswap_limit: 1g
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U gamevault -d gamevault']
+            start_period: 20s
+            interval: 30s
+            retries: 5
+            timeout: 5s
+        environment:
+            POSTGRES_USER: gamevault
+            POSTGRES_PASSWORD: ${GAMEVAULT_DB_PASSWORD:?generate one, see example.env}
+            POSTGRES_DB: gamevault
+        volumes:
+            # PostgreSQL 18 keeps its cluster under /var/lib/postgresql/<major>/docker
+            - ${APP_ROOT}/gamevault/db:/var/lib/postgresql
+        networks:
+            - gamevault
+
+networks:
+    gamevault:
+        name: gamevault
+        driver: bridge

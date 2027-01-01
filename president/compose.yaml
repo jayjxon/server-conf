@@ -21,6 +21,8 @@ include:
     - ./dispatcharr/compose.yaml
     - ./captiond/compose.yaml
     - ./pingvin/compose.yaml
+    # DRM-free game library; login is authentik OIDC (no forward-auth middleware)
+    - ./gamevault/compose.yaml
     - ./static/compose.yaml
 
     # Recall study app: main server + web PWA. Own account login; no authentik

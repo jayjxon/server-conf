@@ -7,6 +7,9 @@ layout:
     media:
         style: row
         columns: 1
+    games:
+        style: row
+        columns: 1
     internal:
         style: row
         columns: 1

@@ -1,9 +1,9 @@
 services:
     # authentik is the identity provider for the stack. It replaces authelia on the
-    # same hostname: forward auth for every protected router, OIDC for pingvin share,
-    # and the gate in front of remux's admin UI. Everything it needs to know (the
-    # GitHub source, the single allowed account, the brand and its OIDC client) is in
-    # ./blueprints, applied on start, so nothing is clicked in its UI.
+    # same hostname: forward auth for every protected router, OIDC for pingvin share
+    # and GameVault, and the gate in front of remux's admin UI. Everything it needs to
+    # know (the GitHub source, the single allowed account, the brand and its OIDC
+    # clients) is in ./blueprints, applied on start, so nothing is clicked in its UI.
     # https://docs.goauthentik.io/
     authentik-postgresql:
         image: docker.io/library/postgres:16-alpine
@@ -92,6 +92,8 @@ services:
             AUTHENTIK_DISCORD_CLIENT_ID: ${AUTHENTIK_DISCORD_CLIENT_ID:-}
             AUTHENTIK_DISCORD_CLIENT_SECRET: ${AUTHENTIK_DISCORD_CLIENT_SECRET:-}
             PINGVIN_OIDC_CLIENT_SECRET: ${PINGVIN_OIDC_CLIENT_SECRET:?generate one, see example.env}
+            # client secret of the `gamevault` provider (president/gamevault)
+            GAMEVAULT_OIDC_CLIENT_SECRET: ${GAMEVAULT_OIDC_CLIENT_SECRET:?generate one, see example.env}
             HEADSCALE_OIDC_CLIENT_SECRET: ${HEADSCALE_OIDC_CLIENT_SECRET:?generate one, see example.env}
             PTERODACTYL_OIDC_CLIENT_SECRET: ${PTERODACTYL_OIDC_CLIENT_SECRET:?generate one, see example.env}
             # upstream client secret of the `mcp` provider (president/mcp-opencode)

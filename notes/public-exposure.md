@@ -16,6 +16,10 @@ reachable except through a router. Everything the internet can reach without a s
     host is the whole product, so anything that needed a session would need a client change;
 -   `pingvin.DOMAINNAME` — OIDC through authentik, deliberately, plus its public share links
     (share registration and unauthenticated shares are both off in its config);
+-   `games.DOMAINNAME` — GameVault, no forward-auth middleware: it runs its own authentik OIDC
+    login (provider `gamevault`) and its desktop/API clients use bearer tokens. Local
+    registration and username/password login are disabled, and only an authentik identity can
+    reach the library; `/api/status` is public for the healthcheck;
 -   `connect.DOMAINNAME` — headscale, no forward-auth middleware: the Tailscale protocol cannot
     complete a portal redirect, and nodes authenticate with OIDC through authentik instead;
     `/health` and `/key` answer without a session, everything else needs a node key;

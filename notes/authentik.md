@@ -102,7 +102,10 @@ UI is not the source of truth and nothing is clicked.
     within the file; `!Find` needs the row to exist already.
 -   The pingvin OIDC client is in the same blueprint; its slug is the issuer path
     (`/application/o/pingvin/`), and only the plaintext client secret is in `.env`. The signing
-    key is authentik's own generated keypair.
+    key is authentik's own generated keypair. GameVault's client is there too (slug/client id
+    `gamevault`, redirect `https://games.DOMAINNAME/api/auth/oauth2/login`, issuer
+    `https://open.DOMAINNAME/application/o/gamevault/`); its router has no forward-auth
+    middleware because the app runs its own OAuth code flow and publishes bearer-token APIs.
 -   The server is gunicorn with `web.workers` Django processes, and by default it retires a
     worker after `web.max_requests` (1000) requests. A replacement answers **`503 authentik
     starting`** for the ~20 s its app takes to boot, and every site gated by forward-auth is

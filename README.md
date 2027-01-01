@@ -15,6 +15,7 @@ On the VPS (president), I have the following services running:
 -   [x] Dispatcharr
 -   [x] Headscale
 -   [x] Pingvin Share
+-   [x] GameVault
 -   [x] Static site
 -   [x] Remux, library/stream gateway and catalogue
 -   [x] Captiond
@@ -40,8 +41,8 @@ but it is not currently deployed:
 ## Repository layout
 
 -   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr,
-    pingvin, static, headscale, exit node, derp, captiond, recall, mcp-opencode,
-    sidestore-vpn, pterodactyl, wol, library/gateway/catalogue)
+    pingvin, gamevault, static, headscale, exit node, derp, captiond, recall,
+    mcp-opencode, sidestore-vpn, pterodactyl, wol, library/gateway/catalogue)
 -   `home/` — the parked home server stack (traefik + tailscale nodes, *arrs,
     qbittorrent/gluetun, aria2, cross-seed)
 -   `home/bastion/` — the NixOS bastion's own config and its compose stack (traefik, the
@@ -105,6 +106,9 @@ cd ../home && cp example.env .env
 | `AUTHENTIK_DISCORD_CLIENT_ID` | no | Discord OAuth2 client id, enables the Discord button (step 3) |
 | `AUTHENTIK_DISCORD_CLIENT_SECRET` | no | the same application's client secret |
 | `PINGVIN_OIDC_CLIENT_SECRET` | yes | client secret handed to pingvin, generated in step 3 |
+| `GAMEVAULT_DB_PASSWORD` | yes | GameVault PostgreSQL password, generated in step 3 |
+| `GAMEVAULT_OIDC_CLIENT_SECRET` | yes | client secret for the authentik `gamevault` provider, generated in step 3 |
+| `GAMEVAULT_IGDB_CLIENT_ID`, `GAMEVAULT_IGDB_CLIENT_SECRET` | no | optional IGDB metadata credentials; empty disables the provider |
 | `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 7) |
 | `HEADPLANE_COOKIE_SECRET` | yes | 32 chars, signs the admin UI's session (step 7) |
 | `HEADPLANE_HEADSCALE_API_KEY` | yes | `headscale apikeys create`, what the admin UI calls headscale with (step 7) |
@@ -161,7 +165,7 @@ president:
 
 ```bash
 cd president && . ./.env
-mkdir -p "$APP_ROOT"/{traefik/{data,logs},authentik/{media,certs,blueprint-state,postgres,redis},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},headscale,headplane,tailscale/{data,cache},recall/{data,web},mcp-opencode/data,sidestore-vpn/tailscale-state,pterodactyl}
+mkdir -p "$APP_ROOT"/{traefik/{data,logs},authentik/{media,certs,blueprint-state,postgres,redis},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},gamevault/{files,media,config,logs,plugins,db},headscale,headplane,tailscale/{data,cache},recall/{data,web},mcp-opencode/data,sidestore-vpn/tailscale-state,pterodactyl}
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
@@ -190,9 +194,10 @@ Notes:
 Authentik is the identity provider, and its whole configuration is in the repo,
 `president/authentik/blueprints/`, mounted read-only at `/blueprints/custom` and applied on
 start. Nothing here is configured by clicking: `10-stack.yaml` states the group, the two users,
-the GitHub source, the login stage, the brand, the pingvin OIDC client, one forward-auth provider
-per gated host and the assignment to the embedded outpost. `20-discord.yaml` adds the second
-source, and `authentik-init` applies it only once `AUTHENTIK_DISCORD_CLIENT_ID` is set.
+the GitHub source, the login stage, the brand, the pingvin and GameVault OIDC clients, one
+forward-auth provider per gated host and the assignment to the embedded outpost. `20-discord.yaml`
+adds the second source, and `authentik-init` applies it only once
+`AUTHENTIK_DISCORD_CLIENT_ID` is set.
 
 The login is **GitHub only**, plus Discord once it is configured:
 
@@ -261,6 +266,26 @@ URL, cookie and registration flags that were set in its UI, plus the OIDC client
 file exists, pingvin's admin UI is read-only for those keys — change the values in
 `president/pingvin/compose.yaml` and recreate the container instead.
 
+#### OIDC for GameVault
+
+Authentik is also the OIDC provider for GameVault (`https://games.DOMAINNAME`). The client is
+part of the blueprint (id `gamevault`, callback
+`https://games.DOMAINNAME/api/auth/oauth2/login`); its issuer is
+`https://open.DOMAINNAME/application/o/gamevault/`, and the server verifies the `id_token`
+against the provider's JWKS. GameVault's own username/password login and self-registration are
+disabled, so the authentik login is the only way in; the first OIDC user (`jayjxon`) becomes
+the GameVault admin. Two secrets go in `.env`:
+
+```bash
+cd president && . ./.env
+echo "GAMEVAULT_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
+echo "GAMEVAULT_OIDC_CLIENT_SECRET=$(openssl rand -hex 32)" >> .env
+```
+
+Optional metadata comes from IGDB: create a free Twitch application and set
+`GAMEVAULT_IGDB_CLIENT_ID` and `GAMEVAULT_IGDB_CLIENT_SECRET`; with both empty the library still
+works but has no covers or descriptions.
+
 1.  Forward auth covers **five** hosts, each with its own provider and application: the homepage
     at `DOMAINNAME`, the traefik dashboard at `traefik.DOMAINNAME`, dispatcharr at
     `dispatcharr.DOMAINNAME`, `scraper.DOMAINNAME` (the library,
@@ -269,7 +294,8 @@ file exists, pingvin's admin UI is read-only for those keys — change the value
     One provider per host also scopes the session cookie to that host instead of handing every
     subdomain the same one.
 
-    `pingvin.` signs in through authentik's OIDC provider, and `watch.` (outside `/admin`),
+    `pingvin.` and `games.` sign in through authentik's OIDC providers (their own apps handle
+    the OIDC flow, so neither has a forward-auth middleware), and `watch.` (outside `/admin`),
     the `PLAY_PATH` player routes and `.well-known` are public.
 
     Three things inside dispatcharr are public, because a player fetches them itself and cannot
@@ -365,9 +391,12 @@ curl -sI https://scraper.DOMAINNAME | grep -i ^location     # the same; /PLAY_PA
 curl -sI https://watch.DOMAINNAME/admin | grep -i ^location # the same
 curl -s -o /dev/null -w '%{http_code}\n' https://open.DOMAINNAME/-/health/live/   # 204
 curl -sI https://pingvin.DOMAINNAME | head -1             # 302 to its own login, not the portal
+curl -s -o /dev/null -w '%{http_code}\n' https://games.DOMAINNAME/api/status     # 200, GameVault status
+curl -sI https://games.DOMAINNAME/api/auth/oauth2/login | grep -i ^location     # https://open.DOMAINNAME/application/o/authorize/…
 curl -sI https://dispatcharr.DOMAINNAME | grep -i ^location # the same as the others
 curl -sI https://connect.DOMAINNAME/health | head -1        # 200, no portal redirect
 curl -s  https://open.DOMAINNAME/application/o/headscale/.well-known/openid-configuration | head -c 60; echo
+curl -s  https://open.DOMAINNAME/application/o/gamevault/.well-known/openid-configuration | head -c 60; echo
 ```
 
 If traefik answers `404` for a host, the router label is wrong. If it answers `502`, the
@@ -429,6 +458,29 @@ docker compose up -d headplane
 Changing either value needs `--force-recreate headplane`: the config is a compose config
 rendered at `up` time, and the container keeps the old one otherwise.
 
+## GameVault
+
+`president/gamevault/` serves a self-hosted game library at `https://games.DOMAINNAME`. The
+server indexes archives under `${APP_ROOT}/gamevault/files` and serves them; the GameVault 2
+desktop client downloads, extracts, installs and launches them on your own PC. The server does
+not download games, stream them or run them.
+
+-   **Add games:** put archives in `${APP_ROOT}/gamevault/files`, named recognisably (for example
+    `Moon Sweepers (v1.1.2) (2026).zip` or `Satisfactory (v1.2.3.1) (2024).7z`). The file watcher
+    indexes them (and a scan runs hourly); both the web UI and the desktop client use the same
+    files. Keep the directory owned by `PUID:PGID` — the container runs as that user.
+-   **Login:** authentik OIDC only, through the `gamevault` provider in the blueprint. There is
+    no local password login and no self-registration; the first OIDC login (`jayjxon`) is admin.
+-   **Storage:** `${APP_ROOT}/gamevault/media` holds downloaded artwork, `config` the cached web
+    UI and server config, `plugins` compiled plugin folders (mounted read-only; plugins run with
+    the server's permissions), `db` the PostgreSQL data, and `logs` the server logs. On a small
+    disk, delete an archive after the client has installed it — the server only needs the
+    archive to serve it.
+-   **Backups:** dump PostgreSQL and copy `media`; `files` are replaceable.
+-   **Plugins:** extract a compiled plugin folder (matching the server's 17.x version) into
+    `${APP_ROOT}/gamevault/plugins/<name>` and restart the backend; see
+    <https://gamevau.lt/docs/server/plugins>. There is no in-app plugin manager.
+
 ### The president stack stands alone
 
 Nothing in `president/` talks to the home host at runtime: no `depends_on` points at a
@@ -459,6 +511,7 @@ Two rules keep it that way when adding services:
 | `president/headplane/compose.yaml` (configs) | rendered to `/etc/headplane/config.yaml`, `proxy_auth` + headscale connection | `docker compose up -d --force-recreate headplane` |
 | `president/static/web/` | bind-mounted read-only, `{{env "DOMAINNAME"}}` expanded by caddy's `templates` directive | `docker compose restart static` |
 | `president/pingvin/compose.yaml` (configs) | rendered to `/opt/app/config.yaml`, oidc included | `docker compose up -d --force-recreate pingvin-share` |
+| `president/gamevault/compose.yaml` (environment) | environment variables read by the backend, `GAMEVAULT_*` from `.env` | `docker compose up -d --force-recreate gamevault-backend` |
 
 ## Exit node
 

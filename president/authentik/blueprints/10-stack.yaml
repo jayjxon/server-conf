@@ -254,6 +254,51 @@ entries:
           meta_description: 'File sharing'
 
     # -------------------------------------------------------------------------
+    # GameVault (president/gamevault): OIDC client. The slug is the issuer path
+    # (/application/o/gamevault/), so it has to stay `gamevault`. The app runs
+    # the authorization-code flow itself at /api/auth/oauth2/login; its router
+    # has no forward-auth middleware (desktop/API clients use bearer tokens).
+    # -------------------------------------------------------------------------
+    - model: authentik_providers_oauth2.oauth2provider
+      id: gamevault-provider
+      identifiers:
+          name: 'gamevault'
+      attrs:
+          name: 'gamevault'
+          client_type: 'confidential'
+          client_id: 'gamevault'
+          client_secret: !Env GAMEVAULT_OIDC_CLIENT_SECRET
+          authorization_flow: !Find [authentik_flows.flow, [slug, default-provider-authorization-implicit-consent]]
+          invalidation_flow: !Find [authentik_flows.flow, [slug, default-provider-invalidation-flow]]
+          signing_key: !Find [authentik_crypto.certificatekeypair, [name, 'authentik Self-signed Certificate']]
+          sub_mode: 'hashed_user_id'
+          include_claims_in_id_token: true
+          # GameVault requires both grant types to be declared explicitly;
+          # an omitted grant_types list rejects the authorize request
+          grant_types:
+              - authorization_code
+              - refresh_token
+          redirect_uris:
+              - matching_mode: 'strict'
+                url: !Format ['https://games.%s/api/auth/oauth2/login', !Env DOMAINNAME]
+          # GameVault needs the standard claims: `sub`, email and the profile
+          # mapping's `preferred_username` (otherwise it invents a random name)
+          property_mappings:
+              - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-openid']]
+              - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-email']]
+              - !Find [authentik_providers_oauth2.scopemapping, [managed, 'goauthentik.io/providers/oauth2/scope-profile']]
+
+    - model: authentik_core.application
+      identifiers:
+          slug: 'gamevault'
+      attrs:
+          name: 'GameVault'
+          slug: 'gamevault'
+          provider: !KeyOf gamevault-provider
+          meta_launch_url: !Format ['https://games.%s', !Env DOMAINNAME]
+          meta_description: 'DRM-free game library'
+
+    # -------------------------------------------------------------------------
     # headscale, the tailnet's control server. its issuer path is the slug
     # (/application/o/headscale/), so the slug stays `headscale`; the client id is written
     # into its config and the secret comes from .env. the callback is the one headscale
