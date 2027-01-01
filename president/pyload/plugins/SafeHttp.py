@@ -8,8 +8,8 @@ import urllib.parse
 from .Http import Http
 
 
-class DefaultPlugin(Http):
-    """pyLoad's fallback HTTP downloader, overriding the stock DefaultPlugin.
+class SafeHttp(Http):
+    """Safe fallback HTTP downloader for URLs no hoster plugin matched.
 
     Stock Http uses the URL path basename as the filename before the response
     Content-Disposition header can rename it. Signed file URLs often put an
@@ -20,15 +20,15 @@ class DefaultPlugin(Http):
     still renames the finished file when the server provides one.
     """
 
-    __name__ = "DefaultPlugin"
+    __name__ = "SafeHttp"
     __type__ = "downloader"
-    __version__ = "0.53"
+    __version__ = "0.01"
     __status__ = "testing"
 
-    __pattern__ = r"^unmatchable$"
+    __pattern__ = r"https?://.+"
     __config__ = [("enabled", "bool", "Activated", True)]
 
-    __description__ = """Default downloader plugin when any other didnt fit"""
+    __description__ = """Fallback HTTP downloader that avoids token URLs as filenames"""
     __license__ = "GPLv3"
     __authors__ = [("Walter Purcaro", "vuolter@gmail.com")]
 

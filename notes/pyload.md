@@ -76,14 +76,15 @@ trace logs record URLs/tokens.
 -   Tokenized URLs in general (e.g. FilesYard `https://dl.filesyard.com/d/<token>`): pyLoad's
     stock `DefaultPlugin` (Http) uses the URL basename as the filename before
     `Content-Disposition` can rename it, so an 800+ char token path fails with `IOError 36`
-    (`ENAMETOOLONG`). A user override lives at `president/pyload/plugins/DefaultPlugin.py`
-    (version 0.53, higher than stock 0.52) and is installed to
-    `${APP_ROOT}/pyload/config/plugins/downloaders/DefaultPlugin.py`; pyLoad's user plugin
-    directory is `/config/plugins/downloaders`. It detects token-like path basenames, decodes a
-    base64 JSON payload's `n`/`name`/`filename` (FilesYard uses `n`) or uses a short
-    `download-<hash>.bin` fallback, then lets `Content-Disposition` rename the final file. It is
-    the fallback for every unmatched URL, not just filesyard. Reinstall the file and restart
-    after edits; re-check the override version when bumping the pyLoad image.
+    (`ENAMETOOLONG`). A user fallback plugin lives at `president/pyload/plugins/SafeHttp.py`
+    and is installed to `${APP_ROOT}/pyload/config/plugins/downloaders/SafeHttp.py`; pyLoad's
+    user plugin directory is `/config/plugins/downloaders`. Its pattern is `https?://.+` and
+    it is tried after stock hoster plugins (so specific hosters still win, but unmatched links
+    reach it instead of DefaultPlugin). It detects token-like path basenames, decodes a base64
+    JSON payload's `n`/`name`/`filename` (FilesYard uses `n`) or uses a short
+    `download-<hash>.bin` fallback, then lets `Content-Disposition` rename the final file.
+    Reinstall the file and restart after edits. (A same-name `DefaultPlugin.py` override in the
+    user plugin dir was not picked up by this build; a new fallback plugin name works.)
 -   After a download completes, move and rename the archive from
     `${APP_ROOT}/gamevault/staging/<package>/` into `${APP_ROOT}/gamevault/files/` using
     GameVault's `Title (vX) (Year).ext` naming; GameVault indexes it automatically. Do not

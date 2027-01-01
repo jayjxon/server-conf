@@ -512,17 +512,18 @@ cd president && . ./.env && export PYLOAD_ADMIN_PASSWORD
 docker compose stop pyload-ng
 python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
 python3 pyload/configure.py "$APP_ROOT/pyload/config/settings/pyload.cfg"
-install -Dm644 pyload/plugins/DefaultPlugin.py \
-    "$APP_ROOT/pyload/config/plugins/downloaders/DefaultPlugin.py"
+install -Dm644 pyload/plugins/SafeHttp.py \
+    "$APP_ROOT/pyload/config/plugins/downloaders/SafeHttp.py"
+rm -f "$APP_ROOT/pyload/config/plugins/downloaders/DefaultPlugin.py"
 chown -R "$PUID:$PGID" "$APP_ROOT/pyload/config/plugins"
 docker compose start pyload-ng
 ```
 
-`DefaultPlugin.py` is a user override of pyLoad's fallback HTTP downloader (higher `__version__`
-than the stock 0.52). Stock `Http` uses the URL path as the filename before
+`SafeHttp.py` is a user fallback downloader (`__pattern__ = https?://.+`) tried after the stock
+hoster plugins. Stock `Http`/`DefaultPlugin` uses the URL path as the filename before
 `Content-Disposition` can rename it, so signed URLs with an 800+ character token path fail with
-`IOError 36` (`ENAMETOOLONG`). The override detects token-like paths, decodes a base64 JSON
-payload's `n`/`name`/`filename` when present, otherwise uses a short hash-based name, and lets
+`IOError 36` (`ENAMETOOLONG`). `SafeHttp` detects token-like paths, decodes a base64 JSON
+payload's `n`/`name`/`filename` when present, otherwise uses a short hash-based name, then lets
 `Content-Disposition` rename the final file. Re-run the `install` line whenever that file changes
 and restart `pyload-ng`.
 
