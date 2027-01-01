@@ -5,7 +5,7 @@ The LinuxServer image creates the pyLoad user `pyload` with password `pyload`
 on first start. Run this on president with the container stopped so sqlite has
 no active writer:
 
-    . ./.env
+    . ./.env && export PYLOAD_ADMIN_PASSWORD
     docker compose stop pyload-ng
     python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
     docker compose start pyload-ng
@@ -21,7 +21,7 @@ import sys
 
 PASSWORD = os.environ.get("PYLOAD_ADMIN_PASSWORD")
 if not PASSWORD:
-    raise SystemExit("PYLOAD_ADMIN_PASSWORD is not set; source president/.env first")
+    raise SystemExit("PYLOAD_ADMIN_PASSWORD is not set; source president/.env and export it first")
 if len(sys.argv) != 2:
     raise SystemExit(f"usage: {sys.argv[0]} PATH_TO_pyload.db")
 

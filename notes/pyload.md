@@ -40,7 +40,7 @@ PBKDF2-HMAC-SHA256 (100000 iterations, 16-byte hex salt + 32-byte key), matching
 returns to `pyload/pyload`: start once, stop, re-run the script, start again.
 
 ```bash
-cd president && . ./.env
+cd president && . ./.env && export PYLOAD_ADMIN_PASSWORD
 docker compose stop pyload-ng
 python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
 docker compose start pyload-ng

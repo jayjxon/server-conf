@@ -508,7 +508,7 @@ the container has started and created `${APP_ROOT}/pyload/config/data/pyload.db`
 with the generated password from `.env` (stop the container first so sqlite has no writer):
 
 ```bash
-cd president && . ./.env
+cd president && . ./.env && export PYLOAD_ADMIN_PASSWORD
 docker compose stop pyload-ng
 python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
 docker compose start pyload-ng
