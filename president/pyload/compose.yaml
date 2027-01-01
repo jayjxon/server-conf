@@ -48,3 +48,28 @@ services:
             homepage.name: pyLoad
             homepage.icon: pyload.png
             homepage.href: https://pyload.${DOMAINNAME}
+
+    # Moves completed single-file pyLoad packages from staging into GameVault's
+    # files folder, named after the pyLoad package folder plus the file's
+    # extension. One bind mount of the whole gamevault directory keeps staging
+    # and files on the same filesystem so the move is atomic (os.replace); no
+    # network is needed.
+    pyload-handoff:
+        image: docker.io/library/python:3.12-alpine
+        container_name: pyload-handoff
+        restart: unless-stopped
+        user: ${PUID}:${PGID}
+        security_opt:
+            - no-new-privileges:true
+        network_mode: none
+        mem_limit: 64m
+        memswap_limit: 64m
+        pids_limit: 50
+        environment:
+            TZ: ${TZ:-Etc/UTC}
+            PYTHONUNBUFFERED: "1"
+            PYTHONDONTWRITEBYTECODE: "1"
+        volumes:
+            - ${APP_ROOT}/gamevault:/gamevault
+            - ./handoff.py:/app/handoff.py:ro
+        command: ["python3", "/app/handoff.py"]

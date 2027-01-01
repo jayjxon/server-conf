@@ -473,6 +473,9 @@ not download games, stream them or run them.
     `Moon Sweepers (v1.1.2) (2026).zip` or `Satisfactory (v1.2.3.1) (2024).7z`). The file watcher
     indexes them (and a scan runs hourly); both the web UI and the desktop client use the same
     files. Keep the directory owned by `PUID:PGID` — the container runs as that user.
+    pyLoad downloads land in `${APP_ROOT}/gamevault/staging` and `pyload-handoff` moves completed
+    single-file packages into `files` named after the pyLoad package folder plus extension: name
+    the pyLoad package `Satisfactory (2024)` to get `Satisfactory (2024).rar`.
 -   **Login:** authentik OIDC only, through the `gamevault` provider in the blueprint. There is
     no local password login and no self-registration; the first OIDC login (`jayjxon`) is admin.
 -   **Storage:** `${APP_ROOT}/gamevault/media` holds downloaded artwork, `config` the cached web
@@ -531,6 +534,12 @@ and restart `pyload-ng`.
 logging. Together with authentik forward auth, **authentik is the only auth gate**: after the
 GitHub/authentik login the browser lands directly on the pyLoad dashboard with no second
 password prompt (`PYLOAD_ADMIN_PASSWORD` remains a fallback for the pyLoad account).
+
+`pyload-handoff` (same compose stack) watches `${APP_ROOT}/gamevault/staging` and, once a
+package contains exactly one completed archive (no `.chunk*` files, stable size), moves it to
+`${APP_ROOT}/gamevault/files` named after the pyLoad package folder plus its extension
+(`Satisfactory (2024)` package → `Satisfactory (2024).rar`). Multi-file packages and name
+collisions are left in staging for manual handling.
 
 Open `https://pyload.DOMAINNAME`; add links in the web UI. The API at `/api/add_package`
 (`X-API-Key: pl_…`, JSON `name`/`links`) is behind authentik forward auth too, so a script

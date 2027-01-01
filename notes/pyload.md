@@ -85,10 +85,19 @@ trace logs record URLs/tokens.
     `download-<hash>.bin` fallback, then lets `Content-Disposition` rename the final file.
     Reinstall the file and restart after edits. (A same-name `DefaultPlugin.py` override in the
     user plugin dir was not picked up by this build; a new fallback plugin name works.)
--   After a download completes, move and rename the archive from
-    `${APP_ROOT}/gamevault/staging/<package>/` into `${APP_ROOT}/gamevault/files/` using
-    GameVault's `Title (vX) (Year).ext` naming; GameVault indexes it automatically. Do not
-    mount `/downloads` directly on GameVault's `/files` (partial files/package folders).
+-   `pyload-handoff` (sidecar `python:3.12-alpine`, `network_mode: none`, runs as
+    `${PUID}:${PGID}`) automates the staging → GameVault move. It mounts the whole
+    `${APP_ROOT}/gamevault` directory at `/gamevault` (single mount so `os.replace` is atomic)
+    and polls `/gamevault/staging` every 10 s. A package is moved only when it contains exactly
+    one non-hidden non-chunk regular file, no `.chunkN`/`.chunks` files, and the file size has
+    stayed the same for two polls; its destination is
+    `/gamevault/files/<sanitized package folder name><original extension>` (if the package name
+    already ends in a supported extension it is kept), mode 0644. Empty package folders are
+    removed. Multi-file packages, unsupported extensions and destination name collisions are
+    left in staging for manual handling (`docker compose logs pyload-handoff`).
+    Name the pyLoad package `Title (vX) (Year)` (e.g. `Satisfactory (2024)`) so the moved file
+    satisfies GameVault's naming convention. Do not mount `/downloads` directly on GameVault's
+    `/files` (partial files/package folders).
 -   Saving a direct link instead: `aria2c -d "$APP_ROOT/gamevault/staging" -o "Title (vX) (Year).zip" --continue=true URL`
     needs no service and cannot resolve hoster pages.
 
