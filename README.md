@@ -16,6 +16,7 @@ On the VPS (president), I have the following services running:
 -   [x] Headscale
 -   [x] Pingvin Share
 -   [x] GameVault
+-   [x] pyLoad-ng (tailnet only)
 -   [x] Static site
 -   [x] Remux, library/stream gateway and catalogue
 -   [x] Captiond
@@ -41,8 +42,9 @@ but it is not currently deployed:
 ## Repository layout
 
 -   `president/` — the public VPS stack (traefik, authentik, homepage, remux, dispatcharr,
-    pingvin, gamevault, static, headscale, exit node, derp, captiond, recall,
-    mcp-opencode, sidestore-vpn, pterodactyl, wol, library/gateway/catalogue)
+    pingvin, gamevault, pyload, static, headscale, exit node, derp, captiond,
+    recall, mcp-opencode, sidestore-vpn, pterodactyl, wol,
+    library/gateway/catalogue)
 -   `home/` — the parked home server stack (traefik + tailscale nodes, *arrs,
     qbittorrent/gluetun, aria2, cross-seed)
 -   `home/bastion/` — the NixOS bastion's own config and its compose stack (traefik, the
@@ -109,6 +111,7 @@ cd ../home && cp example.env .env
 | `GAMEVAULT_DB_PASSWORD` | yes | GameVault PostgreSQL password, generated in step 3 |
 | `GAMEVAULT_OIDC_CLIENT_SECRET` | yes | client secret for the authentik `gamevault` provider, generated in step 3 |
 | `GAMEVAULT_IGDB_CLIENT_ID`, `GAMEVAULT_IGDB_CLIENT_SECRET` | no | optional IGDB metadata credentials; empty disables the provider |
+| `PYLOAD_ADMIN_PASSWORD` | yes for pyLoad | password set for pyLoad's `pyload` account after first start; see `notes/pyload.md` |
 | `HEADSCALE_OIDC_CLIENT_SECRET` | yes | oidc secret for the tailnet control server (step 7) |
 | `HEADPLANE_COOKIE_SECRET` | yes | 32 chars, signs the admin UI's session (step 7) |
 | `HEADPLANE_HEADSCALE_API_KEY` | yes | `headscale apikeys create`, what the admin UI calls headscale with (step 7) |
@@ -165,7 +168,7 @@ president:
 
 ```bash
 cd president && . ./.env
-mkdir -p "$APP_ROOT"/{traefik/{data,logs},authentik/{media,certs,blueprint-state,postgres,redis},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},gamevault/{files,media,config,logs,plugins,db},headscale,headplane,tailscale/{data,cache},recall/{data,web},mcp-opencode/data,sidestore-vpn/tailscale-state,pterodactyl}
+mkdir -p "$APP_ROOT"/{traefik/{data,logs},authentik/{media,certs,blueprint-state,postgres,redis},homepage/logs,media,library,dispatcharr/{data,vods},pingvin/{data,images,uploads/uploads},gamevault/{files,media,config,logs,plugins,db,staging},pyload/config,headscale,headplane,tailscale/{data,cache},recall/{data,web},mcp-opencode/data,sidestore-vpn/tailscale-state,pterodactyl}
 chown -R "$PUID:$PGID" "$APP_ROOT"
 ```
 
@@ -393,6 +396,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://open.DOMAINNAME/-/health/live/ 
 curl -sI https://pingvin.DOMAINNAME | head -1             # 302 to its own login, not the portal
 curl -s -o /dev/null -w '%{http_code}\n' https://games.DOMAINNAME/api/status     # 200, GameVault status
 curl -sI https://games.DOMAINNAME/api/auth/oauth2/login | grep -i ^location     # https://open.DOMAINNAME/application/o/authorize/…
+curl -s -o /dev/null -w '%{http_code}\n' http://100.64.0.1:8000                     # 200, pyLoad-ng over the tailnet only
 curl -sI https://dispatcharr.DOMAINNAME | grep -i ^location # the same as the others
 curl -sI https://connect.DOMAINNAME/health | head -1        # 200, no portal redirect
 curl -s  https://open.DOMAINNAME/application/o/headscale/.well-known/openid-configuration | head -c 60; echo
@@ -481,6 +485,33 @@ not download games, stream them or run them.
     `${APP_ROOT}/gamevault/plugins/<name>` and restart the backend; see
     <https://gamevau.lt/docs/server/plugins>. There is no in-app plugin manager.
 
+## pyLoad-ng
+
+`president/pyload/` runs pyLoad-ng as a hoster/DDL download queue reachable only over the
+tailnet at `http://100.64.0.1:8000`. The port is published on president's `tailscale0` address,
+not `0.0.0.0`, and there is no traefik router or public DNS name. Downloads land in
+`${APP_ROOT}/gamevault/staging` (per-package folders); GameVault does not watch that staging
+directory, so move and rename a finished archive into `${APP_ROOT}/gamevault/files` once
+complete.
+
+The image creates the `pyload` account with the default password `pyload` on first start. Once
+the container has started and created `${APP_ROOT}/pyload/config/data/pyload.db`, replace it
+with the generated password from `.env` (stop the container first so sqlite has no writer):
+
+```bash
+cd president && . ./.env
+docker compose stop pyload-ng
+python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
+docker compose start pyload-ng
+```
+
+Log in as `pyload` with `PYLOAD_ADMIN_PASSWORD`; add links in the web UI, or create an API key
+in the UI and call `POST http://100.64.0.1:8000/api/add_package` with header `X-API-Key:
+pl_…` and JSON `{"name": "...", "links": ["..."]}`. pyLoad 0.5 is pre-release and has had
+security advisories: keep it tailnet-only and update the pinned tag in
+`president/pyload/compose.yaml` deliberately. See `notes/pyload.md` for the hoster caveats
+and the Turnstile limits.
+
 ### The president stack stands alone
 
 Nothing in `president/` talks to the home host at runtime: no `depends_on` points at a
@@ -512,6 +543,7 @@ Two rules keep it that way when adding services:
 | `president/static/web/` | bind-mounted read-only, `{{env "DOMAINNAME"}}` expanded by caddy's `templates` directive | `docker compose restart static` |
 | `president/pingvin/compose.yaml` (configs) | rendered to `/opt/app/config.yaml`, oidc included | `docker compose up -d --force-recreate pingvin-share` |
 | `president/gamevault/compose.yaml` (environment) | environment variables read by the backend, `GAMEVAULT_*` from `.env` | `docker compose up -d --force-recreate gamevault-backend` |
+| `${APP_ROOT}/pyload/config` | plain bind mount at `/config`; `settings/pyload.cfg` and `data/pyload.db` created on first start | `docker compose restart pyload-ng` (password: `set-password.py`) |
 
 ## Exit node
 

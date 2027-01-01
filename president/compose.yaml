@@ -23,6 +23,8 @@ include:
     - ./pingvin/compose.yaml
     # DRM-free game library; login is authentik OIDC (no forward-auth middleware)
     - ./gamevault/compose.yaml
+    # hoster/DDL download manager for GameVault staging; tailnet-only port
+    - ./pyload/compose.yaml
     - ./static/compose.yaml
 
     # Recall study app: main server + web PWA. Own account login; no authentik

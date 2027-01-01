@@ -1,0 +1,46 @@
+services:
+    # pyLoad-ng: lightweight hoster/DDL download manager, reachable ONLY on the
+    # tailnet at http://100.64.0.1:8000. The port is published on president's
+    # tailscale0 address, not 0.0.0.0, and there is no traefik router or public
+    # DNS name. Do not expose it publicly: pyLoad 0.5 is still pre-release and
+    # has a significant CVE history.
+    #
+    # Downloads land in GameVault's staging directory, not its watched /files:
+    # package folders are created there (folder_per_package defaults true), so
+    # GameVault never indexes a partial file. Move/rename a finished archive
+    # into ${APP_ROOT}/gamevault/files when complete.
+    pyload-ng:
+        # pinned to the release whose digest is currently behind :latest
+        # (0.5.0b3.dev102, 2026-12-25); bump deliberately
+        image: lscr.io/linuxserver/pyload-ng:0.5.0b3.dev102-ls270
+        container_name: pyload-ng
+        restart: unless-stopped
+        security_opt:
+            - no-new-privileges:true
+        mem_limit: 512m
+        memswap_limit: 512m
+        pids_limit: 200
+        environment:
+            PUID: ${PUID}
+            PGID: ${PGID}
+            TZ: ${TZ:-Etc/UTC}
+        volumes:
+            # pyLoad config and its SQLite database (created on first start)
+            - ${APP_ROOT}/pyload/config:/config
+            # shared staging area; GameVault's /files mount is a sibling
+            - ${APP_ROOT}/gamevault/staging:/downloads
+        ports:
+            # tailnet only: binding the host's tailscale0 address keeps the
+            # port off the public interface (OCI publishes 80/443 only anyway)
+            - "100.64.0.1:8000:8000"
+        healthcheck:
+            test: ['CMD-SHELL', 'nc -z 127.0.0.1 8000 || exit 1']
+            start_period: 60s
+            interval: 30s
+            retries: 5
+            timeout: 5s
+        labels:
+            homepage.group: internal
+            homepage.name: pyLoad
+            homepage.icon: pyload.png
+            homepage.href: http://100.64.0.1:8000
