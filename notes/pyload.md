@@ -18,7 +18,11 @@ automatically.
     `fwd-pyload`/`pyload`, assigned to the embedded outpost, and `pyload.${DOMAINNAME}` is in
     the `authentik-outpost` router rule so `/outpost.goauthentik.io/` answers there. Without
     that rule a login callback is answered by pyLoad and loops.
--   pyLoad has its own login underneath the forward auth (`pyload` / `PYLOAD_ADMIN_PASSWORD`).
+-   **authentik is the only auth gate.** `webui.autologin` is on (one pyLoad user), so after
+    the forward-auth login the browser goes straight to the dashboard with no pyLoad login
+    prompt. The `pyload` account still has the password from `PYLOAD_ADMIN_PASSWORD` as a
+    fallback; keep it strong. Autologin assumes exactly one pyLoad user (it is only used when
+    `get_all_userdata()` has length 1).
 -   Volumes: `${APP_ROOT}/pyload/config:/config` (LinuxServer creates
     `settings/pyload.cfg` and `data/pyload.db` on first start) and
     `${APP_ROOT}/gamevault/staging:/downloads` (shared staging, **not** GameVault's watched
@@ -43,13 +47,18 @@ returns to `pyload/pyload`: start once, stop, re-run the script, start again.
 cd president && . ./.env && export PYLOAD_ADMIN_PASSWORD
 docker compose stop pyload-ng
 python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
+python3 pyload/configure.py "$APP_ROOT/pyload/config/settings/pyload.cfg"
 docker compose start pyload-ng
 ```
 
+`configure.py` sets `autologin=True` and `debug_mode=False`/`debug_level=info` (the LinuxServer
+default config is debug/trace). Without it the pyLoad login page appears after authentik and
+trace logs record URLs/tokens.
+
 ## Using it
 
--   Web UI: `https://pyload.DOMAINNAME` (authentik forward auth first, then login `pyload` /
-    `PYLOAD_ADMIN_PASSWORD`).
+-   Web UI: `https://pyload.DOMAINNAME` (authentik forward auth is the only gate; autologin
+    takes the single pyLoad user straight to the dashboard).
 -   API: current pyLoad has no `/api/login`; create an API key in the web UI (keys start
     `pl_`) and call the RPC-style API:
     ```bash

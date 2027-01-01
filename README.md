@@ -511,16 +511,20 @@ with the generated password from `.env` (stop the container first so sqlite has 
 cd president && . ./.env && export PYLOAD_ADMIN_PASSWORD
 docker compose stop pyload-ng
 python3 pyload/set-password.py "$APP_ROOT/pyload/config/data/pyload.db"
+python3 pyload/configure.py "$APP_ROOT/pyload/config/settings/pyload.cfg"
 docker compose start pyload-ng
 ```
 
-Open `https://pyload.DOMAINNAME`, sign in through authentik, then log in to pyLoad as `pyload`
-with `PYLOAD_ADMIN_PASSWORD`. Add links in the web UI, or create an API key in the UI and call
-`POST https://pyload.DOMAINNAME/api/add_package` with header `X-API-Key: pl_…` and JSON
-`{"name": "...", "links": ["..."]}` (note: the API is behind authentik forward auth too, so a
-script needs a portal session; use the web UI unless you arrange that). pyLoad 0.5 is
-pre-release and has had security advisories: keep the pinned tag updated deliberately. See
-`notes/pyload.md` for the hoster caveats and the Turnstile limits.
+`configure.py` turns on pyLoad's single-user `webui.autologin` and turns off its debug/trace
+logging. Together with authentik forward auth, **authentik is the only auth gate**: after the
+GitHub/authentik login the browser lands directly on the pyLoad dashboard with no second
+password prompt (`PYLOAD_ADMIN_PASSWORD` remains a fallback for the pyLoad account).
+
+Open `https://pyload.DOMAINNAME`; add links in the web UI. The API at `/api/add_package`
+(`X-API-Key: pl_…`, JSON `name`/`links`) is behind authentik forward auth too, so a script
+needs a portal session; use the web UI unless you arrange that. pyLoad 0.5 is pre-release and
+has had security advisories: keep the pinned tag updated deliberately. See `notes/pyload.md`
+for the hoster caveats and the Turnstile limits.
 
 ### The president stack stands alone
 
